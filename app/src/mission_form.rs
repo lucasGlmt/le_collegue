@@ -10,6 +10,7 @@ use protocol::{Mission, MissionStatus};
 use uuid::Uuid;
 
 use crate::components::{toast, toast_warning};
+use crate::i18n::tr;
 use crate::labels;
 use crate::state::Missions;
 
@@ -34,7 +35,7 @@ impl MissionForm {
         let content = form.clone();
         let dialog = window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Nouvelle mission")
+                .title(tr!("new-mission"))
                 .w(px(560.0))
                 // What is written would be lost by a click elsewhere.
                 .overlay_closable(false)
@@ -54,7 +55,7 @@ impl MissionForm {
         let objective = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 12)
-                .placeholder(labels::OBJECTIVE_EXAMPLE)
+                .placeholder(tr!("objective-example"))
         });
         cx.subscribe(&objective, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -101,9 +102,9 @@ impl MissionForm {
                         this.close(window, cx);
                         match mission.status {
                             MissionStatus::Draft | MissionStatus::Pending => {
-                                toast_warning(labels::NOT_STARTED, window, cx);
+                                toast_warning(tr!("mission-not-started"), window, cx);
                             }
-                            _ => toast("Mission démarrée.", window, cx),
+                            _ => toast(tr!("mission-started"), window, cx),
                         }
                         cx.emit(Created(mission));
                     }
@@ -148,13 +149,13 @@ impl Render for MissionForm {
             .child(
                 v_flex()
                     .gap_2()
-                    .child("Collègue")
+                    .child(tr!("colleague"))
                     .child(h_flex().flex_wrap().gap_2().children(choices)),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child("Objectif")
+                    .child(tr!("objective"))
                     .child(
                         div()
                             .debug_selector(|| "objective".into())
@@ -164,7 +165,7 @@ impl Render for MissionForm {
                         div()
                             .text_sm()
                             .text_color(muted)
-                            .child(labels::OBJECTIVE_HELP),
+                            .child(tr!("objective-help")),
                     ),
             )
             .children(
@@ -179,7 +180,7 @@ impl Render for MissionForm {
                     .child(
                         Button::new("cancel-mission-form")
                             .debug_selector(|| "cancel-mission-form".into())
-                            .label("Annuler")
+                            .label(tr!("cancel"))
                             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
                     .child(
@@ -187,9 +188,9 @@ impl Render for MissionForm {
                             .debug_selector(|| "start-mission".into())
                             .primary()
                             .label(if self.is_saving {
-                                "Démarrage…"
+                                tr!("starting")
                             } else {
-                                "Démarrer"
+                                tr!("start")
                             })
                             .disabled(self.is_saving || is_incomplete)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),

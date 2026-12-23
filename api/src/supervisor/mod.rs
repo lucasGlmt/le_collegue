@@ -22,13 +22,14 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+use ::plugins::Problem;
 pub use action::Action;
 use missions::OwnMissions;
 use plugins::Plugins;
 use worker::{Order, Worker};
 
 /// How to behave in a conversation, given to colleagues instead of a mission.
-const CONVERSATION: &str = "un collègue de l'humain. Aide-le selon ce qu'il te demande";
+const CONVERSATION: &str = "a colleague of the human. Help them with what they ask";
 
 /// Shortest sleep in a conversation, as each wake-up is billed by the LLM's
 /// provider. Messages wake up the agent anyway.
@@ -103,8 +104,8 @@ pub enum SupervisorError {
     #[error("invalid settings, {0}")]
     InvalidSettings(String),
     /// A plugin does not work. This is written for the human.
-    #[error(transparent)]
-    Plugin(BoxError),
+    #[error("{0}")]
+    Plugin(Problem),
     /// The mission is over: nothing can be done anymore.
     #[error("the mission is {0}")]
     MissionOver(MissionStatus),
@@ -347,7 +348,7 @@ impl Supervisor {
     }
 
     fn start_conversation(&self, colleague: &Colleague) -> Result<MissionView, SupervisorError> {
-        let objective = format!("Tu es {}, {CONVERSATION}.", colleague.name());
+        let objective = format!("You are {}, {CONVERSATION}.", colleague.name());
         let mission = Mission::conversation(colleague.id(), objective)?;
         self.add(Snapshot::new(mission, State::Idle, Vec::new()))
     }

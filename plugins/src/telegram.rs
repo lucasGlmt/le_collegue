@@ -3,12 +3,13 @@
 //! Anyone can write to a bot. This one only listens to the conversation where the
 //! human sent a secret code, by opening a link that only the app shows.
 
-use protocol::{PluginStatus, SettingKind};
+use protocol::{PluginStatus, SettingKind, Text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{BoxError, Host, Manifest, Plugin, Setting};
+use crate::i18n::{problem, text};
+use crate::{Host, Manifest, Plugin, Problem, Setting};
 
 /// How long Telegram waits for messages before answering, in seconds.
 const WAIT: u64 = 25;
@@ -21,6 +22,8 @@ const BOT: &str = "bot";
 const CODE: &str = "code";
 /// The conversation of the human.
 const CHAT: &str = "chat";
+/// The language of their Telegram, as a code.
+const LANGUAGE: &str = "language";
 /// The first update that was not read.
 const OFFSET: &str = "offset";
 
@@ -42,7 +45,14 @@ struct Update {
 #[derive(Deserialize)]
 struct Message {
     chat: Chat,
+    from: Option<User>,
     text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct User {
+    /// Such as `fr` or `pt-br`.
+    language_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -53,32 +63,30 @@ struct Chat {
 }
 
 /// Calls a method of the API.
-fn call(host: &dyn Host, method: &str, body: &Value) -> Result<Value, BoxError> {
+fn call(host: &dyn Host, method: &str, body: &Value) -> Result<Value, Problem> {
     let url = format!("https://api.telegram.org/bot{{token}}/{method}");
     let mut answer = host.post(&url, body)?;
     if answer.body["ok"] == true {
         return Ok(answer.body["result"].take());
     }
     Err(match answer.status {
-        401 | 404 => "Telegram refuse la clé du bot".into(),
-        403 => {
-            "Telegram refuse d'écrire dans la conversation : le bot y est peut-être bloqué".into()
-        }
-        409 => "ce bot est déjà utilisé par un autre programme".into(),
-        429 => "Telegram demande de ralentir".into(),
+        401 | 404 => problem!("telegram-error-key"),
+        403 => problem!("telegram-error-chat"),
+        409 => problem!("telegram-error-busy"),
+        429 => problem!("telegram-error-slow"),
         status => {
-            let reason = answer.body["description"].as_str().unwrap_or("sans raison");
-            format!("Telegram a répondu {status} : {reason}").into()
+            let reason = answer.body["description"].as_str().unwrap_or("-");
+            problem!("telegram-error-other", status = status, reason = reason)
         }
     })
 }
 
-fn bot(host: &dyn Host) -> Result<String, BoxError> {
+fn bot(host: &dyn Host) -> Result<String, Problem> {
     let bot: Bot = serde_json::from_value(call(host, "getMe", &json!({}))?)?;
     Ok(bot.username)
 }
 
-fn write(host: &dyn Host, chat: i64, text: &str) -> Result<(), BoxError> {
+fn write(host: &dyn Host, chat: i64, text: &str) -> Result<(), Problem> {
     for part in parts(text) {
         call(
             host,
@@ -89,7 +97,29 @@ fn write(host: &dyn Host, chat: i64, text: &str) -> Result<(), BoxError> {
     Ok(())
 }
 
-fn linked_chat(host: &dyn Host) -> Result<Option<i64>, BoxError> {
+/// Writes a text of the program, in the language of the human.
+fn tell(host: &dyn Host, chat: i64, text: &Text) -> Result<(), Problem> {
+    let language = host.load(LANGUAGE)?.unwrap_or_default();
+    write(host, chat, text.get(&language))
+}
+
+/// Remembers the language of the human, if it changed.
+fn learn_language(host: &dyn Host, message: &Message) -> Result<(), Problem> {
+    let code = message
+        .from
+        .as_ref()
+        .and_then(|from| from.language_code.as_deref());
+    // Without the region.
+    let Some(language) = code.and_then(|code| code.split('-').next()) else {
+        return Ok(());
+    };
+    if host.load(LANGUAGE)?.as_deref() != Some(language) {
+        host.save(LANGUAGE, language)?;
+    }
+    Ok(())
+}
+
+fn linked_chat(host: &dyn Host) -> Result<Option<i64>, Problem> {
     Ok(host.load(CHAT)?.map(|chat| chat.parse()).transpose()?)
 }
 
@@ -115,31 +145,27 @@ impl Plugin for Telegram {
         Manifest {
             id: "telegram".into(),
             name: "Telegram".into(),
-            description: "Le canal Général dans une conversation avec ton bot.".into(),
+            description: text!("telegram-description"),
             hosts: vec!["api.telegram.org".into()],
             settings: vec![Setting {
                 key: "token".into(),
-                label: "Clé du bot".into(),
-                help: "Écris /newbot à @BotFather sur Telegram : il te la donne.".into(),
+                label: text!("telegram-key"),
+                help: text!("telegram-key-help"),
                 kind: SettingKind::Secret,
             }],
         }
     }
 
-    fn test(&self, host: &dyn Host) -> Result<String, BoxError> {
+    fn test(&self, host: &dyn Host) -> Result<Text, Problem> {
         let bot = bot(host)?;
         let Some(chat) = linked_chat(host)? else {
-            return Ok(format!("@{bot} répond."));
+            return Ok(text!("telegram-answers", bot = bot.as_str()));
         };
-        write(
-            host,
-            chat,
-            "Test réussi : Le Collègue arrive bien jusqu'ici.",
-        )?;
-        Ok(format!("@{bot} répond, et t'a envoyé un message."))
+        tell(host, chat, &text!("telegram-test"))?;
+        Ok(text!("telegram-tested", bot = bot.as_str()))
     }
 
-    fn status(&self, host: &dyn Host) -> Result<PluginStatus, BoxError> {
+    fn status(&self, host: &dyn Host) -> Result<PluginStatus, Problem> {
         let bot = match host.load(BOT)? {
             Some(bot) => bot,
             None => {
@@ -150,7 +176,7 @@ impl Plugin for Telegram {
         };
         if host.load(CHAT)?.is_some() {
             return Ok(PluginStatus::On {
-                text: format!("Relié à @{bot}"),
+                text: text!("telegram-linked", bot = bot.as_str()),
             });
         }
         let code = match host.load(CODE)? {
@@ -162,12 +188,12 @@ impl Plugin for Telegram {
             }
         };
         Ok(PluginStatus::ToLink {
-            text: format!("Ouvre @{bot} et appuie sur Démarrer"),
+            text: text!("telegram-to-link", bot = bot.as_str()),
             url: format!("https://t.me/{bot}?start={code}"),
         })
     }
 
-    fn receive(&self, host: &dyn Host) -> Result<Vec<String>, BoxError> {
+    fn receive(&self, host: &dyn Host) -> Result<Vec<String>, Problem> {
         let offset: i64 = match host.load(OFFSET)? {
             Some(offset) => offset.parse()?,
             None => 0,
@@ -197,15 +223,17 @@ impl Plugin for Telegram {
             if linked.is_none() && code.is_some() && start.map(str::trim) == code.as_deref() {
                 host.save(CHAT, &chat.to_string())?;
                 linked = Some(chat);
-                write(
-                    host,
-                    chat,
-                    "C'est relié : ce que tu écris ici arrive dans Général.",
-                )?;
-            } else if linked != Some(chat) || start.is_some() {
+                learn_language(host, &message)?;
+                tell(host, chat, &text!("telegram-welcome"))?;
+                continue;
+            }
+            if linked != Some(chat) || start.is_some() {
                 // Strangers get no answer.
-            } else if text.is_empty() {
-                write(host, chat, "Je ne sais lire que du texte pour l'instant.")?;
+                continue;
+            }
+            learn_language(host, &message)?;
+            if text.is_empty() {
+                tell(host, chat, &text!("telegram-only-text"))?;
             } else {
                 messages.push(text.to_owned());
             }
@@ -213,12 +241,15 @@ impl Plugin for Telegram {
         Ok(messages)
     }
 
-    fn send(&self, host: &dyn Host, author: Option<&str>, text: &str) -> Result<(), BoxError> {
-        let chat = linked_chat(host)?.ok_or("aucune conversation n'est reliée")?;
-        match author {
-            Some(author) => write(host, chat, &format!("{author} : {text}")),
-            None => write(host, chat, text),
-        }
+    fn send(&self, host: &dyn Host, author: &str, text: &str) -> Result<(), Problem> {
+        let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
+        let text = text!("telegram-from", author = author, text = text);
+        tell(host, chat, &text)
+    }
+
+    fn tell(&self, host: &dyn Host, text: &Text) -> Result<(), Problem> {
+        let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
+        tell(host, chat, text)
     }
 }
 
@@ -241,7 +272,7 @@ mod tests {
     }
 
     impl Host for Fake {
-        fn post(&self, url: &str, body: &Value) -> Result<Answer, BoxError> {
+        fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
             let method = url
                 .strip_prefix("https://api.telegram.org/bot{token}/")
                 .unwrap();
@@ -273,11 +304,11 @@ mod tests {
             })
         }
 
-        fn load(&self, key: &str) -> Result<Option<String>, BoxError> {
+        fn load(&self, key: &str) -> Result<Option<String>, Problem> {
             Ok(self.values.borrow().get(key).cloned())
         }
 
-        fn save(&self, key: &str, value: &str) -> Result<(), BoxError> {
+        fn save(&self, key: &str, value: &str) -> Result<(), Problem> {
             self.values.borrow_mut().insert(key.into(), value.into());
             Ok(())
         }
@@ -290,7 +321,7 @@ mod tests {
             self.last.set(id);
             updates.push_back(json!({
                 "update_id": id,
-                "message": { "chat": { "id": chat, "type": kind }, "text": text },
+                "message": { "chat": { "id": chat, "type": kind }, "text": text, "from": { "language_code": "fr-CA" } },
             }));
         }
 
@@ -310,7 +341,7 @@ mod tests {
         let host = Fake::default();
         let code = host.link();
         assert_eq!(host.link(), code, "it must not change");
-        assert!(Telegram.send(&host, None, "Hi").is_err());
+        assert!(Telegram.send(&host, "Ada", "Hi").is_err());
 
         host.write(666, "private", "Let me in");
         host.write(666, "private", "/start");
@@ -341,10 +372,10 @@ mod tests {
                 .last()
                 .unwrap()
                 .1
-                .contains("que du texte")
+                .contains("messages écrits")
         );
 
-        Telegram.send(&host, Some("Ada"), "Salut").unwrap();
+        Telegram.send(&host, "Ada", "Salut").unwrap();
         assert_eq!(
             *host.sent.borrow().last().unwrap(),
             (7, "Ada : Salut".into())
@@ -352,20 +383,34 @@ mod tests {
     }
 
     #[test]
+    fn the_program_speaks_the_language_of_the_human() {
+        let host = Fake::default();
+        host.save(CHAT, "7").unwrap();
+        let text = Text::untranslated("Hello").with("fr", "Bonjour");
+        Telegram.tell(&host, &text).unwrap();
+        host.write(7, "private", "Salut");
+        Telegram.receive(&host).unwrap();
+        Telegram.tell(&host, &text).unwrap();
+        let sent: Vec<_> = host.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
+        assert_eq!(sent, ["Hello", "Bonjour"]);
+    }
+
+    #[test]
     fn the_test_writes_only_once_linked() {
         let host = Fake::default();
-        assert_eq!(Telegram.test(&host).unwrap(), "@ada_bot répond.");
+        assert_eq!(Telegram.test(&host).unwrap().get("fr"), "@ada_bot répond.");
         assert!(host.sent.borrow().is_empty());
         host.save(CHAT, "7").unwrap();
-        assert!(Telegram.test(&host).unwrap().contains("message"));
+        assert!(Telegram.test(&host).unwrap().get("en").contains("message"));
         assert_eq!(host.sent.borrow().len(), 1);
 
         let host = Fake {
             refuses: true,
             ..Fake::default()
         };
-        let error = Telegram.test(&host).unwrap_err().to_string();
-        assert_eq!(error, "Telegram refuse la clé du bot");
+        let error = Telegram.test(&host).unwrap_err();
+        assert_eq!(error.to_string(), "Telegram rejected the bot token");
+        assert_eq!(error.0.get("fr"), "clé du bot refusée par Telegram");
     }
 
     #[test]

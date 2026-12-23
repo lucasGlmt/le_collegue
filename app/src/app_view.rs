@@ -16,6 +16,7 @@ use protocol::Colleague;
 
 use crate::colleague_form::{ColleagueForm, Created};
 use crate::components::{TOP_BAR_HEIGHT, presence};
+use crate::i18n::{APP_NAME, tr};
 use crate::route::{Navigate, Route};
 use crate::screens::{AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen};
 use crate::state::{Live, Missions, Place};
@@ -37,6 +38,9 @@ pub struct AppView {
 
 /// Emitted when the human wants to use another API.
 pub struct SignOut;
+
+/// Emitted when the human chose another language.
+pub struct LanguageChanged;
 
 impl EventEmitter<SignOut> for AppView {}
 
@@ -139,6 +143,17 @@ impl AppView {
                     cx.new(|cx| AdministrationScreen::new(api, live, missions, server, cx));
                 cx.subscribe(&screen, |_, _, _: &SignOut, cx| cx.emit(SignOut))
                     .detach();
+                cx.subscribe_in(
+                    &screen,
+                    window,
+                    |this, _, _: &LanguageChanged, window, cx| {
+                        for channel in this.channels.values() {
+                            channel.update(cx, |channel, cx| channel.translate(window, cx));
+                        }
+                        cx.refresh_windows();
+                    },
+                )
+                .detach();
                 show(screen, window, cx)
             }
             Route::Channel(place) => {
@@ -156,7 +171,7 @@ impl AppView {
         let missions = self.missions.read(cx);
         let general = self.link(
             "general",
-            "Général".into(),
+            tr!("general"),
             Some(Icon::new(IconName::MessageSquare).into_any_element()),
             missions.general_unread(),
             Route::Channel(Place::General),
@@ -180,7 +195,7 @@ impl AppView {
             .collect();
         let missions = self.link(
             "missions",
-            "Missions".into(),
+            tr!("missions"),
             Some(Icon::new(IconName::ListTodo).into_any_element()),
             missions.waiting(),
             Route::Missions,
@@ -189,7 +204,7 @@ impl AppView {
 
         let administration = self.link(
             "administration",
-            "Administration".into(),
+            tr!("administration"),
             Some(Icon::new(IconName::Settings).into_any_element()),
             0,
             Route::Administration,
@@ -219,7 +234,7 @@ impl AppView {
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.sidebar_accent_foreground)
-                                .child("Le Collègue"),
+                                .child(APP_NAME),
                         ),
                 ),
             )
@@ -254,7 +269,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Collègues"),
+                    .child(tr!("colleagues")),
             )
             .child(
                 Button::new("add-colleague")
@@ -262,7 +277,7 @@ impl AppView {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Plus)
-                    .tooltip("Ajouter un collègue")
+                    .tooltip(tr!("add-colleague"))
                     .on_click(cx.listener(|this, _, window, cx| this.add_colleague(window, cx))),
             )
     }
@@ -793,13 +808,7 @@ mod tests {
         assert!(cx.debug_bounds("approve").is_none());
 
         click(cx, "administration");
-        let position = cx.debug_bounds("cap-0").unwrap().center();
-        cx.simulate_event(gpui::ScrollEvent {
-            position,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-5000.0))),
-            ..Default::default()
-        });
-        cx.run_until_parked();
+        scroll_down(cx);
         click(cx, "distrust-0");
         click(cx, "cancel");
         assert_eq!(sites().len(), 1);
@@ -836,5 +845,30 @@ mod tests {
         click(cx, "remove-0");
         click(cx, "confirm");
         assert!(is_off());
+    }
+
+    /// Shows the end of the administration.
+    fn scroll_down(cx: &mut VisualTestContext) {
+        let position = cx.debug_bounds("cap-0").unwrap().center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-5000.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_language_changes_at_once(cx: &mut TestAppContext) {
+        use crate::i18n::{Language, choice, language, tr};
+
+        let (_, _, cx) = open_app(cx);
+        assert_eq!(language(), Language::English);
+        click(cx, "administration");
+        scroll_down(cx);
+        click(cx, "language-fr");
+        assert_eq!(tr!("write"), "Écrire un message");
+        click(cx, "language-system");
+        assert_eq!(choice(), None);
     }
 }

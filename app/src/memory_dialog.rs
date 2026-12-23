@@ -13,6 +13,7 @@ use protocol::{Action, MAX_NOTE_TEXT, MAX_NOTE_TITLE, MAX_NOTES, Note};
 use uuid::Uuid;
 
 use crate::components::{confirm, error_alert, toast};
+use crate::i18n::tr;
 use crate::state::{Change, Changed, Live, OpenMission};
 use crate::{labels, theme as colors};
 
@@ -46,7 +47,7 @@ impl MemoryDialog {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let title = format!("Ce que sait {name}");
+        let title = tr!("memory-title", name = name.as_str());
         let conversation = cx.new(|cx| OpenMission::new(api, live, conversation, cx));
         let content = cx.new(|cx| Self::new(conversation, name, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
@@ -71,11 +72,11 @@ impl MemoryDialog {
             this.changed(changed, window, cx);
         })
         .detach();
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Style des résumés"));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("note-title-example")));
         let text = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 10)
-                .placeholder("Des résumés courts, sans jargon.")
+                .placeholder(tr!("note-text-example"))
         });
         cx.subscribe(&title, |this, _, event, cx| this.edited(event, cx))
             .detach();
@@ -104,8 +105,8 @@ impl MemoryDialog {
             (Ok(()), Change::Act(actions)) => {
                 self.editing = None;
                 let text = match actions.last() {
-                    Some(Action::DeleteNote { .. }) => format!("{} l'a oublié.", self.name),
-                    _ => format!("{} s'en souviendra.", self.name),
+                    Some(Action::DeleteNote { .. }) => tr!("note-deleted"),
+                    _ => tr!("note-saved"),
                 };
                 toast(text, window, cx);
             }
@@ -147,12 +148,12 @@ impl MemoryDialog {
         let text = self.text.read(cx).value().trim().to_owned();
         let is_known = self.notes(cx).iter().any(|note| note.title == title);
         self.error = if title.chars().count() > MAX_NOTE_TITLE {
-            Some(labels::too_long("Le sujet", MAX_NOTE_TITLE))
+            Some(tr!("note-title-too-long", max = MAX_NOTE_TITLE))
         } else if text.chars().count() > MAX_NOTE_TEXT {
-            Some(labels::too_long("Le texte", MAX_NOTE_TEXT))
+            Some(tr!("note-text-too-long", max = MAX_NOTE_TEXT))
         } else if self.editing == Some(Editing::New) && is_known {
             // It would be replaced without a word.
-            Some(labels::name_taken(&title))
+            Some(tr!("name-taken", name = title.as_str()))
         } else {
             None
         };
@@ -170,17 +171,14 @@ impl MemoryDialog {
 
     fn confirm_deletion(&self, title: String, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        let question = format!("Oublier « {title} » ?");
-        let text = format!(
-            "{} n'en tiendra plus compte, ici ni dans ses missions.",
-            self.name
-        );
+        let question = tr!("note-delete-question", title = title.as_str());
+        let text = tr!("note-delete-help", name = self.name.as_str());
         let forget = move |_: &mut Window, cx: &mut App| {
             let title = title.clone();
             // Fails if the dialog was closed.
             let _ = this.update(cx, |this, cx| this.act(Action::DeleteNote { title }, cx));
         };
-        confirm(question, text, "Oublier", forget, window, cx);
+        confirm(question, text, tr!("delete"), forget, window, cx);
     }
 
     fn note(&self, index: usize, note: &Note, cx: &Context<Self>) -> AnyElement {
@@ -219,7 +217,7 @@ impl MemoryDialog {
                     .ghost()
                     .small()
                     .icon(IconName::Pencil)
-                    .tooltip("Corriger")
+                    .tooltip(tr!("note-edit"))
                     .disabled(is_acting)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit(Some(edited.clone()), window, cx);
@@ -231,7 +229,7 @@ impl MemoryDialog {
                     .ghost()
                     .small()
                     .icon(IconName::Trash)
-                    .tooltip("Oublier")
+                    .tooltip(tr!("delete"))
                     .disabled(is_acting)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.confirm_deletion(deleted.clone(), window, cx);
@@ -247,8 +245,8 @@ impl MemoryDialog {
         let count = notes.len();
         let empty = match is_loaded {
             false if conversation.error().is_some() => None,
-            false => Some("Chargement…".to_owned()),
-            true if count == 0 => Some(labels::knows_nothing(&self.name)),
+            false => Some(tr!("loading")),
+            true if count == 0 => Some(tr!("memory-empty", name = self.name.as_str())),
             true => None,
         };
         let cards: Vec<_> = notes
@@ -262,7 +260,7 @@ impl MemoryDialog {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(labels::MEMORY_HELP),
+                    .child(tr!("memory-help")),
             )
             .children(conversation.error().map(error_alert))
             .children(empty)
@@ -282,14 +280,17 @@ impl MemoryDialog {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .children((count > 0).then(|| format!("{count} sur {MAX_NOTES}"))),
+                            .children(
+                                (count > 0)
+                                    .then(|| tr!("memory-count", count = count, max = MAX_NOTES)),
+                            ),
                     )
                     .child(
                         Button::new("add-note")
                             .debug_selector(|| "add-note".into())
                             .primary()
                             .icon(IconName::Plus)
-                            .label("Ajouter")
+                            .label(tr!("add"))
                             .disabled(!is_loaded || count >= MAX_NOTES)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.edit(None, window, cx)),
@@ -306,14 +307,14 @@ impl MemoryDialog {
         v_flex()
             .gap_4()
             .child(
-                v_flex().gap_1().child("Sujet").child(
+                v_flex().gap_1().child(tr!("note-title")).child(
                     Input::new(&self.title).disabled(is_saving || editing == Editing::Existing),
                 ),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child("À retenir")
+                    .child(tr!("note-text"))
                     .child(
                         div()
                             .debug_selector(|| "note-text".into())
@@ -323,7 +324,7 @@ impl MemoryDialog {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(labels::note_help(&self.name)),
+                            .child(tr!("note-help", name = self.name.as_str())),
                     ),
             )
             .children(self.error(cx))
@@ -334,7 +335,7 @@ impl MemoryDialog {
                     .child(
                         Button::new("cancel-note")
                             .debug_selector(|| "cancel-note".into())
-                            .label("Annuler")
+                            .label(tr!("cancel"))
                             .disabled(is_saving)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.editing = None;
@@ -346,7 +347,7 @@ impl MemoryDialog {
                         Button::new("save-note")
                             .debug_selector(|| "save-note".into())
                             .primary()
-                            .label("Enregistrer")
+                            .label(tr!("save"))
                             .disabled(is_saving || is_incomplete)
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     ),

@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::components::{
     confirm, error_alert, journal, notes, raw_text, status_tag, toast, toast_error, top_bar,
 };
+use crate::i18n::tr;
 use crate::route::{Navigate, Route};
 use crate::state::{Change, Changed, Live, Missions, OpenMission, Place, is_over};
 use crate::{labels, site, theme as colors};
@@ -52,8 +53,8 @@ impl MissionScreen {
             if this.request != request {
                 this.request = request;
                 let placeholder = match state.read(cx).details().map(|d| &d.mission.state) {
-                    Some(State::AwaitingApproval { .. }) => "Raison du refus (facultative)",
-                    _ => "Ta réponse",
+                    Some(State::AwaitingApproval { .. }) => tr!("deny-reason"),
+                    _ => tr!("your-answer"),
                 };
                 this.reply.update(cx, |reply, cx| {
                     reply.set_value("", window, cx);
@@ -93,7 +94,7 @@ impl MissionScreen {
     fn button(
         &self,
         name: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         actions: Vec<Action>,
         cx: &Context<Self>,
     ) -> Button {
@@ -125,7 +126,7 @@ impl MissionScreen {
             // Its objective is not something that the human wrote.
             Route::Channel(Place::Private { colleague, .. }) => {
                 let name = self.missions.read(cx).colleague_name(colleague);
-                labels::conversation(name.unwrap_or("ce collègue"))
+                tr!("conversation", name = labels::name(name))
             }
             _ => mission.objective.clone(),
         };
@@ -157,7 +158,7 @@ impl MissionScreen {
         }
         let button = Button::new("cancel-mission")
             .debug_selector(|| "cancel-mission".into())
-            .label("Arrêter…")
+            .label(tr!("stop-ask"))
             .disabled(self.state.read(cx).is_acting())
             .on_click(cx.listener(|this, _, window, cx| {
                 let state = this.state.clone();
@@ -165,8 +166,8 @@ impl MissionScreen {
                     let change = Change::Act(vec![Action::Cancel]);
                     state.update(cx, |state, cx| state.change(change, cx));
                 };
-                let title = "Arrêter cette mission pour de bon ?";
-                confirm(title, labels::CANCELLATION, "Arrêter", cancel, window, cx);
+                let title = tr!("stop-question");
+                confirm(title, tr!("stop-help"), tr!("stop"), cancel, window, cx);
             }));
         Some(button)
     }
@@ -185,8 +186,8 @@ impl MissionScreen {
             .and_then(|id| missions.colleague_name(id));
         let change = (!is_over(mission)).then(|| {
             let label = match mission.colleague_id {
-                Some(_) => "Changer…",
-                None => "Confier à…",
+                Some(_) => tr!("assign-change"),
+                None => tr!("assign-ask"),
             };
             Button::new("change-colleague")
                 .debug_selector(|| "change-colleague".into())
@@ -218,7 +219,7 @@ impl MissionScreen {
             })
             .collect();
         if current.is_some() {
-            choices.push(("unassign".into(), "Personne pour l'instant".into(), None));
+            choices.push(("unassign".into(), tr!("assign-nobody").into(), None));
         }
 
         let state = self.state.clone();
@@ -239,8 +240,8 @@ impl MissionScreen {
                     None => button.ghost(),
                 }
             });
-            let help = "Le journal et les notes de la mission sont gardés.";
-            dialog.title("Confier la mission").child(
+            let help = tr!("assign-help");
+            dialog.title(tr!("assign")).child(
                 v_flex()
                     .gap_2()
                     .child(
@@ -258,6 +259,10 @@ impl MissionScreen {
     /// What the agent asks to the human, if anything.
     fn request(&self, mission: &Mission, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let reply = self.reply.read(cx).value().trim().to_owned();
+        let missions = self.missions.read(cx);
+        let name = mission
+            .colleague_id
+            .and_then(|id| missions.colleague_name(id));
         let (title, text, buttons) = match &mission.state {
             State::AwaitingApproval {
                 request,
@@ -266,21 +271,24 @@ impl MissionScreen {
             } => {
                 let request = *request;
                 let reason = if reply.is_empty() {
-                    "refusé".into()
+                    tr!("denied")
                 } else {
                     reply
                 };
                 let approve = vec![Action::Approve { request }];
                 let deny = vec![Action::Deny { request, reason }];
-                let missions = self.missions.read(cx);
-                let (title, text) = labels::approval(skill, input, |id| missions.objective(id));
-                let mut buttons = vec![self.button("approve", "Approuver", approve, cx).primary()];
+                let (title, text) =
+                    labels::approval(name, skill, input, |id| missions.objective(id));
+                let mut buttons = vec![
+                    self.button("approve", tr!("approve"), approve, cx)
+                        .primary(),
+                ];
                 if let Some(site) = site::requested(skill, input) {
-                    let label = labels::trust(&site);
+                    let label = tr!("trust", site = site.as_str());
                     let trust = Change::Trust { site, request };
                     buttons.push(self.change_button("trust", label, trust, cx));
                 }
-                buttons.push(self.button("deny", "Refuser", deny, cx));
+                buttons.push(self.button("deny", tr!("deny"), deny, cx));
                 (title, text, buttons)
             }
             State::AwaitingAnswer { request, question } => {
@@ -290,7 +298,7 @@ impl MissionScreen {
                     answer: reply,
                 };
                 let button = self
-                    .button("answer", "Répondre", vec![answer], cx)
+                    .button("answer", tr!("answer"), vec![answer], cx)
                     .primary();
                 let button = if is_empty {
                     button.disabled(true)
@@ -298,7 +306,7 @@ impl MissionScreen {
                     button
                 };
                 (
-                    "L'agent te demande :".into(),
+                    tr!("question", name = labels::name(name)),
                     question.as_str(),
                     vec![button],
                 )
@@ -332,12 +340,12 @@ impl Render for MissionScreen {
             .debug_selector(|| "back".into())
             .ghost()
             .icon(IconName::ArrowLeft)
-            .tooltip("Retour")
+            .tooltip(tr!("back"))
             .on_click(cx.listener(|this, _, _, cx| cx.emit(Navigate(this.back))));
 
         let place = match self.back {
-            Route::Channel(_) => "Journal",
-            _ => "Mission",
+            Route::Channel(_) => tr!("journal"),
+            _ => tr!("mission"),
         };
 
         let is_conversation = matches!(self.back, Route::Channel(_));
@@ -349,7 +357,7 @@ impl Render for MissionScreen {
                 h_flex().justify_center().child(
                     Button::new("older")
                         .debug_selector(|| "older".into())
-                        .label("Voir plus ancien")
+                        .label(tr!("older-entries"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.update(cx, |state, cx| state.show_older(cx));
                         })),
@@ -363,13 +371,17 @@ impl Render for MissionScreen {
                 .children((!is_conversation && !details.notes.is_empty()).then(|| {
                     v_flex()
                         .gap_3()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Notes"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tr!("notes")))
                         .child(notes(&details.notes, cx))
                 }))
                 .children((!details.journal.is_empty()).then(|| {
                     v_flex()
                         .gap_3()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Journal"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr!("journal")),
+                        )
                         .child(journal(&details.journal, cx))
                         .children(older)
                 }))
@@ -392,7 +404,7 @@ impl Render for MissionScreen {
                         .p_6()
                         .gap_4()
                         .children(error)
-                        .children(is_loading.then_some("Chargement…"))
+                        .children(is_loading.then(|| tr!("loading")))
                         .children(details)
                         .overflow_y_scrollbar(),
                 ),

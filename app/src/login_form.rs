@@ -7,6 +7,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Disableable, v_flex};
 
+use crate::i18n::tr;
 use crate::labels;
 use crate::state::{Connect, Connected, Credentials};
 
@@ -30,7 +31,7 @@ impl LoginForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = |placeholder, window: &mut Window, cx: &mut Context<Self>| {
+        let field = |placeholder: String, window: &mut Window, cx: &mut Context<Self>| {
             let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
             cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
@@ -43,8 +44,8 @@ impl LoginForm {
             .detach();
             field
         };
-        let server = field(labels::ADDRESS_EXAMPLE, window, cx);
-        let token = field("", window, cx);
+        let server = field(tr!("server-address-example"), window, cx);
+        let token = field(String::new(), window, cx);
         token.update(cx, |token, cx| token.set_masked(true, window, cx));
         // Only what is missing has to be typed.
         let first = if address.is_empty() {
@@ -109,17 +110,17 @@ impl Render for LoginForm {
                 div()
                     .text_2xl()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Connexion"),
+                    .child(tr!("sign-in")),
             )
             .child(
-                v_flex().gap_1().child("Adresse du serveur").child(
+                v_flex().gap_1().child(tr!("server-address")).child(
                     div()
                         .debug_selector(|| "address".into())
                         .child(Input::new(&self.address).disabled(self.is_connecting)),
                 ),
             )
             .child(
-                v_flex().gap_1().child("Clé privée").child(
+                v_flex().gap_1().child(tr!("private-key")).child(
                     div().debug_selector(|| "token".into()).child(
                         Input::new(&self.token)
                             .mask_toggle()
@@ -138,9 +139,9 @@ impl Render for LoginForm {
                     .primary()
                     .w_full()
                     .label(if self.is_connecting {
-                        "Connexion…"
+                        tr!("connecting")
                     } else {
-                        "Se connecter"
+                        tr!("sign-in-action")
                     })
                     .disabled(self.is_connecting || is_incomplete)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
-use protocol::Administration;
+use protocol::{Administration, Text};
 use uuid::Uuid;
 
 use super::{Live, ask};
@@ -97,7 +97,7 @@ impl Overview {
         id: String,
         values: BTreeMap<String, String>,
         cx: &mut Context<Self>,
-    ) -> Task<Result<String, Error>> {
+    ) -> Task<Result<Text, Error>> {
         ask(&self.api, cx, move |api| api.test_plugin(&id, &values))
     }
 

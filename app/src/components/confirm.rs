@@ -4,17 +4,19 @@ use gpui::{App, InteractiveElement, ParentElement, SharedString, Styled, Window}
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{WindowExt, h_flex, v_flex};
 
+use crate::i18n::tr;
+
 /// Opens a dialog to confirm something that can't be undone. `action` says what
 /// it is on the button that runs `on_confirm`.
 pub fn confirm(
     title: impl Into<SharedString>,
     text: impl Into<SharedString>,
-    action: &'static str,
+    action: impl Into<SharedString>,
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (title, text) = (title.into(), text.into());
+    let (title, text, action) = (title.into(), text.into(), action.into());
     let on_confirm = Rc::new(on_confirm);
     window.open_dialog(cx, move |dialog, _, _| {
         let on_confirm = Rc::clone(&on_confirm);
@@ -31,14 +33,14 @@ pub fn confirm(
                         .child(
                             Button::new("cancel")
                                 .debug_selector(|| "cancel".into())
-                                .label("Annuler")
+                                .label(tr!("cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("confirm")
                                 .debug_selector(|| "confirm".into())
                                 .danger()
-                                .label(action)
+                                .label(action.clone())
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     on_confirm(window, cx);

@@ -9,6 +9,7 @@ use gpui_component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use uuid::Uuid;
 
 use crate::components::toast;
+use crate::i18n::tr;
 use crate::labels;
 use crate::state::Overview;
 
@@ -30,7 +31,7 @@ impl CapForm {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let title = format!("Plafond de {name}");
+        let title = tr!("cap-title", name = name);
         let form = cx.new(|cx| Self::new(overview, colleague, cap, window, cx));
         let content = form.clone();
         let dialog = window.open_dialog(cx, move |dialog, _, _| {
@@ -57,7 +58,7 @@ impl CapForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let amount = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("Aucun plafond");
+            let mut state = InputState::new(window, cx).placeholder(tr!("cap-none"));
             if let Some(cap) = cap {
                 state.set_value(labels::amount(cap), window, cx);
             }
@@ -89,7 +90,7 @@ impl CapForm {
         let text = self.amount.read(cx).value().trim().to_owned();
         let cap = labels::parse_amount(&text);
         if cap.is_none() && !text.is_empty() {
-            self.error = Some(labels::INVALID_AMOUNT.into());
+            self.error = Some(tr!("cap-invalid"));
             cx.notify();
             return;
         }
@@ -109,8 +110,8 @@ impl CapForm {
                     Ok(()) => {
                         this.close(window, cx);
                         let done = match cap {
-                            Some(_) => "Plafond enregistré.",
-                            None => "Il n'y a plus de plafond.",
+                            Some(_) => tr!("cap-saved"),
+                            None => tr!("cap-removed"),
                         };
                         toast(done, window, cx);
                     }
@@ -137,7 +138,7 @@ impl Render for CapForm {
             .child(
                 v_flex()
                     .gap_1()
-                    .child("Dollars par mois")
+                    .child(tr!("cap-label"))
                     .child(
                         div()
                             .debug_selector(|| "cap".into())
@@ -147,7 +148,7 @@ impl Render for CapForm {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(labels::CAP_HELP),
+                            .child(tr!("cap-help")),
                     ),
             )
             .children(
@@ -162,14 +163,14 @@ impl Render for CapForm {
                     .child(
                         Button::new("cancel-cap")
                             .debug_selector(|| "cancel-cap".into())
-                            .label("Annuler")
+                            .label(tr!("cancel"))
                             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
                     .child(
                         Button::new("save-cap")
                             .debug_selector(|| "save-cap".into())
                             .primary()
-                            .label("Enregistrer")
+                            .label(tr!("save"))
                             .disabled(self.is_saving)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),

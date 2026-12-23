@@ -11,6 +11,7 @@ use gpui_component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use protocol::{Colleague, MAX_INSTRUCTIONS};
 
 use crate::components::toast;
+use crate::i18n::tr;
 use crate::labels;
 use crate::state::Missions;
 
@@ -40,8 +41,8 @@ impl ColleagueForm {
         cx: &mut App,
     ) -> Entity<Self> {
         let title = match &colleague {
-            Some(colleague) => format!("Configurer {}", colleague.name),
-            None => "Nouveau collègue".into(),
+            Some(colleague) => tr!("configure-colleague", name = colleague.name.as_str()),
+            None => tr!("new-colleague"),
         };
         let is_new = colleague.is_none();
         let form = cx.new(|cx| Self::new(missions, colleague, window, cx));
@@ -79,7 +80,8 @@ impl ColleagueForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Ada"));
+        let name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("colleague-name-example")));
         cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.save(window, cx),
             InputEvent::Change => this.edited(cx),
@@ -94,7 +96,7 @@ impl ColleagueForm {
         let instructions = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
                 .auto_grow(6, 14)
-                .placeholder(labels::INSTRUCTIONS_EXAMPLE);
+                .placeholder(tr!("instructions-example"));
             state.set_value(text, window, cx);
             state
         });
@@ -129,10 +131,14 @@ impl ColleagueForm {
         }
         let length = instructions.chars().count();
         if length > MAX_INSTRUCTIONS {
-            self.error = Some(labels::instructions_too_long(length));
+            self.error = Some(tr!(
+                "instructions-too-long",
+                length = length,
+                max = MAX_INSTRUCTIONS
+            ));
         } else if self.colleague.is_none() && self.missions.read(cx).is_name_taken(&name) {
             // `@Name` would mean both.
-            self.error = Some(labels::name_taken(&name));
+            self.error = Some(tr!("name-taken", name = name.as_str()));
         }
         cx.notify();
         if self.error.is_some() {
@@ -155,8 +161,8 @@ impl ColleagueForm {
                     Ok(colleague) => {
                         this.close(window, cx);
                         let text = match is_new {
-                            true => format!("{} a rejoint tes collègues.", colleague.name),
-                            false => "Consignes enregistrées.".into(),
+                            true => tr!("colleague-created", name = colleague.name.as_str()),
+                            false => tr!("instructions-saved"),
                         };
                         toast(text, window, cx);
                         if is_new {
@@ -184,15 +190,15 @@ impl Render for ColleagueForm {
         let name = self.colleague.is_none().then(|| {
             v_flex()
                 .gap_1()
-                .child("Nom")
+                .child(tr!("colleague-name"))
                 .child(Input::new(&self.name).disabled(self.is_saving))
         });
         let is_incomplete =
             self.colleague.is_none() && self.name.read(cx).value().trim().is_empty();
         let save = match (&self.colleague, self.is_saving) {
-            (_, true) => "Enregistrement…",
-            (Some(_), false) => "Enregistrer",
-            (None, false) => "Créer",
+            (_, true) => tr!("saving"),
+            (Some(_), false) => tr!("save"),
+            (None, false) => tr!("colleague-create"),
         };
 
         v_flex()
@@ -201,7 +207,7 @@ impl Render for ColleagueForm {
             .child(
                 v_flex()
                     .gap_1()
-                    .child("Rôle et consignes")
+                    .child(tr!("instructions"))
                     .child(
                         div()
                             .debug_selector(|| "instructions".into())
@@ -211,7 +217,7 @@ impl Render for ColleagueForm {
                         div()
                             .text_sm()
                             .text_color(muted)
-                            .child(labels::INSTRUCTIONS_HELP),
+                            .child(tr!("instructions-help")),
                     ),
             )
             .children(
@@ -226,7 +232,7 @@ impl Render for ColleagueForm {
                     .child(
                         Button::new("cancel-colleague")
                             .debug_selector(|| "cancel-colleague".into())
-                            .label("Annuler")
+                            .label(tr!("cancel"))
                             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
                     .child(

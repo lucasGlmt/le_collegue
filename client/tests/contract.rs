@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use plugins::{Host, Manifest, Plugin, Telegram};
-use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Update};
+use plugins::{Host, Manifest, Plugin, Problem, Telegram};
+use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Text, Update};
 use server::Secret;
 use store::Store;
 use uuid::Uuid;
@@ -58,25 +58,29 @@ impl Plugin for FakeTelegram {
         Telegram.manifest()
     }
 
-    fn test(&self, host: &dyn Host) -> Result<String, BoxError> {
+    fn test(&self, host: &dyn Host) -> Result<Text, Problem> {
         if host.load("is_kept")?.is_some() {
-            return Ok("kept".into());
+            return Ok(Text::untranslated("kept"));
         }
-        Err("refused".into())
+        Err(Problem(Text::untranslated("refused")))
     }
 
-    fn status(&self, host: &dyn Host) -> Result<PluginStatus, BoxError> {
+    fn status(&self, host: &dyn Host) -> Result<PluginStatus, Problem> {
         host.save("is_kept", "yes")?;
-        let text = "ready".into();
+        let text = Text::untranslated("ready");
         Ok(PluginStatus::On { text })
     }
 
-    fn receive(&self, _: &dyn Host) -> Result<Vec<String>, BoxError> {
+    fn receive(&self, _: &dyn Host) -> Result<Vec<String>, Problem> {
         std::thread::sleep(Duration::from_millis(20));
         Ok(Vec::new())
     }
 
-    fn send(&self, _: &dyn Host, _: Option<&str>, _: &str) -> Result<(), BoxError> {
+    fn send(&self, _: &dyn Host, _: &str, _: &str) -> Result<(), Problem> {
+        Ok(())
+    }
+
+    fn tell(&self, _: &dyn Host, _: &Text) -> Result<(), Problem> {
         Ok(())
     }
 }
@@ -105,6 +109,7 @@ fn with_api(test: impl FnOnce(&str)) {
 fn code<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
     match result.unwrap_err() {
         Error::Refused { code, .. } => code,
+        Error::Plugin(_) => "plugin_failed".into(),
         error => panic!("{error:?}"),
     }
 }

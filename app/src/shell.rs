@@ -11,6 +11,7 @@ use gpui_component::{ActiveTheme, h_flex, v_flex};
 
 use crate::app_view::{AppView, SignOut};
 use crate::components::{toast_warning, top_bar};
+use crate::i18n::{APP_NAME, tr};
 use crate::labels;
 use crate::login_form::LoginForm;
 use crate::state::{Connect, Credentials, Live, forget, load, save};
@@ -59,7 +60,7 @@ impl Shell {
         match start {
             Start::Saved => this.read_saved(window, cx),
             Start::Settings(credentials) => this.check(credentials, window, cx),
-            Start::Ready(api) => this.open(api, "Démo".into(), window, cx),
+            Start::Ready(api) => this.open(api, tr!("demo"), window, cx),
         }
         this
     }
@@ -75,7 +76,7 @@ impl Shell {
                     this.check(credentials, window, cx);
                 }
                 Ok(None) => this.ask("", None, window, cx),
-                Err(()) => this.ask("", Some(labels::KEYCHAIN_UNREADABLE.into()), window, cx),
+                Err(()) => this.ask("", Some(tr!("keychain-unreadable")), window, cx),
             });
         });
     }
@@ -133,7 +134,7 @@ impl Shell {
             let saved = saved.await;
             let _ = this.update_in(cx, |this, window, cx| match saved {
                 Ok(()) => this.is_saved = true,
-                Err(()) => toast_warning(labels::KEYCHAIN_UNWRITABLE, window, cx),
+                Err(()) => toast_warning(tr!("keychain-unwritable"), window, cx),
             });
         });
     }
@@ -165,7 +166,7 @@ impl Shell {
             let forgotten = forgotten.await;
             let _ = this.update_in(cx, |this, window, cx| match forgotten {
                 Ok(()) => this.is_saved = false,
-                Err(()) => toast_warning(labels::KEYCHAIN_KEPT, window, cx),
+                Err(()) => toast_warning(tr!("keychain-kept"), window, cx),
             });
         });
     }
@@ -193,7 +194,7 @@ impl Shell {
                     .child(
                         Button::new("change-server")
                             .debug_selector(|| "change-server".into())
-                            .label("Changer de serveur")
+                            .label(tr!("change-server"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.ask(&address, None, window, cx);
                             })),
@@ -202,7 +203,7 @@ impl Shell {
                         Button::new("retry")
                             .debug_selector(|| "retry".into())
                             .primary()
-                            .label("Réessayer")
+                            .label(tr!("retry"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.check(retried.clone(), window, cx);
                             })),
@@ -221,7 +222,7 @@ impl Render for Shell {
                     div()
                         .text_3xl()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Le Collègue"),
+                        .child(APP_NAME),
                 )
                 .child(below)
                 .into_any_element()

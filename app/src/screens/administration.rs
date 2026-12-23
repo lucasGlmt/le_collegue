@@ -8,14 +8,17 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use protocol::{
     Administration, ColleagueSpending, DaySpending, MissionSpending, Plugin, PluginStatus,
 };
 
-use crate::app_view::SignOut;
+use crate::app_view::{LanguageChanged, SignOut};
 use crate::cap_form::CapForm;
-use crate::components::{Bar, bar_chart, confirm, error_alert, meter, toast, toast_error, top_bar};
+use crate::components::{
+    Bar, bar_chart, confirm, error_alert, meter, toast, toast_error, toast_warning, top_bar,
+};
+use crate::i18n::{self, Language, language, tr};
 use crate::labels;
 use crate::plugin_form::PluginForm;
 use crate::route::{Navigate, Route};
@@ -37,6 +40,7 @@ pub struct AdministrationScreen {
 
 impl EventEmitter<Navigate> for AdministrationScreen {}
 impl EventEmitter<SignOut> for AdministrationScreen {}
+impl EventEmitter<LanguageChanged> for AdministrationScreen {}
 
 impl AdministrationScreen {
     pub fn new(
@@ -62,7 +66,7 @@ impl AdministrationScreen {
         let month = known.month;
         v_flex()
             .gap_1()
-            .child(title("Ce mois-ci"))
+            .child(title(tr!("this-month")))
             .child(
                 div()
                     .text_3xl()
@@ -80,7 +84,7 @@ impl AdministrationScreen {
                     div()
                         .text_sm()
                         .text_color(theme.warning)
-                        .child(labels::UNKNOWN_PRICE)
+                        .child(tr!("unknown-price"))
                 }),
             )
     }
@@ -95,17 +99,20 @@ impl AdministrationScreen {
         let theme = cx.theme();
         let missions = self.missions.read(cx);
         let name = match spending.colleague_id {
-            None => "Collègues supprimés".into(),
+            None => tr!("deleted-colleagues"),
             Some(id) => missions
                 .colleague_name(id)
-                .unwrap_or("Collègue inconnu")
-                .to_owned(),
+                .map_or_else(|| tr!("unknown-colleague"), str::to_owned),
         };
         let cost = spending.spent.cost;
         let cap = spending.cap;
         let is_reached = cap.is_some_and(|cap| cost >= cap);
         let amount = match cap {
-            Some(cap) => format!("{} sur {}", labels::money(cost), labels::money(cap)),
+            Some(cap) => tr!(
+                "cap-usage",
+                cost = labels::money(cost),
+                cap = labels::money(cap)
+            ),
             None => labels::money(cost),
         };
         let button = spending.colleague_id.map(|id| {
@@ -113,7 +120,7 @@ impl AdministrationScreen {
             Button::new(("cap", index))
                 .debug_selector(move || format!("cap-{index}"))
                 .small()
-                .label("Plafond…")
+                .label(tr!("cap-ask"))
                 // It would have no effect.
                 .disabled(!has_price && cap.is_none())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -143,7 +150,7 @@ impl AdministrationScreen {
                         div()
                             .text_sm()
                             .text_color(theme.warning)
-                            .child("Plafond atteint : arrêté jusqu'au mois prochain")
+                            .child(tr!("cap-reached"))
                     })),
             )
             .child(
@@ -198,13 +205,13 @@ impl AdministrationScreen {
                     .debug_selector(move || format!("distrust-{index}"))
                     .flex_none()
                     .small()
-                    .label("Retirer…")
+                    .label(tr!("remove-ask"))
                     .on_click(cx.listener(move |_, _, window, cx| {
                         let (this, site) = (cx.entity(), name.clone());
                         confirm(
-                            format!("Retirer {name} ?"),
-                            labels::distrust(&name),
-                            "Retirer",
+                            tr!("remove-question", name = name.as_str()),
+                            tr!("site-remove-help", site = name.as_str()),
+                            tr!("remove"),
                             move |window, cx| {
                                 let site = site.clone();
                                 this.update(cx, |this, cx| this.distrust(site, window, cx));
@@ -220,13 +227,13 @@ impl AdministrationScreen {
         let saved = self
             .overview
             .update(cx, |overview, cx| overview.distrust_site(site, cx));
-        Self::report(saved, "Site retiré.", window, cx);
+        Self::report(saved, tr!("site-removed"), window, cx);
     }
 
     /// Says once something is done, or why it is not.
     fn report(
         saved: Task<Result<(), Error>>,
-        done: &'static str,
+        done: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -252,7 +259,7 @@ impl AdministrationScreen {
             PluginStatus::ToLink { .. } | PluginStatus::Failed { .. } => theme.warning,
             _ => theme.muted_foreground,
         };
-        let button = |name: &'static str, label: &'static str| {
+        let button = |name: &'static str, label: String| {
             Button::new((name, index))
                 .debug_selector(move || format!("{name}-{index}"))
                 .small()
@@ -263,7 +270,7 @@ impl AdministrationScreen {
             PluginStatus::ToLink { url, .. } if url.starts_with("https://") => {
                 let url = url.clone();
                 Some(
-                    button("link", "Relier")
+                    button("link", tr!("plugin-link"))
                         .primary()
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
@@ -273,38 +280,39 @@ impl AdministrationScreen {
         let buttons = if plugin.status == PluginStatus::Off {
             let (overview, plugin) = (self.overview.clone(), plugin.clone());
             vec![
-                button("set-up", "Configurer…").on_click(move |_, window, cx| {
+                button("set-up", tr!("plugin-set-up")).on_click(move |_, window, cx| {
                     PluginForm::open(overview.clone(), plugin.clone(), window, cx);
                 }),
             ]
         } else {
             let id = plugin.id.clone();
-            let test = button("test", "Tester")
+            let test = button("test", tr!("test"))
                 .disabled(self.testing.as_ref() == Some(&id))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.test(id.clone(), window, cx);
                 }));
             let (id, name) = (plugin.id.clone(), plugin.name.clone());
-            let remove =
-                button("remove", "Retirer…").on_click(cx.listener(move |_, _, window, cx| {
+            let remove = button("remove", tr!("remove-ask")).on_click(cx.listener(
+                move |_, _, window, cx| {
                     let (this, id) = (cx.entity(), id.clone());
                     confirm(
-                        format!("Retirer {name} ?"),
-                        labels::REMOVE_PLUGIN,
-                        "Retirer",
+                        tr!("remove-question", name = name.as_str()),
+                        tr!("plugin-remove-help"),
+                        tr!("remove"),
                         move |window, cx| {
                             let id = id.clone();
                             this.update(cx, |this, cx| {
                                 let removed = this
                                     .overview
                                     .update(cx, |overview, cx| overview.remove_plugin(id, cx));
-                                Self::report(removed, "Connecteur retiré.", window, cx);
+                                Self::report(removed, tr!("plugin-removed"), window, cx);
                             });
                         },
                         window,
                         cx,
                     );
-                }));
+                },
+            ));
             link.into_iter().chain([test, remove]).collect()
         };
         h_flex()
@@ -339,13 +347,36 @@ impl AdministrationScreen {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.testing = None;
                 match tested {
-                    Ok(text) => toast(text, window, cx),
+                    Ok(text) => toast(text.get(language().code()).to_owned(), window, cx),
                     Err(error) => toast_error(&error, window, cx),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn language(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let choices = [None].into_iter().chain(Language::ALL.map(Some));
+        let buttons = choices.map(|choice| {
+            let code = choice.map_or("system", Language::code);
+            Button::new(code)
+                .debug_selector(move || format!("language-{code}"))
+                .small()
+                .label(choice.map_or_else(|| tr!("language-system"), |l| l.name().into()))
+                .selected(i18n::choice() == choice)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let is_kept = i18n::choose(choice).is_ok();
+                    cx.emit(LanguageChanged);
+                    if !is_kept {
+                        toast_warning(tr!("language-unsaved"), window, cx);
+                    }
+                }))
+        });
+        v_flex()
+            .gap_2()
+            .child(title(tr!("language")))
+            .child(h_flex().flex_wrap().gap_2().children(buttons))
     }
 
     fn setup(known: &Administration, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -365,13 +396,13 @@ impl AdministrationScreen {
         });
         v_flex()
             .gap_2()
-            .child(title("Serveur"))
+            .child(title(tr!("server")))
             .children(lines)
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(labels::SETUP_HELP),
+                    .child(tr!("setup-help")),
             )
     }
 
@@ -385,7 +416,7 @@ impl AdministrationScreen {
                 div()
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Administration"),
+                    .child(tr!("administration")),
             )
             .child(
                 h_flex()
@@ -404,13 +435,13 @@ impl AdministrationScreen {
                             .debug_selector(|| "sign-out".into())
                             .flex_none()
                             .small()
-                            .label("Se déconnecter…")
+                            .label(tr!("sign-out-ask"))
                             .on_click(cx.listener(|_, _, window, cx| {
                                 let this = cx.entity();
                                 confirm(
-                                    "Se déconnecter ?",
-                                    labels::SIGN_OUT,
-                                    "Se déconnecter",
+                                    tr!("sign-out-question"),
+                                    tr!("sign-out-help"),
+                                    tr!("sign-out"),
                                     move |_, cx| this.update(cx, |_, cx| cx.emit(SignOut)),
                                     window,
                                     cx,
@@ -454,33 +485,32 @@ impl AdministrationScreen {
             .child(
                 v_flex()
                     .gap_2()
-                    .child(title("30 derniers jours"))
+                    .child(title(tr!("last-days")))
                     .child(days(&known.days, cx)),
             )
             .children((!colleagues.is_empty()).then(|| {
                 v_flex()
-                    .child(title("Par collègue, ce mois-ci"))
+                    .child(title(tr!("by-colleague")))
                     .children(colleagues)
             }))
             .children((!missions.is_empty()).then(|| {
                 v_flex()
-                    .child(title("Missions les plus coûteuses, ce mois-ci"))
+                    .child(title(tr!("costliest-missions")))
                     .children(missions)
             }))
             .children(
                 (!plugins.is_empty())
-                    .then(|| v_flex().child(title("Connecteurs")).children(plugins)),
+                    .then(|| v_flex().child(title(tr!("plugins"))).children(plugins)),
             )
-            .children((!sites.is_empty()).then(|| {
-                v_flex()
-                    .child(title("Sites toujours autorisés"))
-                    .children(sites)
-            }))
+            .children(
+                (!sites.is_empty()).then(|| v_flex().child(title(tr!("sites"))).children(sites)),
+            )
+            .child(Self::language(cx))
             .child(Self::setup(known, cx))
     }
 }
 
-fn title(text: &'static str) -> impl IntoElement {
+fn title(text: String) -> impl IntoElement {
     div().font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
@@ -497,16 +527,16 @@ fn days(days: &[DaySpending], cx: &Context<AdministrationScreen>) -> impl IntoEl
         .iter()
         .map(|day| Bar {
             value: day.spent.cost,
-            details: format!(
-                "{} : {}",
-                labels::day(day.date, today),
-                labels::money(day.spent.cost)
+            details: tr!(
+                "day-cost",
+                day = labels::day(day.date, today),
+                cost = labels::money(day.spent.cost)
             ),
         })
         .collect();
     bar_chart(
         bars,
-        format!("Maximum : {}", labels::money(highest)),
+        tr!("highest-cost", cost = labels::money(highest)),
         ends,
         cx,
     )
@@ -526,7 +556,7 @@ impl Render for AdministrationScreen {
                         .p_6()
                         .gap_4()
                         .children(overview.error().map(error_alert))
-                        .children(is_loading.then_some("Chargement…"))
+                        .children(is_loading.then(|| tr!("loading")))
                         .children(overview.known().map(|known| self.content(known, cx)))
                         .overflow_y_scrollbar(),
                 ),

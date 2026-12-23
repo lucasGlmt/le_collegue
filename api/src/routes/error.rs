@@ -21,6 +21,7 @@ impl ApiError {
             body: ErrorBody {
                 code: code.into(),
                 message: message.to_string(),
+                text: None,
             },
         }
     }
@@ -98,7 +99,11 @@ impl From<SupervisorError> for ApiError {
             E::AgentStopped => (StatusCode::SERVICE_UNAVAILABLE, "agent_stopped"),
             E::Store(_) | E::Factory(_) => return Self::internal(error),
         };
-        Self::new(status, code, error)
+        let mut answer = Self::new(status, code, &error);
+        if let E::Plugin(problem) = error {
+            answer.body.text = Some(problem.0);
+        }
+        answer
     }
 }
 

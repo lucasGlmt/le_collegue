@@ -4,7 +4,8 @@ use std::time::Duration;
 use serde_json::Value;
 use url::{Host, Url};
 
-use crate::{Answer, BoxError, Manifest};
+use crate::i18n::problem;
+use crate::{Answer, Manifest, Problem};
 
 /// Longer than what plugins wait for.
 const TIMEOUT: Duration = Duration::from_secs(45);
@@ -44,14 +45,14 @@ impl Network {
         settings: &BTreeMap<String, String>,
         url: &str,
         body: &Value,
-    ) -> Result<Answer, BoxError> {
+    ) -> Result<Answer, Problem> {
         let (host, url) = address(manifest, settings, url)?;
         // The details may hold the address, and so a secret.
         let mut response = self
             .0
             .post(url.as_str())
             .send_json(body)
-            .map_err(|_| format!("{host} ne répond pas"))?;
+            .map_err(|_| problem!("error-no-answer", host = host.as_str()))?;
         Ok(Answer {
             status: response.status().as_u16(),
             body: response
@@ -69,7 +70,7 @@ fn address(
     manifest: &Manifest,
     settings: &BTreeMap<String, String>,
     url: &str,
-) -> Result<(String, Url), BoxError> {
+) -> Result<(String, Url), Problem> {
     let allowed = |url: &Url| {
         let Some(Host::Domain(host)) = url.host() else {
             return None;
@@ -86,12 +87,15 @@ fn address(
     for (key, value) in settings {
         filled = filled.replace(&format!("{{{key}}}"), &encoded(value));
     }
-    let filled = Url::parse(&filled).map_err(|_| "adresse invalide")?;
+    let filled = Url::parse(&filled).map_err(|_| problem!("error-invalid-address"))?;
     // Settings must not change the site.
     let host = Url::parse(url).ok().as_ref().and_then(allowed);
     match (host, allowed(&filled)) {
         (Some(before), Some(after)) if before == after => Ok((after, filled)),
-        _ => Err(format!("{} ne peut pas joindre cette adresse", manifest.name).into()),
+        _ => Err(problem!(
+            "error-forbidden-address",
+            plugin = manifest.name.as_str()
+        )),
     }
 }
 

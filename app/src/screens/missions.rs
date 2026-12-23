@@ -9,6 +9,7 @@ use gpui_kit_assets::IconName;
 use protocol::Mission;
 
 use crate::components::{error_alert, status_tag, top_bar};
+use crate::i18n::tr;
 use crate::labels;
 use crate::mission_form::{Created, MissionForm};
 use crate::route::{Navigate, Route};
@@ -85,8 +86,8 @@ impl Render for MissionsScreen {
         let message = match &missions {
             // The error says enough.
             None if state.error().is_some() => None,
-            None => Some("Chargement…"),
-            Some(missions) if missions.is_empty() => Some("Aucune mission pour l'instant."),
+            None => Some(tr!("loading")),
+            Some(missions) if missions.is_empty() => Some(tr!("no-mission")),
             Some(_) => None,
         };
         let rows: Vec<_> = missions
@@ -102,14 +103,18 @@ impl Render for MissionsScreen {
                 h_flex()
                     .w_full()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Missions"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr!("missions")),
+                    )
                     .child(
                         Button::new("add-mission")
                             .debug_selector(|| "add-mission".into())
                             .primary()
                             .small()
                             .icon(IconName::Plus)
-                            .label("Nouvelle mission")
+                            .label(tr!("new-mission"))
                             // Someone has to do it.
                             .disabled(state.colleagues().is_empty())
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),

@@ -7,6 +7,7 @@ use gpui_component::text::{
 };
 use gpui_component::tooltip::Tooltip;
 
+use crate::i18n::tr;
 use crate::theme as colors;
 
 /// Text of a message, written in Markdown.
@@ -52,7 +53,7 @@ impl MarkdownPlugin for ImageNames {
         };
         let text = match name.trim() {
             "" => "[image]".into(),
-            name => format!("[image : {name}]"),
+            name => tr!("image", name = name),
         };
         Some(MarkdownNode::new("image-name", ()).text(text))
     }

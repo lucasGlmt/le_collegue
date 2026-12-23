@@ -8,7 +8,7 @@ use protocol::{
     Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
     Entry, Event, GeneralMessage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
     MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price, Report, SettingKind, Setup,
-    Spent, State, Update,
+    Spent, State, Text, Update,
 };
 use uuid::Uuid;
 
@@ -891,16 +891,19 @@ impl Api for Demo {
     }
 
     /// Only a value with a colon, as real ones have, is accepted.
-    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<String, Error> {
+    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error> {
         check_plugin(id)?;
         if values.is_empty() && self.world().is_plugged {
-            return Ok("@demo_bot répond.".into());
+            return Ok(text("@demo_bot is responding.", "@demo_bot répond."));
         }
         check_settings(id, values)?;
         if values.values().all(|value| value.contains(':')) {
-            return Ok("@demo_bot répond.".into());
+            return Ok(text("@demo_bot is responding.", "@demo_bot répond."));
         }
-        Err(refused("plugin_failed", "Telegram refuse la clé du bot"))
+        Err(Error::Plugin(text(
+            "Telegram rejected the bot token",
+            "clé du bot refusée par Telegram",
+        )))
     }
 
     fn updates(&self) -> Result<Updates, Error> {
@@ -932,22 +935,35 @@ impl Api for Demo {
     }
 }
 
+fn text(english: &str, french: &str) -> Text {
+    Text::untranslated(english).with("fr", french)
+}
+
 /// The only plugin.
 fn telegram(is_plugged: bool) -> Plugin {
     Plugin {
         id: "telegram".into(),
         name: "Telegram".into(),
-        description: "Le canal Général dans une conversation avec ton bot.".into(),
+        description: text(
+            "The General channel in a conversation with your bot.",
+            "Le canal Général dans une conversation avec votre bot.",
+        ),
         hosts: vec!["api.telegram.org".into()],
         settings: vec![PluginSetting {
             key: "token".into(),
-            label: "Clé du bot".into(),
-            help: "Écris /newbot à @BotFather sur Telegram : il te la donne.".into(),
+            label: text("Bot token", "Clé du bot"),
+            help: text(
+                "Send /newbot to @BotFather on Telegram to get it.",
+                "Envoyez /newbot à @BotFather sur Telegram pour l'obtenir.",
+            ),
             kind: SettingKind::Secret,
         }],
         status: if is_plugged {
             PluginStatus::ToLink {
-                text: "Ouvre @demo_bot et appuie sur Démarrer".into(),
+                text: text(
+                    "Open @demo_bot and press Start",
+                    "Ouvrez @demo_bot et appuyez sur Démarrer",
+                ),
                 url: "https://t.me/demo_bot?start=demo".into(),
             }
         } else {

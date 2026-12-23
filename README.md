@@ -141,7 +141,20 @@ Dans `app/src` :
 - `components` : les morceaux d'écrans. Ils affichent ce qu'on leur donne, sans connaître ni l'API ni l'état
 - `state` : les données affichées. C'est le seul endroit qui appelle l'API, en arrière-plan
 - `shell.rs` : l'écran de démarrage, qui mène au formulaire de connexion ou à l'app
-- `theme.rs` : les couleurs, et `labels.rs` : les textes en français
+- `theme.rs` : les couleurs, et `labels.rs` : comment les données sont dites
+- `i18n.rs` et `i18n/<langue>/app.ftl` : les textes, voir ci-dessous
+
+### Textes et traductions
+
+Aucun texte visible n'est écrit dans le code. Tous sont dans `app/i18n/<langue>/app.ftl`, au format [Fluent](https://projectfluent.org), en français et en anglais. Le ton à suivre est décrit au début de chaque fichier.
+
+- **Changer un texte** : modifie-le dans le fichier de sa langue
+- **Ajouter un texte** : écris-le dans toutes les langues, puis utilise-le avec `tr!("ma-cle", nom = valeur)`
+- **Ajouter une langue** : traduis une copie du fichier anglais, puis ajoute-la à `Language` dans `i18n.rs`
+
+Le code ne compile pas si un texte n'existe pas ou s'il lui manque une valeur. Les tests échouent si une langue est incomplète, si un texte ne sert plus, ou si un texte est resté dans le code.
+
+L'app suit la langue du système, sauf si une autre est choisie dans Administration. Les plugins ont leurs propres textes, dans `plugins/i18n` : le serveur les envoie dans toutes les langues et l'app choisit. Sur Telegram, le bot suit la langue de Telegram.
 
 Pour ajouter un écran : un fichier dans `screens`, une variante dans `route.rs` et une ligne dans la fonction `open` de `app_view.rs`. Les boutons, champs et listes viennent de [gpui-component](https://gpui-kit.com).
 

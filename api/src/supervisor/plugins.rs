@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use ::plugins::{Answer, Host, Manifest, Network, Plugin};
+use ::plugins::{Answer, Host, Manifest, Network, Plugin, Problem};
 use engine::{BoxError, Skill};
-use protocol::{PluginSetting, PluginStatus, Update};
+use protocol::{PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
 use store::Store;
 use tokio::sync::broadcast::Receiver;
@@ -26,8 +26,18 @@ const PAUSE_STEP: Duration = Duration::from_millis(200);
 const LAST_MESSAGES: usize = 200;
 
 /// Told to the human who wrote from a plugin.
-const UNHEARD: &str = "Personne n'a reçu ce message : aucun collègue concerné n'est actif.";
-const REFUSED: &str = "Ce message n'a pas pu être transmis : il est peut-être trop long.";
+fn unheard() -> Text {
+    Text::untranslated("Message not delivered: no matching colleague is active.").with(
+        "fr",
+        "Message non distribué : aucun collègue concerné n'est actif.",
+    )
+}
+
+/// Told to them too.
+fn refused() -> Text {
+    Text::untranslated("Message not delivered: it may be too long.")
+        .with("fr", "Message non distribué : il est peut-être trop long.")
+}
 
 type Settings = BTreeMap<String, String>;
 
@@ -151,7 +161,7 @@ impl Supervisor {
     ///
     /// [`SupervisorError::Plugin`] with the reason if it does not, or the same as
     /// [`set_up_plugin`](Self::set_up_plugin).
-    pub fn test_plugin(&self, id: &str, values: Settings) -> Result<String, SupervisorError> {
+    pub fn test_plugin(&self, id: &str, values: Settings) -> Result<Text, SupervisorError> {
         let plugin = self.plugins.find(id)?;
         let manifest = plugin.manifest();
         let values = trimmed(values);
@@ -262,7 +272,7 @@ impl Runner {
         }
     }
 
-    fn receive_once(&self) -> Result<(), BoxError> {
+    fn receive_once(&self) -> Result<(), Problem> {
         self.set_status(self.plugin.status(&self.host)?);
         for text in self.plugin.receive(&self.host)? {
             let Some(supervisor) = self.supervisor.upgrade() else {
@@ -273,11 +283,11 @@ impl Runner {
             }
             let problem = match supervisor.announce(&text) {
                 Ok((_, recipients)) if !recipients.is_empty() => continue,
-                Ok(_) => UNHEARD,
-                Err(SupervisorError::Engine(_)) => REFUSED,
+                Ok(_) => unheard(),
+                Err(SupervisorError::Engine(_)) => refused(),
                 Err(error) => return Err(error.into()),
             };
-            self.plugin.send(&self.host, None, problem)?;
+            self.plugin.tell(&self.host, &problem)?;
         }
         Ok(())
     }
@@ -322,7 +332,7 @@ impl Runner {
     fn insist(&self, author: &str, text: &str) {
         let mut pause = MIN_PAUSE;
         while !self.is_stopped() {
-            match self.plugin.send(&self.host, Some(author), text) {
+            match self.plugin.send(&self.host, author, text) {
                 Ok(()) => return,
                 Err(error) => {
                     self.failed(&error);
@@ -332,11 +342,11 @@ impl Runner {
         }
     }
 
-    fn failed(&self, error: &BoxError) {
+    fn failed(&self, error: &Problem) {
         let plugin = &self.host.manifest.id;
         tracing::warn!(plugin, %error, "a plugin failed: trying again later");
         self.set_status(PluginStatus::Failed {
-            error: error.to_string(),
+            error: error.0.clone(),
         });
     }
 
@@ -428,20 +438,20 @@ impl Supervisor {
         if ready.is_empty() {
             return Err(
                 "nothing is linked, or it does not work for now: the human can see to it \
-                        in the app, in Administration > Connecteurs"
+                        in the administration of the app, among the connectors"
                     .into(),
             );
         }
         let mut sent = Vec::new();
         let mut last_error = None;
         for runner in ready {
-            match runner.plugin.send(&runner.host, Some(author.name()), text) {
+            match runner.plugin.send(&runner.host, author.name(), text) {
                 Ok(()) => sent.push(runner.host.manifest.name.clone()),
                 Err(error) => last_error = Some(error),
             }
         }
         match last_error {
-            Some(error) if sent.is_empty() => Err(error),
+            Some(error) if sent.is_empty() => Err(error.to_string().into()),
             _ => Ok(format!("sent through {}", sent.join(" and "))),
         }
     }
@@ -486,21 +496,22 @@ struct PluginHost {
 }
 
 impl Host for PluginHost {
-    fn post(&self, url: &str, body: &Value) -> Result<Answer, BoxError> {
+    fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
         self.network.post(&self.manifest, &self.settings, url, body)
     }
 
-    fn load(&self, key: &str) -> Result<Option<String>, BoxError> {
+    fn load(&self, key: &str) -> Result<Option<String>, Problem> {
         if !self.keeps {
             return Ok(None);
         }
         Ok(lock(&self.store).plugin_state(&self.manifest.id, key)?)
     }
 
-    fn save(&self, key: &str, value: &str) -> Result<(), BoxError> {
+    fn save(&self, key: &str, value: &str) -> Result<(), Problem> {
         let mut store = lock(&self.store);
         if !self.keeps || self.is_stopped.load(Ordering::Acquire) {
-            return Err("ce connecteur est arrêté".into());
+            let text = Text::untranslated("this connector is stopped");
+            return Err(Problem(text.with("fr", "ce connecteur est arrêté")));
         }
         Ok(store.save_plugin_state(&self.manifest.id, key, value)?)
     }

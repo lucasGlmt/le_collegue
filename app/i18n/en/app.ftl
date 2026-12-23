@@ -1,0 +1,371 @@
+# Texts of the app in English, also used for what other languages lack.
+#
+# Tone: short and neutral sentences. No "I", contractions nor slang. A button is a
+# verb, followed by "…" if it opens a dialog. A success is a sentence in the past:
+# "Mission stopped."
+
+## Common
+
+add = Add
+cancel = Cancel
+save = Save
+saving = Saving…
+start = Start
+starting = Starting…
+test = Test
+remove = Remove
+remove-ask = Remove…
+remove-question = Remove { $name }?
+connecting = Connecting…
+loading = Loading…
+sending = Sending…
+demo = Demo
+general = General
+missions = Missions
+mission = Mission
+administration = Administration
+colleague = Colleague
+colleagues = Colleagues
+a-colleague = A colleague
+unknown-colleague = Unknown colleague
+no-colleague = No colleague
+journal = Journal
+notes = Notes
+
+## Formats
+
+decimal-separator = .
+money = ${ $amount }
+money-tiny = less than $0.01
+# See https://docs.rs/jiff/latest/jiff/fmt/strtime
+hour-format = %H:%M
+time-format = %b %-d, %Y at %H:%M
+today = Today
+yesterday = Yesterday
+weekday = { $day ->
+    [1] Monday
+    [2] Tuesday
+    [3] Wednesday
+    [4] Thursday
+    [5] Friday
+    [6] Saturday
+   *[7] Sunday
+}
+month = { $month ->
+    [1] January
+    [2] February
+    [3] March
+    [4] April
+    [5] May
+    [6] June
+    [7] July
+    [8] August
+    [9] September
+    [10] October
+    [11] November
+   *[12] December
+}
+date = { $weekday }, { $month } { $day }
+date-with-year = { $date }, { $year }
+
+## Sign-in
+
+sign-in = Sign in
+sign-in-action = Sign in
+server-address = Server address
+server-address-example = collegue.example.com
+private-key = Private key
+retry = Try again
+change-server = Change server
+sign-out = Sign out
+sign-out-ask = Sign out…
+sign-out-question = Sign out?
+sign-out-help = The private key will be removed from the keychain and will have to be entered again. Your colleagues will keep working on the server.
+keychain-unreadable = The keychain could not be read. Please enter your sign-in details again.
+keychain-unwritable = The keychain could not be updated. You will have to sign in again next time.
+keychain-kept = The private key could not be removed from the keychain. Delete the "le-collegue" entry yourself.
+connection-invalid-address = Invalid address. Expected something like collegue.example.com.
+connection-unreachable = { $address } is not responding. Check the address, your connection and the HTTPS certificate of the server.
+connection-unreachable-local = { $address } is not responding. Check that the API is running.
+connection-unauthorized = The server rejected this private key.
+connection-invalid-response = { $address } did not answer as expected. Check that it is a Le Collègue server, of the same version as the app.
+
+## Errors
+
+error-invalid-address = Invalid API address. Outside this machine, it must start with https://.
+error-unreachable = The server is not responding.
+error-unauthorized = The server rejected the private key. Sign out from Administration to change it.
+error-invalid-response = Unexpected answer from the server. The app and the server may have different versions.
+error-plugin = Connector failure: { $reason }.
+# { $code } comes from the server, { $message } is in English.
+error-refused = { $code ->
+    [unknown_mission] This mission no longer exists.
+    [unknown_colleague] This colleague no longer exists.
+    [invalid_colleague] The name is empty or the instructions are too long.
+    [invalid_mission] The objective of the mission is empty.
+    [invalid_transition] This is not possible in the current state of the mission.
+    [invalid_message] The message is empty or too long.
+    [mission_over] This mission is over.
+    [nothing_pending] This request is no longer pending.
+    [outdated_request] This request has changed in the meantime.
+    [unknown_note] This note no longer exists.
+    [memory_full] Maximum number of notes reached. Delete one to continue.
+    [protected_note] This note cannot be changed.
+    [invalid_note] The note is empty or too long.
+    [invalid_site] This site cannot be allowed.
+    [unknown_plugin] This connector does not exist on the server.
+    [invalid_settings] Incomplete or invalid configuration.
+    [unknown_price] No limit can be set: the price of the model is unknown.
+    [agent_stopped] This colleague stopped after an error. See the server logs.
+    [internal] Internal server error. See the server logs.
+   *[other] The server refused the request: { $message }
+}
+unknown-argument = unknown argument: { $argument }
+startup-error = Error: { $error }
+
+## Colleagues
+
+add-colleague = Add a colleague
+new-colleague = New colleague
+configure-colleague = Configure { $name }
+colleague-name = Name
+colleague-name-example = Ada
+colleague-create = Create
+colleague-created = { $name } joined your colleagues.
+instructions = Role and instructions
+instructions-example = You are an accountant. Check every figure twice.
+instructions-help = Optional. Applies to all of their conversations and missions. For a one-off or recurring task, create a mission instead.
+instructions-saved = Instructions saved.
+instructions-too-long = Instructions are too long: { $length } characters, { $max } at most.
+name-taken = { $name } already exists.
+delete = Delete
+delete-ask = Delete…
+deleting = Deleting…
+delete-question = Delete { $name }?
+delete-help = Your conversation and their messages in General will be permanently deleted.{ $missions ->
+    [0] { "" }
+    [one] { " " }Their ongoing mission will be kept, without a colleague.
+   *[other] { " " }Their { $missions } ongoing missions will be kept, without a colleague.
+}
+colleague-deleted = { $name } was removed from your colleagues.
+
+## Conversations
+
+general-help = All your colleagues, or @Name for a single one
+write = Write a message
+write-help = Enter to send, Shift + Enter for a new line
+send = Send
+actions = Actions
+configure = Configure
+memory = Memory
+no-message = No messages.
+last-message = Go to the latest message
+older-messages = Older messages
+conversation-paused = Conversation paused. Your messages will be read once it is resumed, from "Journal" in the menu.
+conversation = Conversation with { $name }
+image = { "[" }image: { $name }]
+unheard = Message not delivered: no matching colleague is active.
+
+## Approval requests
+
+approve = Approve
+deny = Deny
+denied = denied
+trust = Always allow { $site }
+trusted = { $site } is now allowed for all your colleagues.
+approval = { $skill ->
+    [read_web_page] { $name } asks to read this page:
+    [send_mail] { $name } asks to send this email:
+    [create_file] { $name } asks to create this file:
+    [replace_file] { $name } asks to change this file:
+    [create_mission] { $name } suggests this new mission:
+   *[other] { $name } asks to use { $skill } with this data:
+}
+approval-change-mission = { $name } suggests a new objective for "{ $mission }":
+approval-resume-mission = { $name } suggests resuming this mission:
+approval-cancel-mission = { $name } suggests permanently stopping this mission:
+
+## Memory
+
+memory-title = Memory of { $name }
+memory-help = Used in your conversation and all of their missions. It also grows as you talk.
+memory-empty = No notes. Add here what { $name } should remember.
+memory-count = { $count } of { $max }
+note-title = Subject
+note-title-example = Style of summaries
+note-text = To remember
+note-text-example = Short summaries, without jargon.
+note-help = { $name } will follow this note without being able to change it.
+note-edit = Edit
+note-saved = Note saved.
+note-deleted = Note deleted.
+note-delete-question = Delete "{ $title }"?
+note-delete-help = { $name } will no longer take it into account, here or in missions.
+note-title-too-long = The subject is too long: { $max } characters at most.
+note-text-too-long = The text is too long: { $max } characters at most.
+noted-by = Noted by { $name } on { $time }
+noted-by-you = Noted by you on { $time }
+note-author-agent = Written by the colleague
+note-author-human = Written by you
+
+## Missions
+
+new-mission = New mission
+no-mission = No missions.
+objective = Objective
+objective-example = Every Monday at 9:00, summarize the news from the Rust blog
+objective-help = Describe what to do and, if needed, when. The mission starts right away.
+mission-not-started = Mission created, but not started. Try again from its page.
+mission-named = Mission: { $objective }
+back = Back
+older-entries = Older entries
+pause = Pause
+resume = Resume
+stop = Stop
+stop-ask = Stop…
+stop-question = Permanently stop this mission?
+stop-help = This mission cannot be resumed afterwards. Its journal will be kept.
+assign = Assign the mission
+assign-ask = Assign to…
+assign-change = Change…
+assign-nobody = No colleague
+assign-help = The journal and notes of the mission will be kept.
+answer = Answer
+your-answer = Your answer
+deny-reason = Reason for denying (optional)
+question = { $name } asks you:
+
+mission-started = Mission started.
+mission-paused = Mission paused.
+mission-resumed = Mission resumed.
+mission-stopped = Mission stopped.
+mission-assigned = Mission assigned.
+mission-assigned-to = Mission assigned to { $name }.
+mission-unassigned = Mission left without a colleague.
+approval-given = Request approved.
+approval-denied = Request denied.
+answer-sent = Answer sent.
+change-saved = Change saved.
+
+status = { $status ->
+    [draft] Draft
+    [pending] Ready
+    [active] Active
+    [paused] Paused
+    [completed] Completed
+   *[cancelled] Stopped
+}
+state-stopped = Stopped by an error, see the server logs
+state-thinking = Thinking…
+state-sleeping = Asleep until { $time }
+state-approval = Waiting for your approval
+state-answer = Waiting for your answer
+state-idle = Waiting for a message
+
+## Journal
+
+# Names come from the server: unknown ones are shown as they are.
+skill = { $name ->
+    [list_files] Browse files
+    [read_file] Read a file
+    [create_file] Create a file
+    [replace_file] Change a file
+    [replace_own_file] Change a file
+    [list_mails] Browse emails
+    [read_mail] Read an email
+    [send_mail] Send an email
+    [notify_human] Send a notification
+    [read_web_page] Read a web page
+    [read_trusted_page] Read a web page
+    [run_mission] Run a mission
+    [create_mission] Create a mission
+    [change_mission] Change a mission
+    [pause_mission] Pause a mission
+    [resume_mission] Resume a mission
+    [cancel_mission] Stop a mission
+   *[other] { $name }
+}
+event-skill-succeeded = { $skill }: succeeded
+event-skill-failed = { $skill }: failed
+event-approval-requested = { $skill }: approval requested
+event-approval-granted = { $skill }: approved
+event-approval-denied = { $skill }: denied
+event-asked = Question asked
+event-answered = Answer received
+event-human-said = Your message
+event-requested = Requested in the conversation
+event-agent-said = Message from the colleague
+event-mission-approval = { $mission }: approval requested ({ $skill })
+event-mission-completed = { $mission }: completed
+event-mission-budget = { $mission }: { $budget }
+event-note-saved = Note saved: { $title }
+event-note-deleted = Note deleted: { $title }
+event-note-rejected = Note rejected: { $title }
+event-brain-failed = Model failure
+event-step-limit = Too many actions in a row: forced pause
+event-slept = Asleep until { $time }
+event-idled = Waiting for a message
+event-assigned = Assigned to { $name }
+event-unassigned = Left without a colleague
+event-redefined = New objective
+event-completed = Mission completed
+out-of-budget = Spending limit reached: stopped until { $time }
+
+report-approval = Approval needed: { $skill }.
+report-completed = Mission completed. { $summary }
+report-budget = Spending limit reached: stopped until { $time }. You can change it in Administration.
+
+## Administration
+
+this-month = This month
+last-days = Last 30 days
+by-colleague = By colleague, this month
+costliest-missions = Costliest missions, this month
+deleted-colleagues = Deleted colleagues
+day-cost = { $day }: { $cost }
+highest-cost = Highest: { $cost }
+requests = { $count ->
+    [0] No requests to the model
+    [one] 1 request to the model
+   *[other] { $count } requests to the model
+}
+unknown-price = The price of the model is unknown for some requests: the total is incomplete. Set LLM_INPUT_PRICE and LLM_OUTPUT_PRICE on the server.
+
+cap-ask = Limit…
+cap-title = Limit for { $name }
+cap-label = Dollars per month
+cap-none = No limit
+cap-help = Applies to the conversation and all missions. Once the limit is reached, the colleague stops until the next month. Leave empty for no limit.
+cap-invalid = Invalid amount. Examples: 5 or 2.50.
+cap-saved = Limit saved.
+cap-removed = Limit removed.
+cap-reached = Limit reached: stopped until next month
+cap-usage = { $cost } of { $cap }
+
+plugins = Connectors
+plugin-set-up = Configure…
+plugin-link = Link
+plugin-saved = { $name } is configured.
+plugin-removed = Connector removed.
+plugin-remove-help = Its configuration will be deleted from the server and will have to be entered again.
+plugin-failed = Not working, trying again automatically: { $reason }
+
+sites = Sites always allowed
+site-removed = Site removed.
+site-remove-help = Your approval will be requested again before reading { $site }.
+
+language = Language
+language-system = System language
+language-unsaved = The language could not be saved. You will have to choose it again next time.
+
+server = Server
+setup-model = Model
+setup-price = Price
+setup-price-value = { $input } for input, { $output } for output, per million tokens
+setup-price-unknown = Unknown
+setup-sites = Sites read without approval
+setup-sites-none = None
+setup-mail = Email address
+setup-mail-none = None
+setup-version = API version
+setup-help = These settings are changed in the .env file of the server. Amounts are estimates before tax: only the invoice of the provider is authoritative.

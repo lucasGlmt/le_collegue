@@ -11,7 +11,7 @@ use engine::{
     BoxError, Brain, Channel, Context, Decision, EngineError, Event, Mission, MissionError,
     MissionStatus, Report, Skill, State,
 };
-use protocol::{Cap, PluginStatus, Update};
+use protocol::{Cap, PluginStatus, Text, Update};
 use uuid::Uuid;
 
 /// Creates a mission and activates it.
@@ -1128,15 +1128,17 @@ impl plugins::Plugin for Pipe {
         plugins::Telegram.manifest()
     }
 
-    fn test(&self, _: &dyn plugins::Host) -> Result<String, BoxError> {
-        Ok("tested".into())
+    fn test(&self, _: &dyn plugins::Host) -> Result<Text, plugins::Problem> {
+        Ok(Text::untranslated("tested"))
     }
 
-    fn status(&self, _: &dyn plugins::Host) -> Result<PluginStatus, BoxError> {
-        Ok(PluginStatus::On { text: "on".into() })
+    fn status(&self, _: &dyn plugins::Host) -> Result<PluginStatus, plugins::Problem> {
+        Ok(PluginStatus::On {
+            text: Text::untranslated("on"),
+        })
     }
 
-    fn receive(&self, _: &dyn plugins::Host) -> Result<Vec<String>, BoxError> {
+    fn receive(&self, _: &dyn plugins::Host) -> Result<Vec<String>, plugins::Problem> {
         std::thread::sleep(Duration::from_millis(10));
         Ok(std::mem::take(&mut *self.heard.lock().unwrap()))
     }
@@ -1144,14 +1146,18 @@ impl plugins::Plugin for Pipe {
     fn send(
         &self,
         _: &dyn plugins::Host,
-        author: Option<&str>,
+        author: &str,
         text: &str,
-    ) -> Result<(), BoxError> {
+    ) -> Result<(), plugins::Problem> {
         if std::mem::take(&mut *self.fails.lock().unwrap()) {
-            return Err("once".into());
+            return Err(plugins::Problem(Text::untranslated("once")));
         }
-        let author = author.unwrap_or("-");
         self.sent.lock().unwrap().push(format!("{author}: {text}"));
+        Ok(())
+    }
+
+    fn tell(&self, _: &dyn plugins::Host, text: &Text) -> Result<(), plugins::Problem> {
+        self.sent.lock().unwrap().push(format!("-: {text}"));
         Ok(())
     }
 }
@@ -1204,7 +1210,7 @@ fn plugins_are_linked_to_the_general_channel() {
     supervisor.set_up_plugin("telegram", settings()).unwrap();
 
     hear("Anyone?");
-    assert!(sent(1)[0].starts_with("-: Personne"));
+    assert!(sent(1)[0].starts_with("-: Message not delivered"));
     let ada = supervisor.create_colleague("Ada", "").unwrap();
     hear("Hi");
     assert_eq!(sent(2)[1], "Ada: re Hi");
@@ -1263,7 +1269,7 @@ fn colleagues_notify_the_human_once_a_plugin_is_linked() {
     };
 
     ask("notify 7 °C");
-    assert!(outcome(0).unwrap_err().contains("Connecteurs"));
+    assert!(outcome(0).unwrap_err().contains("connectors"));
 
     let settings = [("token".to_owned(), "1".to_owned())].into();
     supervisor.set_up_plugin("telegram", settings).unwrap();

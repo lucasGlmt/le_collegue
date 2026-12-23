@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use protocol::{
-    Action, Administration, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note, Update,
+    Action, Administration, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note, Text,
+    Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -44,6 +45,9 @@ pub enum Error {
         /// Explanation, in English.
         message: String,
     },
+    /// A plugin does not work, for this reason.
+    #[error("the plugin failed: {0}")]
+    Plugin(Text),
     /// The answer is not understood: the API may have another version.
     #[error("unexpected answer: {0}")]
     InvalidResponse(String),
@@ -122,7 +126,7 @@ pub trait Api: Send + Sync {
 
     /// Checks that a plugin works and says what it did: with these settings,
     /// without keeping them, or with its current ones if there are none.
-    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<String, Error>;
+    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error>;
 
     /// Watches what changes. The first update comes at once, then each one blocks
     /// until something changes. It ends when the API stops.

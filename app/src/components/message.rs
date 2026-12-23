@@ -7,6 +7,7 @@ use gpui_component::{ActiveTheme, h_flex, v_flex};
 use jiff::Timestamp;
 
 use super::rich_text;
+use crate::i18n::tr;
 use crate::{labels, theme as colors};
 
 /// What to show of a message.
@@ -40,7 +41,7 @@ pub fn message(message: Message, cx: &App) -> impl IntoElement + use<> {
                     .text_color(theme.foreground)
                     .child(author)
             }))
-            .child(message.at.map_or("Envoi…".into(), labels::hour))
+            .child(message.at.map_or_else(|| tr!("sending"), labels::hour))
     });
 
     let bubble = v_flex()

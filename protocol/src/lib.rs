@@ -5,6 +5,7 @@
 //! without breaking clients.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -459,6 +460,45 @@ pub struct Administration {
     pub missions: Vec<MissionSpending>,
 }
 
+/// A text in several languages, by code: `en` is always there.
+///
+/// Plugins speak to the human through apps that don't know them, each in its own
+/// language.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[cfg_attr(feature = "openapi", schema(example = json!({ "en": "Bot key", "fr": "Clé du bot" })))]
+pub struct Text(BTreeMap<String, String>);
+
+impl Text {
+    /// Used for the languages that a text lacks.
+    const FALLBACK: &str = "en";
+
+    /// The same text in all languages, such as an error of another program.
+    pub fn untranslated(text: impl Into<String>) -> Self {
+        Self(BTreeMap::from([(Self::FALLBACK.into(), text.into())]))
+    }
+
+    /// Adds or replaces a language.
+    #[must_use]
+    pub fn with(mut self, language: &str, text: impl Into<String>) -> Self {
+        self.0.insert(language.into(), text.into());
+        self
+    }
+
+    /// In this language, or else in English.
+    pub fn get(&self, language: &str) -> &str {
+        let text = self.0.get(language).or_else(|| self.0.get(Self::FALLBACK));
+        text.map_or("", String::as_str)
+    }
+}
+
+/// In English.
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.get(Self::FALLBACK))
+    }
+}
+
 /// Something that adds features to the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -466,7 +506,7 @@ pub struct Plugin {
     #[cfg_attr(feature = "openapi", schema(example = "telegram"))]
     pub id: String,
     pub name: String,
-    pub description: String,
+    pub description: Text,
     /// The only sites that it can reach.
     pub hosts: Vec<String>,
     /// What to fill in to use it. Their values are never given.
@@ -479,9 +519,9 @@ pub struct Plugin {
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct PluginSetting {
     pub key: String,
-    pub label: String,
+    pub label: Text,
     /// How to find it.
-    pub help: String,
+    pub help: Text,
     pub kind: SettingKind,
 }
 
@@ -505,15 +545,15 @@ pub enum PluginStatus {
     Starting,
     /// The human has to open this address to finish.
     ToLink {
-        text: String,
+        text: Text,
         url: String,
     },
     On {
-        text: String,
+        text: Text,
     },
     /// It tries again by itself.
     Failed {
-        error: String,
+        error: Text,
     },
 }
 
@@ -528,7 +568,7 @@ pub struct PluginValues {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct PluginTest {
-    pub text: String,
+    pub text: Text,
 }
 
 /// What can only be changed on the server.
@@ -650,6 +690,9 @@ pub struct ErrorBody {
     /// Stable identifier, to be used by programs.
     #[cfg_attr(feature = "openapi", schema(example = "unknown_mission"))]
     pub code: String,
-    /// Explanation for humans. It may change.
+    /// Explanation for humans, in English. It may change.
     pub message: String,
+    /// The same one in other languages, if it comes from a plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<Text>,
 }

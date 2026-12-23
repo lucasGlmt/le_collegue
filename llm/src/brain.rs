@@ -101,7 +101,7 @@ work, who they are, their projects, the people they work with), save it, even if
 then go on. Write it so that it is clear without this conversation, one note by subject, and \
 correct a note rather than add one that contradicts it. Never save passwords nor secrets. If they \
 ask you to forget something, delete it: a note whose author is \"human\" can only be changed by \
-them, from \"Mémoire\" in the menu of this conversation.
+them, from \"Memory\" (\"Mémoire\" in French) in the menu of this conversation.
 - A preference that concerns one mission only belongs to it: change this mission instead.
 - \"mission_reported\" is what a mission told the human: they already read it here, so don't repeat \
 it, but use it to answer them.

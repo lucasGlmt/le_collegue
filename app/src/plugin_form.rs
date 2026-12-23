@@ -13,6 +13,7 @@ use gpui_component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use protocol::{Plugin, PluginSetting, SettingKind};
 
 use crate::components::toast;
+use crate::i18n::{language, tr};
 use crate::labels;
 use crate::state::Overview;
 
@@ -103,7 +104,7 @@ impl PluginForm {
             .update(cx, |overview, cx| overview.test_plugin(id, values, cx));
         self.run(
             tested,
-            |this, text, _, _| this.outcome = Some(Ok(text)),
+            |this, text, _, _| this.outcome = Some(Ok(text.get(language().code()).into())),
             window,
             cx,
         );
@@ -121,7 +122,11 @@ impl PluginForm {
             saved,
             |this, (), window, cx| {
                 this.close(window, cx);
-                toast(format!("{} est configuré.", this.plugin.name), window, cx);
+                toast(
+                    tr!("plugin-saved", name = this.plugin.name.as_str()),
+                    window,
+                    cx,
+                );
             },
             window,
             cx,
@@ -164,6 +169,7 @@ impl Render for PluginForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let is_disabled = self.is_busy || self.values(cx).is_none();
+        let language = language().code();
         let fields = self.fields.iter().map(|(setting, field)| {
             let input = Input::new(field).disabled(self.is_busy);
             let input = match setting.kind {
@@ -173,7 +179,7 @@ impl Render for PluginForm {
             let key = setting.key.clone();
             v_flex()
                 .gap_1()
-                .child(setting.label.clone())
+                .child(setting.label.get(language).to_owned())
                 .child(
                     div()
                         .debug_selector(move || format!("setting-{key}"))
@@ -183,7 +189,7 @@ impl Render for PluginForm {
                     div()
                         .text_sm()
                         .text_color(muted)
-                        .child(setting.help.clone()),
+                        .child(setting.help.get(language).to_owned()),
                 )
         });
         v_flex()
@@ -199,7 +205,7 @@ impl Render for PluginForm {
                     .child(
                         Button::new("test-settings")
                             .debug_selector(|| "test-settings".into())
-                            .label("Tester")
+                            .label(tr!("test"))
                             .disabled(is_disabled)
                             .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
                     )
@@ -209,7 +215,7 @@ impl Render for PluginForm {
                             .child(
                                 Button::new("cancel-plugin")
                                     .debug_selector(|| "cancel-plugin".into())
-                                    .label("Annuler")
+                                    .label(tr!("cancel"))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.close(window, cx)),
                                     ),
@@ -218,7 +224,7 @@ impl Render for PluginForm {
                                 Button::new("save-plugin")
                                     .debug_selector(|| "save-plugin".into())
                                     .primary()
-                                    .label("Enregistrer")
+                                    .label(tr!("save"))
                                     .disabled(is_disabled)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.save(window, cx)),

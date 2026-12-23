@@ -7,6 +7,7 @@ mod app_view;
 mod cap_form;
 mod colleague_form;
 mod components;
+mod i18n;
 mod labels;
 mod login_form;
 mod memory_dialog;
@@ -29,6 +30,7 @@ use gpui::{
 };
 use gpui_component::{Root, TitleBar};
 
+use i18n::{APP_NAME, tr};
 use shell::{Shell, Start};
 use state::{Credentials, connect};
 
@@ -37,13 +39,15 @@ fn main() -> ExitCode {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    // The demo must not change anything.
+    i18n::init(std::env::args().len() == 1);
     match start() {
         Ok(start) => {
             run(start);
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("Erreur : {error}");
+            eprintln!("{}", tr!("startup-error", error = error.to_string()));
             ExitCode::FAILURE
         }
     }
@@ -54,7 +58,7 @@ fn main() -> ExitCode {
 fn start() -> Result<Start, Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("--demo") => return Ok(Start::Ready(Arc::new(Demo::new()))),
-        Some(other) => return Err(format!("argument inconnu : {other}").into()),
+        Some(other) => return Err(tr!("unknown-argument", argument = other).into()),
         None => {}
     }
 
@@ -94,7 +98,7 @@ fn run(start: Start) {
                     window_min_size: Some(size(px(720.0), px(480.0))),
                     // Drawn by `top_bar`, but the system still names the window.
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Le Collègue".into()),
+                        title: Some(APP_NAME.into()),
                         traffic_light_position: Some(point(px(18.0), px(21.0))),
                         ..TitleBar::title_bar_options()
                     }),

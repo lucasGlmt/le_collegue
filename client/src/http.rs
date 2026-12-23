@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use protocol::{
     Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody, GeneralChannel,
     GeneralMessage, Instructions, JournalPage, Mission, NewColleague, NewMessage, NewMission, Note,
-    PluginTest, PluginValues, ReadMark, Update,
+    PluginTest, PluginValues, ReadMark, Text, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -144,8 +144,15 @@ fn check(response: Result<Response<Body>, ureq::Error>) -> Result<Response<Body>
         return Err(Error::Unauthorized);
     }
     if !status.is_success() {
-        let ErrorBody { code, message } = json(&mut response)?;
-        return Err(Error::Refused { code, message });
+        let ErrorBody {
+            code,
+            message,
+            text,
+        } = json(&mut response)?;
+        return Err(match text {
+            Some(text) => Error::Plugin(text),
+            None => Error::Refused { code, message },
+        });
     }
     Ok(response)
 }
@@ -285,7 +292,7 @@ impl Api for Http {
         check(request.call()).map(drop)
     }
 
-    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<String, Error> {
+    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error> {
         let values = values.clone();
         let test: PluginTest =
             self.post(&format!("/plugins/{id}/test"), &PluginValues { values })?;

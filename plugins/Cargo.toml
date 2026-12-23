@@ -5,9 +5,13 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+i18n-embed = { version = "0.16.0", features = ["fluent-system", "rust-embed"] }
+i18n-embed-fl = "0.10.1"
 protocol = { path = "../protocol" }
+rust-embed = { version = "8.14.0", features = ["debug-embed"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+unic-langid = "0.9.6"
 ureq = { version = "3.6.0", features = ["json"] }
 url = "2.5.9"
 uuid = { version = "1.30.0", features = ["v4"] }

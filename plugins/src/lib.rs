@@ -11,24 +11,42 @@
 
 #![warn(missing_docs)]
 
+mod i18n;
 mod network;
 mod telegram;
 
 use std::error::Error;
+use std::fmt;
 
-use protocol::{PluginStatus, SettingKind};
+use protocol::{PluginStatus, SettingKind, Text};
 use serde_json::Value;
 
 pub use network::Network;
 pub use telegram::Telegram;
 
-/// Any error, explained to the human.
-pub type BoxError = Box<dyn Error + Send + Sync>;
+/// Why something does not work, explained to the human.
+///
+/// Any other error can be turned into it with `?`: it is then not translated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem(pub Text);
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+// This is why `Problem` can't be an `Error` itself.
+impl<E: Error> From<E> for Problem {
+    fn from(error: E) -> Self {
+        Self(Text::untranslated(error.to_string()))
+    }
+}
 
 /// Links the general channel to another service.
 ///
-/// Its methods may be called at the same time, from several threads. What they
-/// return is shown to the human, in their language.
+/// Its methods may be called at the same time, from several threads. The texts that
+/// they return are in all the languages that the plugin speaks: the app chooses.
 pub trait Plugin: Send + Sync {
     /// Describes the plugin. This never changes.
     fn manifest(&self) -> Manifest;
@@ -38,7 +56,7 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Why it does not work.
-    fn test(&self, host: &dyn Host) -> Result<String, BoxError>;
+    fn test(&self, host: &dyn Host) -> Result<Text, Problem>;
 
     /// Whether everything is ready, or what the human still has to do. Asked before
     /// each [`receive`](Self::receive).
@@ -46,7 +64,7 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn status(&self, host: &dyn Host) -> Result<PluginStatus, BoxError>;
+    fn status(&self, host: &dyn Host) -> Result<PluginStatus, Problem>;
 
     /// Waits for what the human writes from the service, for 30 seconds at most.
     /// Messages of anyone else must be left out.
@@ -54,16 +72,23 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn receive(&self, host: &dyn Host) -> Result<Vec<String>, BoxError>;
+    fn receive(&self, host: &dyn Host) -> Result<Vec<String>, Problem>;
 
-    /// Sends a message to the human. `author` is the colleague who wrote it, or
-    /// `None` if it comes from the program. Only called once
+    /// Sends a message of a colleague to the human. Only called once
     /// [ready](PluginStatus::On).
     ///
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn send(&self, host: &dyn Host, author: Option<&str>, text: &str) -> Result<(), BoxError>;
+    fn send(&self, host: &dyn Host, author: &str, text: &str) -> Result<(), Problem>;
+
+    /// Tells something to the human about what they just wrote, in the language that
+    /// they use there.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is tried again later.
+    fn tell(&self, host: &dyn Host, text: &Text) -> Result<(), Problem>;
 }
 
 /// What a plugin is, and all that it needs.
@@ -71,10 +96,10 @@ pub trait Plugin: Send + Sync {
 pub struct Manifest {
     /// Identifies the plugin, and what is kept for it.
     pub id: String,
-    /// Shown to the human.
+    /// Shown to the human. It is the same in all languages.
     pub name: String,
     /// What it is for, in a sentence.
-    pub description: String,
+    pub description: Text,
     /// The only sites that it can reach, over HTTPS.
     pub hosts: Vec<String>,
     /// What the human has to fill in. All are required.
@@ -87,9 +112,9 @@ pub struct Setting {
     /// Identifies it in the plugin.
     pub key: String,
     /// Its name.
-    pub label: String,
+    pub label: Text,
     /// How to find it.
-    pub help: String,
+    pub help: Text,
     /// What it holds.
     pub kind: SettingKind,
 }
@@ -104,21 +129,21 @@ pub trait Host {
     ///
     /// If the address is not allowed, or nobody answers. Whatever the status, an
     /// answer is not an error.
-    fn post(&self, url: &str, body: &Value) -> Result<Answer, BoxError>;
+    fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem>;
 
     /// A value kept for the plugin, until its settings change.
     ///
     /// # Errors
     ///
     /// If it can't be read.
-    fn load(&self, key: &str) -> Result<Option<String>, BoxError>;
+    fn load(&self, key: &str) -> Result<Option<String>, Problem>;
 
     /// Keeps a value for the plugin.
     ///
     /// # Errors
     ///
     /// If it can't be saved, or the plugin was stopped meanwhile.
-    fn save(&self, key: &str, value: &str) -> Result<(), BoxError>;
+    fn save(&self, key: &str, value: &str) -> Result<(), Problem>;
 }
 
 /// What a site answers.
