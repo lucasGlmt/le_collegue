@@ -25,6 +25,8 @@ pub(super) struct Mission {
     /// Whether an agent is in charge of the mission. False once it is over, or
     /// if the agent stopped because of an error.
     running: bool,
+    /// Number of entries in its journal.
+    journal_len: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -92,6 +94,7 @@ impl From<&MissionView> for Mission {
                 engine::State::Inactive(_) => State::Inactive,
             },
             running: view.running,
+            journal_len: view.overview.journal_len,
         }
     }
 }

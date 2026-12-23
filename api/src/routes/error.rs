@@ -48,11 +48,11 @@ impl ApiError {
         )
     }
 
-    pub(super) fn forbidden_host() -> Self {
+    pub(super) fn unauthorized() -> Self {
         Self::new(
-            StatusCode::FORBIDDEN,
-            "forbidden_host",
-            "the API can only be reached through a local address",
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "the token is missing or wrong: send it as \"Authorization: Bearer <token>\"",
         )
     }
 

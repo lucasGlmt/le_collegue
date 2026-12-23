@@ -5,6 +5,7 @@ use axum::http::StatusCode;
     get,
     path = "/health",
     tag = "health",
+    security(()),
     responses((status = NO_CONTENT, description = "The server is up"))
 )]
 pub(super) async fn health() -> StatusCode {

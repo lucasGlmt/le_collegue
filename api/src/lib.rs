@@ -8,9 +8,10 @@
 //!
 //! # Security
 //!
-//! There is no authentication: the API must only be reachable from this
-//! machine. [`Config`] refuses any other address, and requests whose `Host` is
-//! not local are rejected, so that websites can't reach it through a browser.
+//! Clients must send a secret token, except to read the documentation. As
+//! nothing is encrypted, the API must also only be reachable from this machine:
+//! [`Config`] refuses any other address, and requests whose `Host` is not local
+//! are rejected.
 
 #![warn(missing_docs)]
 
@@ -21,5 +22,5 @@ mod supervisor;
 
 pub use config::{Config, ConfigError};
 pub use factory::LlmFactory;
-pub use routes::router;
+pub use routes::{openapi, router};
 pub use supervisor::{Action, AgentFactory, MissionView, Supervisor, SupervisorError};

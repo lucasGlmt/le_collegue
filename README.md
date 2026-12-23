@@ -9,7 +9,9 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
-- `api` : le serveur. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
+- `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
+- `admin` : l'app web d'administration, un petit serveur qui sert l'interface (`admin/web`, en React et MUI) et relaie ses requêtes vers l'API
+- `server` : ce que ces deux serveurs ont en commun
 
 ## Développement
 
@@ -49,23 +51,65 @@ Ces exemples envoient au fournisseur les noms des fichiers du dossier regardé (
 
 ## API
 
-Avec la même configuration dans `.env` :
+L'API exige un jeton secret. Ajoute-le une fois à `.env`, avec la configuration ci-dessus :
+
+```bash
+printf '\nAPI_TOKEN=%s\n' "$(openssl rand -hex 32)" >> .env
+```
+
+Puis :
 
 ```bash
 cargo run -p api
 ```
 
-La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa description OpenAPI sur `/openapi.json`. Les deux sont générées à partir du code des routes.
+La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa description OpenAPI sur `/openapi.json`. Les deux sont générées à partir du code des routes, et lisibles sans jeton. Pour essayer les autres routes, clique sur « Authorize » et colle le jeton.
 
 | Variable | Rôle |
 |---|---|
+| `API_TOKEN` | Jeton que les clients doivent envoyer (`Authorization: Bearer …`), obligatoire, 32 caractères minimum |
 | `API_ADDRESS` | Adresse d'écoute, `127.0.0.1:3000` par défaut |
 | `API_DATABASE` | Base SQLite, `.le_collegue/api.db` par défaut |
 | `WEB_SITES` | Sites que les agents lisent sans demander, séparés par des virgules (ex. `lemonde.fr,rust-lang.org`), aucun par défaut |
 | `WORKSPACE_DIR` | Seul dossier dont les agents voient les fichiers, `.le_collegue/workspace` par défaut |
 
-L'API n'a pas d'authentification : elle n'accepte que des adresses locales.
+Rien n'est chiffré : l'API n'accepte donc que des adresses locales.
 
 Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES`. Ce qu'ils lisent est envoyé au fournisseur du LLM.
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.
+
+## Administration
+
+Choisis un mot de passe d'au moins 12 caractères et ajoute-le à `.env` :
+
+```
+ADMIN_PASSWORD=
+```
+
+Construis l'interface, une fois puis après chaque modification (il faut Node.js) :
+
+```bash
+npm --prefix admin/web ci
+```
+
+```bash
+npm --prefix admin/web run build
+```
+
+Puis lance l'app à côté de l'API, et ouvre <http://127.0.0.1:4000> :
+
+```bash
+cargo run -p admin
+```
+
+| Variable | Rôle |
+|---|---|
+| `ADMIN_PASSWORD` | Mot de passe de l'app, obligatoire |
+| `ADMIN_ADDRESS` | Adresse d'écoute, `127.0.0.1:4000` par défaut |
+| `ADMIN_WEB_DIR` | Interface construite, `admin/web/dist` par défaut |
+| `API_TOKEN`, `API_ADDRESS` | Les mêmes que pour l'API |
+
+Le navigateur ne connaît jamais le jeton de l'API : il ouvre une session avec le mot de passe, et c'est `admin` qui ajoute le jeton aux requêtes. Une session dure 12 heures, ou jusqu'à l'arrêt d'`admin`.
+
+Pour développer l'interface avec rechargement automatique, laisse `admin` tourner et lance `npm --prefix admin/web run dev`. Après un changement des routes de l'API, `npm --prefix admin/web run types` met à jour les types TypeScript. Les tests se lancent avec `npm --prefix admin/web test`.

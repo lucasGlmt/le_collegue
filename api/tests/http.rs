@@ -8,8 +8,11 @@ use axum::http::{Method, Request, StatusCode, header};
 use common::{Database, Script, send_ask_complete, sleep};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use server::Secret;
 use tower::ServiceExt;
 use uuid::Uuid;
+
+const TOKEN: &str = "the-token";
 
 struct Client {
     router: Router,
@@ -20,7 +23,7 @@ impl Client {
     fn new(script: Script) -> Self {
         let database = Database::new();
         Self {
-            router: api::router(database.start(script)),
+            router: api::router(database.start(script), Secret::new(TOKEN, 1).unwrap()),
             _database: database,
         }
     }
@@ -92,6 +95,7 @@ fn request(method: Method, path: &str, body: &str) -> Request<Body> {
         .method(method)
         .uri(path)
         .header(header::HOST, "localhost:3000")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_owned()))
         .unwrap()
@@ -106,6 +110,7 @@ async fn mission_is_administered_from_start_to_end() {
     let body = client.wait_for(&mission, "awaiting_approval").await;
     assert_eq!(body["status"], "active");
     assert_eq!(body["running"], true);
+    assert_eq!(body["journal_len"], 1);
     assert_eq!(body["state"]["skill"], "send");
     assert_eq!(body["state"]["input"], "hello");
     let request = &body["state"]["request"];
@@ -246,27 +251,47 @@ async fn errors_are_json_with_a_code() {
 }
 
 #[tokio::test]
-async fn only_local_hosts_are_accepted() {
+async fn other_hosts_are_rejected() {
     let client = Client::new(sleep);
-    let status = async |host: &str| {
-        let mut request = request(Method::GET, "/health", "");
-        request
-            .headers_mut()
-            .insert(header::HOST, host.parse().unwrap());
-        client.send(request).await.0
-    };
+    let mut request = request(Method::GET, "/health", "");
+    request
+        .headers_mut()
+        .insert(header::HOST, "evil.com".parse().unwrap());
+    let (status, error) = client.send(request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(error["code"], "forbidden_host");
+}
 
-    for host in [
-        "localhost",
-        "localhost:3000",
-        "127.0.0.1:3000",
-        "[::1]:3000",
-    ] {
-        assert_eq!(status(host).await, StatusCode::NO_CONTENT, "{host}");
+#[tokio::test]
+async fn all_routes_need_the_token_unless_documented_otherwise() {
+    let client = Client::new(sleep);
+    let openapi = serde_json::to_value(api::openapi()).unwrap();
+    assert_eq!(openapi["security"], json!([{ "token": [] }]));
+
+    let mut public = Vec::new();
+    for (path, methods) in openapi["paths"].as_object().unwrap() {
+        for (method, operation) in methods.as_object().unwrap() {
+            if operation.get("security").is_some() {
+                public.push(path.clone());
+                continue;
+            }
+            let method: Method = method.to_uppercase().parse().unwrap();
+            let path = path.replace("{id}", &Uuid::nil().to_string());
+            for token in [None, Some("Bearer wrong"), Some("Bearer "), Some(TOKEN)] {
+                let mut request = request(method.clone(), &path, "{}");
+                request.headers_mut().remove(header::AUTHORIZATION);
+                if let Some(token) = token {
+                    request
+                        .headers_mut()
+                        .insert(header::AUTHORIZATION, token.parse().unwrap());
+                }
+                let (status, error) = client.send(request).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+                assert_eq!(error["code"], "unauthorized");
+            }
+        }
     }
-    for host in ["evil.com", "evil.com:3000", "localhost.evil.com"] {
-        assert_eq!(status(host).await, StatusCode::FORBIDDEN, "{host}");
-    }
+    assert_eq!(public, ["/health"]);
 }
 
 #[tokio::test]

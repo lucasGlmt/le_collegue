@@ -12,12 +12,14 @@ mod missions;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::Request;
-use axum::http::{HeaderMap, Uri, header, uri::Authority};
+use axum::extract::{Request, State};
+use axum::http::header;
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use server::{Secret, only_local_hosts};
 use tower_http::trace::TraceLayer;
-use utoipa::OpenApi;
+use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
+use utoipa::{Modify, OpenApi};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use utoipa_swagger_ui::SwaggerUi;
@@ -32,8 +34,11 @@ type Shared = Arc<Supervisor>;
 #[openapi(
     info(
         title = "Le collègue",
-        description = "Runs proactive agents and administers them."
+        description = "Runs proactive agents and administers them. Requests without the token \
+                       are answered with the status 401."
     ),
+    modifiers(&Token),
+    security(("token" = [])),
     tags(
         (name = "colleagues", description = "The agents themselves"),
         (name = "missions", description = "What agents are working on"),
@@ -42,13 +47,42 @@ type Shared = Arc<Supervisor>;
 )]
 struct ApiDoc;
 
-/// The whole API. Its documentation is served at `/docs`, and its OpenAPI
-/// description at `/openapi.json`.
-pub fn router(supervisor: Arc<Supervisor>) -> Router {
-    let (router, openapi) = OpenApiRouter::with_openapi(ApiDoc::openapi())
-        .routes(routes!(health::health))
+/// Documents the token, required by default.
+struct Token;
+
+impl Modify for Token {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let scheme = SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer));
+        openapi
+            .components
+            .get_or_insert_default()
+            .add_security_scheme("token", scheme);
+    }
+}
+
+/// The routes open to anyone. They must reveal nothing.
+fn public_routes() -> OpenApiRouter<Shared> {
+    OpenApiRouter::with_openapi(ApiDoc::openapi()).routes(routes!(health::health))
+}
+
+/// The routes that need the token.
+fn private_routes() -> OpenApiRouter<Shared> {
+    OpenApiRouter::new()
         .nest("/v1/colleagues", colleagues::router())
         .nest("/v1/missions", missions::router())
+}
+
+/// The OpenAPI description of the API.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    public_routes().merge(private_routes()).into_openapi()
+}
+
+/// The whole API, for clients knowing the token. Its documentation is served at
+/// `/docs`, and its OpenAPI description at `/openapi.json`.
+pub fn router(supervisor: Arc<Supervisor>, token: Secret) -> Router {
+    let authenticated = middleware::from_fn_with_state(Arc::new(token), authenticated);
+    let (router, openapi) = public_routes()
+        .merge(private_routes().layer(authenticated))
         .split_for_parts();
 
     router
@@ -60,24 +94,20 @@ pub fn router(supervisor: Arc<Supervisor>) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
-/// Rejects requests made through a domain name that is not local.
-///
-/// Otherwise, a website could point its own domain to this machine and use the
-/// API from the browser of whoever visits it (DNS rebinding).
-async fn only_local_hosts(
-    uri: Uri,
-    headers: HeaderMap,
+/// Rejects requests without the token.
+async fn authenticated(
+    State(token): State<Arc<Secret>>,
     request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok()?.parse::<Authority>().ok())
-        .or_else(|| uri.authority().cloned());
+    let sent = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "));
 
-    match host.as_ref().map(Authority::host) {
-        Some("localhost" | "127.0.0.1" | "[::1]") => Ok(next.run(request).await),
-        _ => Err(ApiError::forbidden_host()),
+    match sent {
+        Some(sent) if token.matches(sent) => Ok(next.run(request).await),
+        _ => Err(ApiError::unauthorized()),
     }
 }
 

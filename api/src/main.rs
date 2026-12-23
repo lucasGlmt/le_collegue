@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::path::Path;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,18 +13,23 @@ use skills::files::Workspace;
 use skills::web::Web;
 use store::Store;
 use tokio::net::TcpListener;
-use tokio::signal::unix::{SignalKind, signal};
 
 /// How long to wait for agents when stopping. After that, a step may be lost.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::main]
-async fn main() -> Result<(), BoxError> {
-    // The file is optional, and variables set in the shell win over it.
-    match dotenvy::dotenv() {
-        Err(error) if !error.not_found() => return Err(error.into()),
-        _ => {}
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+async fn run() -> Result<(), BoxError> {
+    server::load_env()?;
     tracing_subscriber::fmt().init();
 
     let config = Config::from_env()?;
@@ -38,19 +44,18 @@ async fn main() -> Result<(), BoxError> {
     let supervisor = Arc::new(Supervisor::start(Store::open(&config.database)?, factory)?);
 
     tracing::info!("documentation: http://{}/docs", config.address);
-    let server = axum::serve(listener, api::router(Arc::clone(&supervisor)));
+    let app = axum::serve(listener, api::router(Arc::clone(&supervisor), config.token));
     // Agents are stopped first, so that no request waits for them.
-    server
-        .with_graceful_shutdown(async move {
-            stop_signal().await;
-            tracing::info!("stopping");
-            let stopped = tokio::task::spawn_blocking(move || supervisor.stop(STOP_TIMEOUT)).await;
-            if !matches!(stopped, Ok(true)) {
-                tracing::warn!("some agents are still busy: stopping anyway");
-                std::process::exit(1);
-            }
-        })
-        .await?;
+    app.with_graceful_shutdown(async move {
+        server::stop_signal().await;
+        tracing::info!("stopping");
+        let stopped = tokio::task::spawn_blocking(move || supervisor.stop(STOP_TIMEOUT)).await;
+        if !matches!(stopped, Ok(true)) {
+            tracing::warn!("some agents are still busy: stopping anyway");
+            std::process::exit(1);
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -66,13 +71,4 @@ fn lock(database: &Path) -> Result<File, BoxError> {
     file.try_lock()
         .map_err(|error| format!("{} is used by another API: {error}", database.display()))?;
     Ok(file)
-}
-
-/// Waits for Ctrl+C or a request to terminate.
-async fn stop_signal() {
-    let mut terminate = signal(SignalKind::terminate()).expect("signals are supported");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate.recv() => {}
-    }
 }

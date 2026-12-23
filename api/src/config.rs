@@ -1,13 +1,19 @@
-use std::net::{AddrParseError, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use server::{AddressError, Secret, SecretError, local_address};
 use thiserror::Error;
 
+/// A token of 128 bits, written in hexadecimal.
+const MIN_TOKEN: usize = 32;
+
 /// Settings of the API.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Where to listen.
     pub address: SocketAddr,
+    /// What clients must send to prove who they are.
+    pub token: Secret,
     /// The SQLite database.
     pub database: PathBuf,
     /// The only directory whose files agents can access.
@@ -19,17 +25,18 @@ pub struct Config {
 /// Errors in the settings.
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    /// `API_ADDRESS` is not an address and a port.
-    #[error("API_ADDRESS is invalid (expected e.g. 127.0.0.1:3000): {0}")]
-    InvalidAddress(#[from] AddrParseError),
-    /// `API_ADDRESS` would expose the API to other machines.
-    #[error("API_ADDRESS must be local, as the API has no authentication: {0}")]
-    PublicAddress(SocketAddr),
+    /// `API_ADDRESS` is not a local address.
+    #[error("API_ADDRESS is invalid: {0}")]
+    Address(#[from] AddressError),
+    /// `API_TOKEN` is missing or too short.
+    #[error("API_TOKEN is invalid: {0}. Generate one with `openssl rand -hex 32`")]
+    Token(#[from] SecretError),
 }
 
 impl Config {
     /// Reads the settings from environment variables:
     ///
+    /// - `API_TOKEN`: required;
     /// - `API_ADDRESS`: `127.0.0.1:3000` by default;
     /// - `API_DATABASE`: `.le_collegue/api.db` by default;
     /// - `WORKSPACE_DIR`: `.le_collegue/workspace` by default;
@@ -49,12 +56,9 @@ impl Config {
                 .unwrap_or_else(|| default.into())
         };
 
-        let address: SocketAddr = or_default("API_ADDRESS", "127.0.0.1:3000").parse()?;
-        if !address.ip().is_loopback() {
-            return Err(ConfigError::PublicAddress(address));
-        }
         Ok(Self {
-            address,
+            address: local_address(&or_default("API_ADDRESS", "127.0.0.1:3000"))?,
+            token: Secret::new(&or_default("API_TOKEN", ""), MIN_TOKEN)?,
             database: or_default("API_DATABASE", ".le_collegue/api.db").into(),
             workspace: or_default("WORKSPACE_DIR", ".le_collegue/workspace").into(),
             web_sites: or_default("WEB_SITES", "")
@@ -70,40 +74,45 @@ impl Config {
 mod tests {
     use super::*;
 
-    fn with_address(address: &str) -> Result<Config, ConfigError> {
-        Config::from_variables(|name| (name == "API_ADDRESS").then(|| address.into()))
+    /// The settings with only a token, and this variable.
+    fn with(name: &str, value: &str) -> Result<Config, ConfigError> {
+        Config::from_variables(|variable| match variable {
+            _ if variable == name => Some(value.into()),
+            "API_TOKEN" => Some("0123456789abcdef0123456789abcdef".into()),
+            _ => None,
+        })
     }
 
     #[test]
     fn everything_has_a_default() {
-        let config = Config::from_variables(|_| None).unwrap();
+        let config = with("API_ADDRESS", "").unwrap();
         assert_eq!(config.address.to_string(), "127.0.0.1:3000");
         assert_eq!(config.database, PathBuf::from(".le_collegue/api.db"));
         assert_eq!(config.workspace, PathBuf::from(".le_collegue/workspace"));
         assert!(config.web_sites.is_empty());
-        assert_eq!(with_address("").unwrap(), config);
     }
 
     #[test]
     fn web_sites_are_separated_by_commas() {
-        let config =
-            Config::from_variables(|name| (name == "WEB_SITES").then(|| "a.com, b.org,".into()));
+        let config = with("WEB_SITES", "a.com, b.org,");
         assert_eq!(config.unwrap().web_sites, ["a.com", "b.org"]);
     }
 
     #[test]
-    fn only_local_addresses_are_accepted() {
-        assert!(with_address("127.0.0.1:80").is_ok());
-        assert!(with_address("[::1]:80").is_ok());
-        for address in ["0.0.0.0:80", "192.168.1.2:80", "[::]:80"] {
-            assert!(
-                matches!(with_address(address), Err(ConfigError::PublicAddress(_))),
-                "{address}"
-            );
-        }
+    fn address_must_be_local() {
         assert!(matches!(
-            with_address("localhost"),
-            Err(ConfigError::InvalidAddress(_))
+            with("API_ADDRESS", "0.0.0.0:80"),
+            Err(ConfigError::Address(AddressError::Public(_)))
         ));
+    }
+
+    #[test]
+    fn token_is_required() {
+        for token in ["", "too short"] {
+            assert!(matches!(
+                with("API_TOKEN", token),
+                Err(ConfigError::Token(_))
+            ));
+        }
     }
 }
