@@ -1402,7 +1402,9 @@ fn colleagues_use_the_tools_of_plugins_once_set_up() {
     let ada = supervisor.create_colleague("Ada", "").unwrap();
     let id = ada.conversation.overview.mission.id();
     let last = |text: &str| {
-        let from = supervisor.mission(id).unwrap().overview.journal_len;
+        // Nothing else must be written meanwhile.
+        let is_done = |state: &State| is_idle(state) || is_sleeping(state);
+        let from = wait_for(&supervisor, id, is_done).overview.journal_len;
         let say = Action::Say {
             text: text.into(),
             channel: Channel::Private,
