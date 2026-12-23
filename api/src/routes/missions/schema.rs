@@ -187,6 +187,17 @@ pub(super) enum Action {
         request: usize,
         answer: String,
     },
+    /// Write an instruction that the agent always keeps in mind and can't
+    /// change. It replaces the note with the same title, even if the agent wrote
+    /// it. This does not wake up the agent. There are at most 20 notes.
+    SaveNote {
+        /// At most 80 characters.
+        title: String,
+        /// At most 1000 characters.
+        text: String,
+    },
+    /// Delete a note, whoever wrote it.
+    DeleteNote { title: String },
 }
 
 impl From<Action> for crate::Action {
@@ -200,6 +211,42 @@ impl From<Action> for crate::Action {
             Action::Approve { request } => Self::Approve { request },
             Action::Deny { request, reason } => Self::Deny { request, reason },
             Action::Answer { request, answer } => Self::Answer { request, answer },
+            Action::SaveNote { title, text } => Self::SaveNote { title, text },
+            Action::DeleteNote { title } => Self::DeleteNote { title },
+        }
+    }
+}
+
+/// Something that the agent keeps in mind.
+#[derive(Serialize, ToSchema)]
+pub(super) struct Note {
+    /// Identifies it within the mission.
+    title: String,
+    text: String,
+    author: Author,
+    #[schema(value_type = String, format = DateTime)]
+    updated_at: Timestamp,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum Author {
+    /// A reminder of the agent to itself.
+    Agent,
+    /// An instruction of a human.
+    Human,
+}
+
+impl From<(&str, &engine::Note)> for Note {
+    fn from((title, note): (&str, &engine::Note)) -> Self {
+        Self {
+            title: title.into(),
+            text: note.text.clone(),
+            author: match note.author {
+                engine::Author::Agent => Author::Agent,
+                engine::Author::Human => Author::Human,
+            },
+            updated_at: timestamp(note.updated_at),
         }
     }
 }
@@ -290,6 +337,20 @@ enum Event {
         question: String,
         answer: String,
     },
+    /// The agent wrote a note.
+    NoteSaved {
+        title: String,
+        text: String,
+    },
+    /// The agent deleted a note.
+    NoteDeleted {
+        title: String,
+    },
+    /// The agent was not allowed to change a note.
+    NoteRejected {
+        title: String,
+        error: String,
+    },
     /// The LLM failed to decide. The agent retries later.
     BrainFailed {
         error: String,
@@ -341,6 +402,9 @@ impl From<engine::Event> for Event {
             },
             E::HumanAsked { question } => Self::HumanAsked { question },
             E::HumanAnswered { question, answer } => Self::HumanAnswered { question, answer },
+            E::NoteSaved { title, text } => Self::NoteSaved { title, text },
+            E::NoteDeleted { title } => Self::NoteDeleted { title },
+            E::NoteRejected { title, error } => Self::NoteRejected { title, error },
             E::BrainFailed { error } => Self::BrainFailed { error },
             E::StepLimitReached => Self::StepLimitReached,
             E::Slept { until } => Self::Slept {

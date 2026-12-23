@@ -257,3 +257,36 @@ fn agents_run_at_the_same_time() {
     }
     assert_eq!(supervisor.missions().unwrap().len(), 8);
 }
+
+/// Writes a note, then sleeps.
+fn note_then_sleep(context: &engine::Context<'_>) -> engine::Decision {
+    match context.journal.len() {
+        0 => engine::Decision::SaveNote {
+            title: "seen".into(),
+            text: "x".into(),
+        },
+        _ => sleep(context),
+    }
+}
+
+#[test]
+fn notes_are_kept_after_a_restart() {
+    let database = Database::new();
+    let supervisor = database.start(note_then_sleep);
+    let id = activate(&supervisor);
+    wait_for(&supervisor, id, is_sleeping);
+    let note = Action::SaveNote {
+        title: "tone".into(),
+        text: "polite".into(),
+    };
+    supervisor.act(id, note).unwrap();
+    let notes = supervisor.notes(id).unwrap();
+    let titles: Vec<_> = notes.iter().map(|(title, _)| title).collect();
+    assert_eq!(titles, ["seen", "tone"]);
+    assert!(supervisor.stop(Duration::from_secs(5)));
+
+    let supervisor = database.start(note_then_sleep);
+    // Saved again from what was restored.
+    supervisor.act(id, Action::Pause).unwrap();
+    assert_eq!(supervisor.notes(id).unwrap(), notes);
+}

@@ -1,4 +1,4 @@
-//! Stores colleagues, missions and their journal in a SQLite database.
+//! Stores colleagues, missions, their journal and their notes in a SQLite database.
 //!
 //! ```no_run
 //! use engine::Engine;
@@ -39,7 +39,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
-use engine::{Colleague, Entry, Mission, MissionStatus, Snapshot, State};
+use engine::{Colleague, Entry, Memory, Mission, MissionStatus, Note, Snapshot, State};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -216,11 +216,28 @@ impl Store {
                 ],
             )?;
         }
+
+        if notes(&transaction, &id)? != *snapshot.memory() {
+            transaction.execute("DELETE FROM notes WHERE mission_id = ?1", [&id])?;
+            for (title, note) in snapshot.memory().iter() {
+                transaction.execute(
+                    "INSERT INTO notes (mission_id, title, text, author, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        id,
+                        title,
+                        note.text,
+                        serde_json::to_value(note.author)?.as_str(),
+                        to_nanos(note.updated_at)?,
+                    ],
+                )?;
+            }
+        }
         transaction.commit()?;
         Ok(())
     }
 
-    /// Loads a mission and its journal, to give to
+    /// Loads a mission, its journal and its notes, to give to
     /// [`Engine::restore`](engine::Engine::restore). `None` if it is not stored.
     ///
     /// # Errors
@@ -228,7 +245,7 @@ impl Store {
     /// Any error from SQLite, or [`StoreError::InvalidData`].
     pub fn load(&self, mission_id: Uuid) -> Result<Option<Snapshot>, StoreError> {
         let id = mission_id.to_string();
-        // Both queries must see the same version of the data.
+        // All queries must see the same version of the data.
         let transaction = self.connection.unchecked_transaction()?;
 
         let Some(mission) = transaction
@@ -241,7 +258,10 @@ impl Store {
         };
         let (mission, state, len) = mission?;
         let journal = journal(&transaction, &id, 0, len)?;
-        Ok(Some(Snapshot::new(mission, state, journal)))
+        let memory = notes(&transaction, &id)?;
+        Ok(Some(
+            Snapshot::new(mission, state, journal).with_memory(memory),
+        ))
     }
 
     /// Reads up to `limit` entries of a mission's journal, oldest first,
@@ -259,6 +279,15 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<Entry>, StoreError> {
         journal(&self.connection, &mission_id.to_string(), from, limit)
+    }
+
+    /// The notes of a mission. Empty if it is not stored.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn notes(&self, mission_id: Uuid) -> Result<Memory, StoreError> {
+        notes(&self.connection, &mission_id.to_string())
     }
 
     /// A mission without its journal. `None` if it is not stored.
@@ -316,6 +345,23 @@ fn journal(
         entries.push(entry(row, 0)??);
     }
     Ok(entries)
+}
+
+fn notes(connection: &Connection, mission_id: &str) -> Result<Memory, StoreError> {
+    let mut statement = connection
+        .prepare("SELECT title, text, author, updated_at FROM notes WHERE mission_id = ?1")?;
+    let mut rows = statement.query([mission_id])?;
+
+    let mut notes = Vec::new();
+    while let Some(row) = rows.next()? {
+        let note = Note {
+            text: row.get(1)?,
+            author: serde_json::from_value(Value::String(row.get(2)?))?,
+            updated_at: from_nanos(row.get(3)?)?,
+        };
+        notes.push((row.get(0)?, note));
+    }
+    Ok(notes.into_iter().collect())
 }
 
 /// Reads a row of [`SELECT_MISSION`].

@@ -205,8 +205,32 @@ fn format_is_stable() {
             "at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
             "event": { "skill_failed": { "skill": "send", "input": "x", "error": "oops" } },
         }],
+        "memory": {
+            "tone": {
+                "author": "human",
+                "text": "polite",
+                "updated_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+            },
+        },
     });
 
     let snapshot: Snapshot = serde_json::from_value(json.clone()).unwrap();
     assert_eq!(serde_json::to_value(&snapshot).unwrap(), json);
+}
+
+#[test]
+fn notes_survive_a_restart() {
+    let mut engine = engine(sleep_then_complete);
+    engine.save_note(at(5), "tone", "polite").unwrap();
+    let memory = engine.memory().clone();
+    assert_eq!(restart(engine, sleep_then_complete).memory(), &memory);
+}
+
+/// They were saved before notes existed.
+#[test]
+fn snapshot_without_notes_can_be_read() {
+    let snapshot = engine(sleep_then_complete).snapshot();
+    let mut json = serde_json::to_value(&snapshot).unwrap();
+    json.as_object_mut().unwrap().remove("memory").unwrap();
+    assert_eq!(serde_json::from_value::<Snapshot>(json).unwrap(), snapshot);
 }

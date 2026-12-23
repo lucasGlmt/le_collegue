@@ -40,6 +40,18 @@ pub enum Action {
         /// The answer.
         answer: String,
     },
+    /// Writes a note that the agent must follow and can't change.
+    SaveNote {
+        /// Its title. A note with the same one is replaced.
+        title: String,
+        /// Its text.
+        text: String,
+    },
+    /// Deletes a note, whoever wrote it.
+    DeleteNote {
+        /// Its title.
+        title: String,
+    },
 }
 
 impl Action {
@@ -62,6 +74,8 @@ impl Action {
                 check(engine, request, EngineError::NoPendingQuestion)?;
                 engine.answer(now, answer)?;
             }
+            Self::SaveNote { title, text } => engine.save_note(now, &title, &text)?,
+            Self::DeleteNote { title } => engine.delete_note(&title)?,
         }
         Ok(())
     }

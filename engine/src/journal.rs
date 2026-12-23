@@ -1,4 +1,4 @@
-//! The agent's memory: what happened during a mission.
+//! What happened during a mission.
 
 use std::time::SystemTime;
 
@@ -44,6 +44,12 @@ pub enum Event {
     HumanAsked { question: String },
     /// A human answered the question.
     HumanAnswered { question: String, answer: String },
+    /// The agent wrote a note. Those of humans are not logged.
+    NoteSaved { title: String, text: String },
+    /// The agent deleted a note.
+    NoteDeleted { title: String },
+    /// The agent was not allowed to change a note.
+    NoteRejected { title: String, error: String },
     /// The brain failed to decide.
     BrainFailed { error: String },
     /// The agent used all its steps for this wake-up.

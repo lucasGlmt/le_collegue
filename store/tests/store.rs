@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{Colleague, Entry, Event, Mission, MissionStatus, Snapshot, State};
+use engine::{Author, Colleague, Entry, Event, Memory, Mission, MissionStatus, Snapshot, State};
 use rusqlite::Connection;
 use store::{Store, StoreError};
 use uuid::Uuid;
@@ -197,14 +197,43 @@ fn time_out_of_range_is_an_error() {
 
 /// If this fails, users can't open their data after an update.
 #[test]
-fn database_of_version_1_can_still_be_read() {
+fn databases_of_previous_versions_can_still_be_read() {
+    let v1 = check_fixture(include_str!("fixtures/v1.sql"), vec![]);
+    assert_eq!(v1, Memory::default());
+
+    let text = |s: &str| s.to_string();
+    let new_events = vec![
+        Event::NoteSaved {
+            title: text("done"),
+            text: text("monday"),
+        },
+        Event::NoteDeleted { title: text("old") },
+        Event::NoteRejected {
+            title: text("tone"),
+            error: text("no"),
+        },
+    ];
+    let v2 = check_fixture(include_str!("fixtures/v2.sql"), new_events);
+    let mut expected = Memory::default();
+    expected
+        .save(at(11, 11), Author::Agent, "done", "monday")
+        .unwrap();
+    expected
+        .save(at(1, 1), Author::Human, "tone", "poli, s'il te plaît")
+        .unwrap();
+    assert_eq!(v2, expected);
+}
+
+/// Checks what all fixtures have in common, and returns the notes of mission 1.
+/// `new_events` are those that version 1 did not have.
+fn check_fixture(sql: &str, new_events: Vec<Event>) -> Memory {
     let database = Database::new();
-    database.create(include_str!("fixtures/v1.sql"));
+    database.create(sql);
     let store = database.open();
 
     let id = |n: u128| Uuid::from_u128(n);
     let text = |s: &str| s.to_string();
-    let expected = [
+    let mut expected = vec![
         Event::SkillSucceeded {
             skill: text("list"),
             input: text("a"),
@@ -244,6 +273,7 @@ fn database_of_version_1_can_still_be_read() {
             summary: text("done"),
         },
     ];
+    expected.extend(new_events);
     let snapshot = store.load(id(1)).unwrap().unwrap();
     assert_eq!(snapshot.mission().objective(), "Mission 1");
     assert_eq!(snapshot.mission().colleague_id(), id(12));
@@ -277,4 +307,33 @@ fn database_of_version_1_can_still_be_read() {
             input: text("x")
         }
     );
+    assert_eq!(
+        store.load(id(2)).unwrap().unwrap().memory(),
+        &Memory::default()
+    );
+    snapshot.memory().clone()
+}
+
+#[test]
+fn notes_are_saved_replaced_and_deleted() {
+    let (_database, mut store, mission) = setup();
+    let id = mission.id();
+    let mut save = |memory: &Memory| {
+        let snapshot =
+            Snapshot::new(mission.clone(), State::Ready, vec![]).with_memory(memory.clone());
+        store.save(&snapshot).unwrap();
+        assert_eq!(store.load(id).unwrap(), Some(snapshot));
+        assert_eq!(&store.notes(id).unwrap(), memory);
+    };
+
+    let mut memory = Memory::default();
+    memory.save(at(1, 2), Author::Agent, "a", "1").unwrap();
+    memory.save(at(1, 2), Author::Human, "b", "it's").unwrap();
+    save(&memory);
+    memory.save(at(3, 4), Author::Agent, "a", "2").unwrap();
+    memory.delete(Author::Human, "b").unwrap();
+    save(&memory);
+    save(&Memory::default());
+
+    assert_eq!(store.notes(Uuid::new_v4()).unwrap(), Memory::default());
 }

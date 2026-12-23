@@ -317,6 +317,7 @@ async fn openapi_describes_all_routes() {
             "get /v1/missions",
             "get /v1/missions/{id}",
             "get /v1/missions/{id}/journal",
+            "get /v1/missions/{id}/notes",
             "post /v1/colleagues",
             "post /v1/missions",
             "post /v1/missions/{id}/actions",
@@ -342,4 +343,39 @@ fn assert_references_exist(openapi: &Value, value: &Value) {
             .for_each(|value| assert_references_exist(openapi, value)),
         _ => {}
     }
+}
+
+#[tokio::test]
+async fn notes_are_written_read_and_deleted() {
+    let api = Client::new(common::send_ask_complete);
+    let mission = api.create_mission().await;
+    api.activate(&mission).await;
+    let waiting = api.wait_for(&mission, "awaiting_approval").await;
+    let path = format!("{mission}/notes");
+    assert_eq!(api.get(&path).await, (StatusCode::OK, json!([])));
+
+    let note = json!({ "type": "save_note", "title": "tone", "text": "polite" });
+    let (status, updated) = api.act(&mission, note).await;
+    // The request being waited for is still valid.
+    assert_eq!((status, &updated), (StatusCode::OK, &waiting));
+    let (_, notes) = api.get(&path).await;
+    assert_eq!(notes.as_array().unwrap().len(), 1);
+    assert_eq!(notes[0]["title"], "tone");
+    assert_eq!(notes[0]["text"], "polite");
+    assert_eq!(notes[0]["author"], "human");
+
+    let blank = json!({ "type": "save_note", "title": "tone", "text": " " });
+    let (status, body) = api.act(&mission, blank).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "invalid_note");
+
+    let delete = json!({ "type": "delete_note", "title": "tone" });
+    assert_eq!(api.act(&mission, delete.clone()).await.0, StatusCode::OK);
+    assert_eq!(api.get(&path).await.1, json!([]));
+    let (status, body) = api.act(&mission, delete).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "unknown_note");
+
+    let unknown = format!("/v1/missions/{}/notes", uuid::Uuid::nil());
+    assert_eq!(api.get(&unknown).await.0, StatusCode::NOT_FOUND);
 }

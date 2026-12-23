@@ -9,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use engine::{
-    BoxError, Brain, Colleague, ColleagueError, Engine, EngineError, Entry, Mission, MissionError,
-    MissionStatus, Skill, Snapshot, State,
+    BoxError, Brain, Colleague, ColleagueError, Engine, EngineError, Entry, Memory, MemoryError,
+    Mission, MissionError, MissionStatus, Skill, Snapshot, State,
 };
 use store::{MissionOverview, Store, StoreError};
 use thiserror::Error;
@@ -50,6 +50,9 @@ pub enum SupervisorError {
     /// The agent is not waiting for this.
     #[error(transparent)]
     Engine(#[from] EngineError),
+    /// The note is invalid, or can't be changed.
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
     /// The agent is now waiting for something else than what was replied to.
     #[error("request {0} is not the one the agent is waiting for")]
     OutdatedRequest(usize),
@@ -219,6 +222,16 @@ impl Supervisor {
     ) -> Result<Vec<Entry>, SupervisorError> {
         self.mission(id)?;
         Ok(self.store().journal(id, from, limit)?)
+    }
+
+    /// The notes of a mission.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownMission`] or [`SupervisorError::Store`].
+    pub fn notes(&self, id: Uuid) -> Result<Memory, SupervisorError> {
+        self.mission(id)?;
+        Ok(self.store().notes(id)?)
     }
 
     /// Acts on a mission, and returns it once this is done and saved.

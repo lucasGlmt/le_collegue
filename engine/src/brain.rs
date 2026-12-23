@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use crate::{BoxError, Entry, Mission, SkillInfo};
+use crate::{BoxError, Entry, Memory, Mission, SkillInfo};
 
 /// Chooses what an agent does next, typically by asking an LLM.
 ///
@@ -33,6 +33,8 @@ pub struct Context<'a> {
     pub mission: &'a Mission,
     /// What happened so far, oldest first.
     pub journal: &'a [Entry],
+    /// The notes to keep in mind.
+    pub memory: &'a Memory,
     /// The skills that can be used.
     pub skills: &'a [SkillInfo],
 }
@@ -53,6 +55,18 @@ pub enum Decision {
     AskHuman {
         /// The question.
         question: String,
+    },
+    /// Write a note, replacing the one with the same title.
+    SaveNote {
+        /// Title of the note.
+        title: String,
+        /// What to remember.
+        text: String,
+    },
+    /// Delete a note that is no longer useful.
+    DeleteNote {
+        /// Title of the note.
+        title: String,
     },
     /// The objective is reached: end the mission.
     Complete {

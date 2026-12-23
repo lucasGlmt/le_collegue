@@ -9,13 +9,14 @@ use uuid::Uuid;
 use super::error::{ApiError, ErrorBody};
 use super::extract::{Json, Path, Query};
 use super::{Shared, blocking};
-use schema::{Action, Filter, JournalPage, Mission, NewMission, Page};
+use schema::{Action, Filter, JournalPage, Mission, NewMission, Note, Page};
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(get))
         .routes(routes!(journal))
+        .routes(routes!(notes))
         .routes(routes!(act))
 }
 
@@ -124,6 +125,29 @@ async fn journal(
     Ok(axum::Json(JournalPage::new(entries, page.from, limit)))
 }
 
+/// List notes
+///
+/// What the agent keeps in mind during the whole mission, by title. Change them
+/// with the actions `save_note` and `delete_note`.
+#[utoipa::path(
+    get,
+    path = "/{id}/notes",
+    tag = "missions",
+    operation_id = "list_notes",
+    params(("id" = Uuid, Path, description = "Id of the mission")),
+    responses(
+        (status = OK, body = Vec<Note>),
+        (status = NOT_FOUND, description = "Unknown mission", body = ErrorBody),
+    )
+)]
+async fn notes(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+) -> Result<axum::Json<Vec<Note>>, ApiError> {
+    let memory = blocking(supervisor, move |supervisor| supervisor.notes(id)).await?;
+    Ok(axum::Json(memory.iter().map(Note::from).collect()))
+}
+
 /// Act on a mission
 ///
 /// Changes its status or replies to its agent. This answers once done and
@@ -137,7 +161,7 @@ async fn journal(
     request_body = Action,
     responses(
         (status = OK, description = "The updated mission", body = Mission),
-        (status = NOT_FOUND, description = "Unknown mission", body = ErrorBody),
+        (status = NOT_FOUND, description = "Unknown mission or note", body = ErrorBody),
         (
             status = CONFLICT,
             description = "Not possible now, or no longer what the agent asks for",

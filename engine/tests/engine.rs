@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    BoxError, Brain, Context, Decision, Engine, EngineError, Event, Limits, Mission, MissionStatus,
-    Skill, State,
+    Author, BoxError, Brain, Context, Decision, Engine, EngineError, Event, Limits, Mission,
+    MissionStatus, Skill, State,
 };
 use uuid::Uuid;
 
@@ -354,5 +354,77 @@ fn creation_checks_mission_status_and_skill_names() {
     assert_eq!(
         engine([]).with_skill(SAFE).err(),
         Some(EngineError::DuplicateSkill("safe".into()))
+    );
+}
+
+fn save_note(title: &str, text: &str) -> Decision {
+    Decision::SaveNote {
+        title: title.into(),
+        text: text.into(),
+    }
+}
+
+#[test]
+fn agent_manages_its_own_notes_only() {
+    let mut engine = engine([
+        save_note("tone", "rude"),
+        save_note("done", "monday"),
+        Decision::DeleteNote {
+            title: "done".into(),
+        },
+    ]);
+    engine.save_note(at(0), "tone", "polite").unwrap();
+    // Not logged: what waits for a reply must stay the last entry.
+    assert!(engine.journal().is_empty());
+
+    engine.tick(at(0));
+    let events = events(&engine);
+    assert!(
+        matches!(&events[0], Event::NoteRejected { title, .. } if title == "tone"),
+        "{events:?}"
+    );
+    assert_eq!(
+        events[1..3],
+        [
+            Event::NoteSaved {
+                title: "done".into(),
+                text: "monday".into()
+            },
+            Event::NoteDeleted {
+                title: "done".into()
+            },
+        ]
+    );
+    let notes: Vec<_> = engine.memory().iter().collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        (notes[0].0, notes[0].1.author, notes[0].1.text.as_str()),
+        ("tone", Author::Human, "polite")
+    );
+}
+
+/// Completes with the notes it is given.
+struct ReadNotes;
+
+impl Brain for ReadNotes {
+    fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+        Ok(Decision::Complete {
+            summary: context.memory.iter().map(|(_, note)| &*note.text).collect(),
+        })
+    }
+}
+
+#[test]
+fn brain_is_given_the_notes() {
+    let mut engine = Engine::new(active_mission(), ReadNotes).unwrap();
+    engine.save_note(at(0), "a", "remember this").unwrap();
+    engine.save_note(at(0), "b", "not this").unwrap();
+    engine.delete_note("b").unwrap();
+    engine.tick(at(0));
+    assert_eq!(
+        events(&engine),
+        [Event::Completed {
+            summary: "remember this".into()
+        }]
     );
 }

@@ -17,7 +17,10 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::StoreError;
 
 /// Migrations in order. The version of a database is how many it went through.
-pub(crate) const ALL: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+pub(crate) const ALL: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_notes.sql"),
+];
 
 /// Runs the missing migrations: all of them, or none if one fails.
 ///

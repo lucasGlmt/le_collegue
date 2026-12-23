@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Entry, Mission, State};
+use crate::{Entry, Memory, Mission, State};
 
 /// Everything needed to resume an [`Engine`](crate::Engine), except its brain,
 /// skills and limits.
@@ -18,16 +18,25 @@ pub struct Snapshot {
     mission: Mission,
     state: State,
     journal: Vec<Entry>,
+    #[serde(default)]
+    memory: Memory,
 }
 
 impl Snapshot {
-    /// Builds a snapshot from the parts of a previous one.
+    /// Builds a snapshot from the parts of a previous one, without any note.
     pub fn new(mission: Mission, state: State, journal: Vec<Entry>) -> Self {
         Self {
             mission,
             state,
             journal,
+            memory: Memory::default(),
         }
+    }
+
+    /// Replaces the notes.
+    pub fn with_memory(mut self, memory: Memory) -> Self {
+        self.memory = memory;
+        self
     }
 
     /// The mission.
@@ -46,7 +55,12 @@ impl Snapshot {
         &self.journal
     }
 
-    pub(crate) fn into_parts(self) -> (Mission, State, Vec<Entry>) {
-        (self.mission, self.state, self.journal)
+    /// The notes of the mission.
+    pub fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    pub(crate) fn into_parts(self) -> (Mission, State, Vec<Entry>, Memory) {
+        (self.mission, self.state, self.journal, self.memory)
     }
 }

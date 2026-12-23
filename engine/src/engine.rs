@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    Brain, Context, Decision, Entry, Event, Mission, MissionError, MissionStatus, Skill, SkillInfo,
-    Snapshot,
+    Author, Brain, Context, Decision, Entry, Event, Memory, MemoryError, Mission, MissionError,
+    MissionStatus, Skill, SkillInfo, Snapshot,
 };
 
 /// Errors returned by an [`Engine`].
@@ -118,6 +118,7 @@ pub struct Engine {
     infos: Vec<SkillInfo>,
     limits: Limits,
     journal: Vec<Entry>,
+    memory: Memory,
     /// Never `Inactive`: that one is derived from the mission by `state()`.
     state: State,
 }
@@ -145,7 +146,7 @@ impl Engine {
     /// Skills and limits are not part of the snapshot: they must be given again.
     /// An agent whose wake-up time has passed acts at the next tick.
     pub fn restore(snapshot: Snapshot, brain: impl Brain + 'static) -> Self {
-        let (mission, state, journal) = snapshot.into_parts();
+        let (mission, state, journal, memory) = snapshot.into_parts();
         let state = match state {
             // Not produced by `snapshot`, and would block the engine forever.
             State::Inactive(_) => State::Ready,
@@ -159,6 +160,7 @@ impl Engine {
             infos: Vec::new(),
             limits: Limits::default(),
             journal,
+            memory,
             state,
         }
     }
@@ -170,6 +172,7 @@ impl Engine {
             self.state.clone(),
             self.journal.clone(),
         )
+        .with_memory(self.memory.clone())
     }
 
     /// Makes a skill available to the agent.
@@ -326,6 +329,31 @@ impl Engine {
         Ok(())
     }
 
+    /// Writes a note as a human: an instruction that the agent keeps in mind and
+    /// can't change. It takes it into account at its next decision, without
+    /// being woken up.
+    ///
+    /// # Errors
+    ///
+    /// See [`Memory::save`].
+    pub fn save_note(
+        &mut self,
+        now: SystemTime,
+        title: &str,
+        text: &str,
+    ) -> Result<(), MemoryError> {
+        self.memory.save(now, Author::Human, title, text)
+    }
+
+    /// Deletes a note as a human, whoever wrote it.
+    ///
+    /// # Errors
+    ///
+    /// See [`Memory::delete`].
+    pub fn delete_note(&mut self, title: &str) -> Result<(), MemoryError> {
+        self.memory.delete(Author::Human, title)
+    }
+
     /// Submits a mission restored as a draft.
     ///
     /// # Errors
@@ -389,12 +417,18 @@ impl Engine {
         &self.journal
     }
 
+    /// The notes kept in mind by the agent.
+    pub fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
     /// Asks the brain for one decision and applies it.
     fn step(&mut self, now: SystemTime) {
         let decision = self.brain.decide(&Context {
             now,
             mission: &self.mission,
             journal: &self.journal,
+            memory: &self.memory,
             skills: &self.infos,
         });
 
@@ -426,6 +460,20 @@ impl Engine {
                     },
                 );
                 self.state = State::AwaitingAnswer { question };
+            }
+            Ok(Decision::SaveNote { title, text }) => {
+                let event = match self.memory.save(now, Author::Agent, &title, &text) {
+                    Ok(()) => Event::NoteSaved { title, text },
+                    Err(error) => rejected(title, &error),
+                };
+                self.log(now, event);
+            }
+            Ok(Decision::DeleteNote { title }) => {
+                let event = match self.memory.delete(Author::Agent, &title) {
+                    Ok(()) => Event::NoteDeleted { title },
+                    Err(error) => rejected(title, &error),
+                };
+                self.log(now, event);
             }
             Ok(Decision::Complete { summary }) => {
                 self.mission
@@ -475,5 +523,12 @@ impl Engine {
 
     fn log(&mut self, at: SystemTime, event: Event) {
         self.journal.push(Entry { at, event });
+    }
+}
+
+fn rejected(title: String, error: &MemoryError) -> Event {
+    Event::NoteRejected {
+        title,
+        error: error.to_string(),
     }
 }

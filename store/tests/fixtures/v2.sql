@@ -1,0 +1,74 @@
+-- A database created by version 2. Never edit it: it stands for users' data.
+
+-- Times are in nanoseconds since the Unix epoch.
+
+CREATE TABLE colleagues (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE missions (
+    id TEXT NOT NULL PRIMARY KEY,
+    colleague_id TEXT NOT NULL REFERENCES colleagues (id),
+    objective TEXT NOT NULL,
+    status TEXT NOT NULL,
+    -- An engine::State, as JSON.
+    state TEXT NOT NULL,
+    -- Next wake-up. Null unless the agent is sleeping.
+    wake_at INTEGER
+) STRICT;
+
+CREATE TABLE journal (
+    mission_id TEXT NOT NULL REFERENCES missions (id),
+    -- Position in the mission's journal, from 0.
+    position INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    -- Name of the event, repeated from it to ease queries.
+    kind TEXT NOT NULL,
+    -- An engine::Event, as JSON.
+    event TEXT NOT NULL,
+    PRIMARY KEY (mission_id, position)
+) STRICT, WITHOUT ROWID;
+
+-- The engine::Memory of missions.
+CREATE TABLE notes (
+    mission_id TEXT NOT NULL REFERENCES missions (id),
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    author TEXT NOT NULL CHECK (author IN ('agent', 'human')),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (mission_id, title)
+) STRICT, WITHOUT ROWID;
+
+PRAGMA user_version = 2;
+
+INSERT INTO colleagues (id, name) VALUES ('00000000-0000-0000-0000-00000000000c', 'Ada');
+
+INSERT INTO missions (id, colleague_id, objective, status, state, wake_at)
+VALUES ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000000c', 'Mission 1', 'active', '"ready"', NULL);
+INSERT INTO missions (id, colleague_id, objective, status, state, wake_at)
+VALUES ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-00000000000c', 'Mission 2', 'active', '{"sleeping":{"until":{"secs_since_epoch":60,"nanos_since_epoch":5}}}', 60000000005);
+INSERT INTO missions (id, colleague_id, objective, status, state, wake_at)
+VALUES ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-00000000000c', 'Mission 3', 'paused', '{"awaiting_approval":{"skill":"send","input":"x"}}', NULL);
+INSERT INTO missions (id, colleague_id, objective, status, state, wake_at)
+VALUES ('00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-00000000000c', 'Mission 4', 'active', '{"awaiting_answer":{"question":"Why?"}}', NULL);
+
+INSERT INTO journal (mission_id, position, at, kind, event) VALUES
+    ('00000000-0000-0000-0000-000000000001', 0, 0, 'skill_succeeded', '{"skill_succeeded": {"skill": "list", "input": "a", "output": "it''s été"}}'),
+    ('00000000-0000-0000-0000-000000000001', 1, 1000000001, 'skill_failed', '{"skill_failed": {"skill": "list", "input": "b", "error": "oops"}}'),
+    ('00000000-0000-0000-0000-000000000001', 2, 2000000002, 'approval_requested', '{"approval_requested": {"skill": "send", "input": "c"}}'),
+    ('00000000-0000-0000-0000-000000000001', 3, 3000000003, 'approval_granted', '{"approval_granted": {"skill": "send", "input": "c"}}'),
+    ('00000000-0000-0000-0000-000000000001', 4, 4000000004, 'approval_denied', '{"approval_denied": {"skill": "send", "input": "d", "reason": "no"}}'),
+    ('00000000-0000-0000-0000-000000000001', 5, 5000000005, 'human_asked', '{"human_asked": {"question": "Why?"}}'),
+    ('00000000-0000-0000-0000-000000000001', 6, 6000000006, 'human_answered', '{"human_answered": {"question": "Why?", "answer": "Because"}}'),
+    ('00000000-0000-0000-0000-000000000001', 7, 7000000007, 'brain_failed', '{"brain_failed": {"error": "timeout"}}'),
+    ('00000000-0000-0000-0000-000000000001', 8, 8000000008, 'step_limit_reached', '"step_limit_reached"'),
+    ('00000000-0000-0000-0000-000000000001', 9, 9000000009, 'slept', '{"slept": {"until": {"secs_since_epoch": 60, "nanos_since_epoch": 5}}}'),
+    ('00000000-0000-0000-0000-000000000001', 10, 10000000010, 'completed', '{"completed": {"summary": "done"}}'),
+    ('00000000-0000-0000-0000-000000000001', 11, 11000000011, 'note_saved', '{"note_saved": {"title": "done", "text": "monday"}}'),
+    ('00000000-0000-0000-0000-000000000001', 12, 12000000012, 'note_deleted', '{"note_deleted": {"title": "old"}}'),
+    ('00000000-0000-0000-0000-000000000001', 13, 13000000013, 'note_rejected', '{"note_rejected": {"title": "tone", "error": "no"}}');
+
+INSERT INTO notes (mission_id, title, text, author, updated_at) VALUES
+    ('00000000-0000-0000-0000-000000000001', 'done', 'monday', 'agent', 11000000011),
+    ('00000000-0000-0000-0000-000000000001', 'tone', 'poli, s''il te plaît', 'human', 1000000001);

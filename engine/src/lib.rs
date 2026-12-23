@@ -8,6 +8,7 @@
 //! - a [`Brain`] decides what to do next;
 //! - an [`Engine`] ties them together: it wakes up, asks the brain, runs skills,
 //!   logs everything in a journal and goes back to sleep;
+//! - a [`Memory`] holds the notes it always keeps in mind;
 //! - a [`Snapshot`] saves an engine, to resume it after a restart.
 //!
 //! The engine is synchronous and has no LLM built in: plug one in by
@@ -38,6 +39,7 @@ pub mod brain;
 pub mod colleague;
 mod engine;
 pub mod journal;
+pub mod memory;
 pub mod mission;
 pub mod skill;
 pub mod snapshot;
@@ -46,6 +48,7 @@ pub use brain::{Brain, Context, Decision};
 pub use colleague::{Colleague, ColleagueError};
 pub use engine::{Engine, EngineError, Limits, State};
 pub use journal::{Entry, Event};
+pub use memory::{Author, Memory, MemoryError, Note};
 pub use mission::{Mission, MissionError, MissionStatus};
 pub use skill::{Skill, SkillInfo};
 pub use snapshot::Snapshot;

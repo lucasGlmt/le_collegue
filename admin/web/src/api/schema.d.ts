@@ -125,6 +125,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/missions/{id}/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List notes
+         * @description What the agent keeps in mind during the whole mission, by title. Change them
+         *     with the actions `save_note` and `delete_note`.
+         */
+        get: operations["list_notes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -163,7 +184,20 @@ export interface components {
             request: number;
             /** @enum {string} */
             type: "answer";
+        } | {
+            /** @description At most 1000 characters. */
+            text: string;
+            /** @description At most 80 characters. */
+            title: string;
+            /** @enum {string} */
+            type: "save_note";
+        } | {
+            title: string;
+            /** @enum {string} */
+            type: "delete_note";
         };
+        /** @enum {string} */
+        Author: "agent" | "human";
         /** @description An agent, to which missions are given. */
         Colleague: {
             /** Format: uuid */
@@ -226,6 +260,20 @@ export interface components {
             /** @enum {string} */
             type: "human_answered";
         } | {
+            text: string;
+            title: string;
+            /** @enum {string} */
+            type: "note_saved";
+        } | {
+            title: string;
+            /** @enum {string} */
+            type: "note_deleted";
+        } | {
+            error: string;
+            title: string;
+            /** @enum {string} */
+            type: "note_rejected";
+        } | {
             error: string;
             /** @enum {string} */
             type: "brain_failed";
@@ -282,6 +330,15 @@ export interface components {
              * @example Remind me to take a break every hour
              */
             objective: string;
+        };
+        /** @description Something that the agent keeps in mind. */
+        Note: {
+            author: components["schemas"]["Author"];
+            text: string;
+            /** @description Identifies it within the mission. */
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
         };
         /** @description What the agent is doing, or waiting for. */
         State: {
@@ -508,7 +565,7 @@ export interface operations {
                     "application/json": components["schemas"]["Mission"];
                 };
             };
-            /** @description Unknown mission */
+            /** @description Unknown mission or note */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -569,6 +626,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JournalPage"];
+                };
+            };
+            /** @description Unknown mission */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_notes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the mission */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Note"][];
                 };
             };
             /** @description Unknown mission */

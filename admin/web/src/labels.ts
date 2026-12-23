@@ -70,6 +70,12 @@ export function describeEvent(event: Entry['event']): { title: string; details: 
       return { title: 'Question posée', details: [event.question] }
     case 'human_answered':
       return { title: 'Réponse reçue', details: [event.answer] }
+    case 'note_saved':
+      return { title: `Note écrite : ${event.title}`, details: [event.text] }
+    case 'note_deleted':
+      return { title: `Note supprimée : ${event.title}`, details: [] }
+    case 'note_rejected':
+      return { title: `Note refusée : ${event.title}`, details: [event.error] }
     case 'brain_failed':
       return { title: 'Le LLM a échoué', details: [event.error] }
     case 'step_limit_reached':

@@ -76,7 +76,7 @@ impl IntoResponse for ApiError {
 impl From<SupervisorError> for ApiError {
     fn from(error: SupervisorError) -> Self {
         use SupervisorError as E;
-        use engine::MissionError;
+        use engine::{MemoryError, MissionError};
 
         let (status, code) = match &error {
             E::UnknownMission(_) => (StatusCode::NOT_FOUND, "unknown_mission"),
@@ -89,6 +89,12 @@ impl From<SupervisorError> for ApiError {
                 (StatusCode::CONFLICT, "invalid_transition")
             }
             E::Engine(_) => (StatusCode::CONFLICT, "nothing_pending"),
+            E::Memory(MemoryError::Unknown(_)) => (StatusCode::NOT_FOUND, "unknown_note"),
+            E::Memory(MemoryError::Full) => (StatusCode::CONFLICT, "memory_full"),
+            E::Memory(MemoryError::Protected(_)) => (StatusCode::CONFLICT, "protected_note"),
+            E::Memory(
+                MemoryError::Blank | MemoryError::TitleTooLong | MemoryError::TextTooLong,
+            ) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note"),
             E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
             E::MissionOver(_) => (StatusCode::CONFLICT, "mission_over"),
             E::AgentStopped => (StatusCode::SERVICE_UNAVAILABLE, "agent_stopped"),
