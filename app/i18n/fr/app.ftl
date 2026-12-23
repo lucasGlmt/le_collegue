@@ -325,6 +325,12 @@ report-budget = Plafond de dépenses atteint : arrêt jusqu'au { $time }. Vous p
 
 ## Administration
 
+tab-spending = Dépenses
+tab-connectors = Connecteurs
+tab-sites = Sites
+tab-settings = Réglages
+
+spending-help = Les montants sont des estimations hors taxes : seule la facture du fournisseur fait foi.
 this-month = Ce mois-ci
 last-days = 30 derniers jours
 by-colleague = Par collègue, ce mois-ci
@@ -350,7 +356,6 @@ cap-removed = Plafond supprimé.
 cap-reached = Plafond atteint : arrêt jusqu'au mois prochain
 cap-usage = { $cost } sur { $cap }
 
-plugins = Connecteurs
 plugin-set-up = Configurer…
 plugin-link = Relier
 plugin-saved = { $name } est configuré.
@@ -359,6 +364,7 @@ plugin-remove-help = Sa configuration sera supprimée du serveur et devra être 
 plugin-failed = En panne, nouvel essai automatique : { $reason }
 
 sites = Sites toujours autorisés
+sites-none = Aucun site
 site-removed = Site retiré.
 site-remove-help = Votre accord sera de nouveau demandé avant de lire { $site }.
 
@@ -376,4 +382,4 @@ setup-sites-none = Aucun
 setup-mail = Adresse e-mail
 setup-mail-none = Aucune
 setup-version = Version de l'API
-setup-help = Ces réglages se modifient dans le fichier .env du serveur. Les montants sont des estimations hors taxes : seule la facture du fournisseur fait foi.
+setup-help = Ces réglages se modifient dans le fichier .env du serveur.

@@ -141,7 +141,7 @@ Le bouton « + » ajoute un collègue, avec son nom, son rôle et ses consignes.
 
 Un collègue connaît ses missions. Demande-lui dans son canal d'en exécuter une ou de répondre à sa question : il la réveille tout de suite. Ce que ses missions t'écrivent, te demandent ou terminent arrive dans ce même canal, avec un lien vers la mission. Seuls les accords se donnent sur la mission elle-même.
 
-« Administration », en bas à gauche, montre ce qui concerne tout le monde : les dépenses, les plafonds et les réglages du serveur.
+« Administration », en bas à gauche, montre ce qui concerne tout le monde, en quatre onglets : les dépenses et les plafonds, les connecteurs, les sites toujours autorisés, et les réglages (la langue et le serveur).
 
 Dans `app/src` :
 

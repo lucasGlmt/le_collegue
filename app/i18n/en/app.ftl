@@ -322,6 +322,12 @@ report-budget = Spending limit reached: stopped until { $time }. You can change 
 
 ## Administration
 
+tab-spending = Spending
+tab-connectors = Connectors
+tab-sites = Sites
+tab-settings = Settings
+
+spending-help = Amounts are estimates before tax: only the invoice of the provider is authoritative.
 this-month = This month
 last-days = Last 30 days
 by-colleague = By colleague, this month
@@ -347,7 +353,6 @@ cap-removed = Limit removed.
 cap-reached = Limit reached: stopped until next month
 cap-usage = { $cost } of { $cap }
 
-plugins = Connectors
 plugin-set-up = Configure…
 plugin-link = Link
 plugin-saved = { $name } is configured.
@@ -356,6 +361,7 @@ plugin-remove-help = Its configuration will be deleted from the server and will 
 plugin-failed = Not working, trying again automatically: { $reason }
 
 sites = Sites always allowed
+sites-none = No sites
 site-removed = Site removed.
 site-remove-help = Your approval will be requested again before reading { $site }.
 
@@ -373,4 +379,4 @@ setup-sites-none = None
 setup-mail = Email address
 setup-mail-none = None
 setup-version = API version
-setup-help = These settings are changed in the .env file of the server. Amounts are estimates before tax: only the invoice of the provider is authoritative.
+setup-help = These settings are changed in the .env file of the server.
