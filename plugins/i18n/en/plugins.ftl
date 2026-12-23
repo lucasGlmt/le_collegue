@@ -41,3 +41,11 @@ calendar-error-rights = access denied, check what { $account } is allowed to do 
 calendar-error-not-shared = calendar not found, share it with { $account }
 calendar-error-slow = too many requests sent to Google
 calendar-error-other = Google error { $status } ({ $reason })
+
+prometheus-description = Your colleagues read your metrics and react to alerts.
+prometheus-url = Prometheus address
+prometheus-url-help = For example http://10.0.0.1:9090
+prometheus-ready = Prometheus { $version } is responding
+prometheus-error-password = Prometheus asks for a password, which is not supported
+prometheus-error-unknown = unexpected answer, check the address of Prometheus
+prometheus-error-other = Prometheus refused ({ $reason })

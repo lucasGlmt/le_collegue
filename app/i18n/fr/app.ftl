@@ -291,6 +291,9 @@ skill = { $name ->
     [cancel_mission] Arrêter une mission
     [list_events] Consulter l'agenda
     [add_event] Ajouter un événement à l'agenda
+    [list_metrics] Chercher une métrique
+    [query_metrics] Consulter les métriques
+    [list_alerts] Consulter les alertes
    *[other] { $name }
 }
 event-skill-succeeded = { $skill } : réussi
@@ -320,6 +323,8 @@ signal = { $name ->
     [new_mail] nouveau mail
     [event_soon] rendez-vous proche
     [calendar_changed] agenda modifié
+    [alert_firing] nouvelle alerte
+    [alert_resolved] alerte terminée
    *[other] { $name }
 }
 event-assigned = Confiée à { $name }

@@ -198,6 +198,7 @@ impl Plugin for Telegram {
             name: "Telegram".into(),
             description: text!("telegram-description"),
             hosts: vec!["api.telegram.org".into()],
+            site: None,
             settings: vec![Setting {
                 key: "token".into(),
                 label: text!("telegram-key"),

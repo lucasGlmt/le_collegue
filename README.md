@@ -7,7 +7,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 - `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort. On peut lui écrire à tout moment, ce qui le réveille
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
-- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram et Google Agenda
+- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram, Google Agenda et Prometheus
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
@@ -224,6 +224,15 @@ Tes collègues peuvent consulter ton agenda (« je suis libre quand jeudi ? ») 
 
 Supprime ensuite le fichier : il donne accès à l'agenda. La clé est enregistrée dans la base du serveur. Le titre, le lieu et l'heure des événements consultés sont envoyés au fournisseur du modèle. Les collègues n'invitent personne, et ne modifient ni ne suppriment rien. Les heures sont celles du serveur (`TZ`).
 
+### Prometheus
+
+Tes collègues peuvent chercher une métrique, l'interroger en PromQL et consulter les alertes, sans rien pouvoir modifier. Dans l'app, Administration > Connecteurs > Prometheus > « Configurer… » : son adresse, telle que le serveur du Collègue la voit, comme `http://10.0.0.1:9090`. Si les deux tournent dans des conteneurs du même réseau Docker, c'est `http://prometheus:9090`. Les mots de passe ne sont pas pris en charge.
+
+- « Chaque matin à 9 h, résume l'utilisation de mon logiciel »
+- « Quand une alerte se déclenche, cherche la cause et préviens-moi »
+
+Les seuils restent dans Prometheus : sans [règles d'alerte](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/), aucun réveil. Alertmanager n'est pas nécessaire. Les métriques consultées sont envoyées au fournisseur du modèle.
+
 ### Réveils
 
 Un agent choisit quand il se réveille. Il peut aussi suivre des signaux : le serveur regarde chaque minute s'il y a du nouveau, sans rien demander au LLM, et ne réveille que les agents concernés. Il suffit de le demander à un collègue : « préviens-moi quand Paul m'écrit », « prépare-moi un point avant chaque rendez-vous ».
@@ -233,6 +242,8 @@ Un agent choisit quand il se réveille. Il peut aussi suivre des signaux : le se
 | `new_mail` | un mail arrive dans la boîte de réception, si un compte mail est configuré |
 | `event_soon` | un événement de l'agenda commence dans moins de 30 minutes |
 | `calendar_changed` | un événement des 3 prochains mois est ajouté, modifié ou supprimé par quelqu'un d'autre qu'un collègue |
+| `alert_firing` | une alerte de Prometheus se déclenche |
+| `alert_resolved` | une alerte de Prometheus a cessé depuis 5 minutes |
 
 Ce qui arrive pendant que le serveur est arrêté est signalé à son redémarrage. Chaque signal suivi coûte au moins une demande au LLM : un agent qui suit les mails se réveille à chaque arrivée, même pour une publicité.
 

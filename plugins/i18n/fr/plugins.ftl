@@ -41,3 +41,11 @@ calendar-error-rights = accès refusé, vérifiez les droits de { $account } sur
 calendar-error-not-shared = agenda introuvable, partagez-le avec { $account }
 calendar-error-slow = trop de demandes envoyées à Google
 calendar-error-other = erreur { $status } de Google ({ $reason })
+
+prometheus-description = Vos collègues consultent vos métriques et réagissent aux alertes.
+prometheus-url = Adresse de Prometheus
+prometheus-url-help = Par exemple http://10.0.0.1:9090
+prometheus-ready = Prometheus { $version } répond
+prometheus-error-password = Prometheus demande un mot de passe, ce qui n'est pas pris en charge
+prometheus-error-unknown = réponse inattendue, vérifiez l'adresse de Prometheus
+prometheus-error-other = refus de Prometheus ({ $reason })

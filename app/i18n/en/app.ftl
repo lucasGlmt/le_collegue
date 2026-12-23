@@ -288,6 +288,9 @@ skill = { $name ->
     [cancel_mission] Stop a mission
     [list_events] Check the calendar
     [add_event] Add an event to the calendar
+    [list_metrics] Look for a metric
+    [query_metrics] Read metrics
+    [list_alerts] Read alerts
    *[other] { $name }
 }
 event-skill-succeeded = { $skill }: succeeded
@@ -317,6 +320,8 @@ signal = { $name ->
     [new_mail] new mail
     [event_soon] event coming up
     [calendar_changed] calendar changed
+    [alert_firing] new alert
+    [alert_resolved] alert over
    *[other] { $name }
 }
 event-assigned = Assigned to { $name }

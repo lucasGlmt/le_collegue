@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use engine::{BoxError, Brain, Mission, Skill, Watch};
 use llm::LlmBrain;
-use plugins::{Calendar, Plugin, Telegram};
+use plugins::{Calendar, Plugin, Prometheus, Telegram};
 use skills::files::Workspace;
 use skills::mail::Mail;
 use skills::web::Web;
@@ -70,7 +70,7 @@ impl AgentFactory for LlmFactory {
     }
 
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
-        vec![Arc::new(Telegram), Arc::new(Calendar)]
+        vec![Arc::new(Telegram), Arc::new(Calendar), Arc::new(Prometheus)]
     }
 
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {

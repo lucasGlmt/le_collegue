@@ -844,6 +844,7 @@ impl Api for Demo {
             plugins: vec![
                 telegram(world.plugged.contains("telegram")),
                 calendar(world.plugged.contains("google-calendar")),
+                prometheus(world.plugged.contains("prometheus")),
             ],
             setup: Setup {
                 provider: "openai".into(),
@@ -911,10 +912,13 @@ impl Api for Demo {
         if id == "google-calendar" || values.values().all(|value| value.contains(':')) {
             return Ok(works(id));
         }
-        Err(Error::Plugin(text(
-            "Telegram rejected the bot token",
-            "clé du bot refusée par Telegram",
-        )))
+        Err(Error::Plugin(match id {
+            "prometheus" => text("invalid address", "adresse invalide"),
+            _ => text(
+                "Telegram rejected the bot token",
+                "clé du bot refusée par Telegram",
+            ),
+        }))
     }
 
     fn updates(&self) -> Result<Updates, Error> {
@@ -957,7 +961,36 @@ fn works(id: &str) -> Text {
             "Access to the calendar \"Demo\"",
             "Accès à l'agenda « Démo »",
         ),
+        "prometheus" => text("Prometheus 3.8.1 is responding", "Prometheus 3.8.1 répond"),
         _ => text("@demo_bot is responding.", "@demo_bot répond."),
+    }
+}
+
+fn prometheus(is_plugged: bool) -> Plugin {
+    Plugin {
+        id: "prometheus".into(),
+        name: "Prometheus".into(),
+        description: text(
+            "Your colleagues read your metrics and react to alerts.",
+            "Vos collègues consultent vos métriques et réagissent aux alertes.",
+        ),
+        hosts: Vec::new(),
+        settings: vec![PluginSetting {
+            key: "url".into(),
+            label: text("Prometheus address", "Adresse de Prometheus"),
+            help: text(
+                "For example http://10.0.0.1:9090",
+                "Par exemple http://10.0.0.1:9090",
+            ),
+            kind: SettingKind::Text,
+        }],
+        status: if is_plugged {
+            PluginStatus::On {
+                text: works("prometheus"),
+            }
+        } else {
+            PluginStatus::Off
+        },
     }
 }
 
@@ -1034,7 +1067,7 @@ fn telegram(is_plugged: bool) -> Plugin {
 
 fn check_plugin(id: &str) -> Result<(), Error> {
     match id {
-        "telegram" | "google-calendar" => Ok(()),
+        "telegram" | "google-calendar" | "prometheus" => Ok(()),
         _ => Err(refused("unknown_plugin", "there is no such plugin")),
     }
 }
@@ -1043,6 +1076,7 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
     check_plugin(id)?;
     let keys: &[&str] = match id {
         "google-calendar" => &["calendar", "key"],
+        "prometheus" => &["url"],
         _ => &["token"],
     };
     let is_filled = |key: &&str| {

@@ -15,6 +15,7 @@ mod calendar;
 mod google;
 mod i18n;
 mod network;
+mod prometheus;
 mod rich;
 mod telegram;
 
@@ -26,6 +27,7 @@ use serde_json::Value;
 
 pub use calendar::Calendar;
 pub use network::Network;
+pub use prometheus::Prometheus;
 pub use telegram::Telegram;
 
 /// Why something does not work, explained to the human.
@@ -216,6 +218,9 @@ pub struct Manifest {
     pub description: Text,
     /// The only sites that it can reach, over HTTPS.
     pub hosts: Vec<String>,
+    /// The setting that holds the address of one more site, chosen by the human. It may
+    /// be private, and over HTTP.
+    pub site: Option<String>,
     /// What the human has to fill in. All are required.
     pub settings: Vec<Setting>,
     /// How its requests are signed for Google, if they are.
@@ -255,7 +260,8 @@ pub trait Host {
 
     /// Sends JSON to one of the sites of the [`Manifest`]. `{key}` in the address
     /// is replaced by the value of this setting: this is the only way to use a
-    /// secret.
+    /// secret. Addresses of the [`Manifest::site`] start with its key, as in
+    /// `{url}/path`.
     ///
     /// # Errors
     ///

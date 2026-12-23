@@ -517,7 +517,7 @@ pub struct Plugin {
     pub id: String,
     pub name: String,
     pub description: Text,
-    /// The only sites that it can reach.
+    /// The only sites that it can reach, besides one that a setting may hold.
     pub hosts: Vec<String>,
     /// What to fill in to use it. Their values are never given.
     pub settings: Vec<PluginSetting>,
