@@ -10,6 +10,7 @@ use std::time::Duration;
 use api::{AgentFactory, Config, LlmFactory, Supervisor};
 use engine::BoxError;
 use skills::files::Workspace;
+use skills::mail::Mail;
 use skills::web::Web;
 use store::Store;
 use tokio::net::TcpListener;
@@ -36,6 +37,7 @@ async fn run() -> Result<(), BoxError> {
     let factory = LlmFactory {
         workspace: Workspace::open(&config.workspace)?,
         web: Web::new(&config.web_sites)?,
+        mail: config.mail.map(Mail::new).transpose()?,
     };
     // Fails now rather than at the first mission if the LLM is not set up.
     factory.brain()?;

@@ -71,11 +71,13 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 | `API_ADDRESS` | Adresse d'écoute, `127.0.0.1:3000` par défaut |
 | `API_DATABASE` | Base SQLite, `.le_collegue/api.db` par défaut |
 | `WEB_SITES` | Sites que les agents lisent sans demander, séparés par des virgules (ex. `lemonde.fr,rust-lang.org`), aucun par défaut |
+| `MAIL_ADDRESS`, `MAIL_PASSWORD`, `MAIL_IMAP`, `MAIL_SMTP` | Compte mail des agents : tout ou rien, aucun par défaut. Serveurs sous la forme `hôte` ou `hôte:port` (993 et 465 par défaut) |
+| `MAIL_USER` | Identifiant du compte mail, si ce n'est pas l'adresse |
 | `WORKSPACE_DIR` | Seul dossier dont les agents voient les fichiers, `.le_collegue/workspace` par défaut |
 
 Rien n'est chiffré : l'API n'accepte donc que des adresses locales.
 
-Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES`. Ce qu'ils lisent est envoyé au fournisseur du LLM.
+Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES`. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.
 

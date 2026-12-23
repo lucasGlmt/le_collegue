@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use server::{AddressError, Secret, SecretError, local_address};
+use skills::mail::Account;
 use thiserror::Error;
 
 /// A token of 128 bits, written in hexadecimal.
@@ -20,6 +21,8 @@ pub struct Config {
     pub workspace: PathBuf,
     /// The sites that agents can read without any approval.
     pub web_sites: Vec<String>,
+    /// The mail account of the agents, if they have one.
+    pub mail: Option<Account>,
 }
 
 /// Errors in the settings.
@@ -31,6 +34,9 @@ pub enum ConfigError {
     /// `API_TOKEN` is missing or too short.
     #[error("API_TOKEN is invalid: {0}. Generate one with `openssl rand -hex 32`")]
     Token(#[from] SecretError),
+    /// Only a part of the mail account is set.
+    #[error("{0} is needed too for agents to use mails")]
+    Mail(&'static str),
 }
 
 impl Config {
@@ -40,7 +46,9 @@ impl Config {
     /// - `API_ADDRESS`: `127.0.0.1:3000` by default;
     /// - `API_DATABASE`: `.le_collegue/api.db` by default;
     /// - `WORKSPACE_DIR`: `.le_collegue/workspace` by default;
-    /// - `WEB_SITES`: domains separated by commas, none by default.
+    /// - `WEB_SITES`: domains separated by commas, none by default;
+    /// - `MAIL_ADDRESS`, `MAIL_PASSWORD`, `MAIL_IMAP` and `MAIL_SMTP`: all or
+    ///   none, and `MAIL_USER`, the address by default. See [`Account`].
     ///
     /// # Errors
     ///
@@ -66,8 +74,29 @@ impl Config {
                 .map(|site| site.trim().to_owned())
                 .filter(|site| !site.is_empty())
                 .collect(),
+            mail: mail(&variable)?,
         })
     }
+}
+
+/// The mail account, unless nothing is set.
+fn mail(variable: impl Fn(&str) -> Option<String>) -> Result<Option<Account>, ConfigError> {
+    const REQUIRED: [&str; 4] = ["MAIL_ADDRESS", "MAIL_PASSWORD", "MAIL_IMAP", "MAIL_SMTP"];
+
+    let set = |name| variable(name).filter(|value| !value.is_empty());
+    if REQUIRED.iter().all(|name| set(name).is_none()) {
+        return Ok(None);
+    }
+    let required = |name| set(name).ok_or(ConfigError::Mail(name));
+    let [address, password, imap, smtp] = REQUIRED.map(required);
+    let address = address?;
+    Ok(Some(Account {
+        user: set("MAIL_USER").unwrap_or_else(|| address.clone()),
+        address,
+        password: password?,
+        imap: imap?,
+        smtp: smtp?,
+    }))
 }
 
 #[cfg(test)]
@@ -90,12 +119,28 @@ mod tests {
         assert_eq!(config.database, PathBuf::from(".le_collegue/api.db"));
         assert_eq!(config.workspace, PathBuf::from(".le_collegue/workspace"));
         assert!(config.web_sites.is_empty());
+        assert_eq!(config.mail, None);
     }
 
     #[test]
     fn web_sites_are_separated_by_commas() {
         let config = with("WEB_SITES", "a.com, b.org,");
         assert_eq!(config.unwrap().web_sites, ["a.com", "b.org"]);
+    }
+
+    #[test]
+    fn mail_account_is_complete_or_absent() {
+        let mail_with = |missing: &str| {
+            mail(|name| (name != missing && name != "MAIL_USER").then(|| format!("<{name}>")))
+        };
+        let account = mail_with("").unwrap().unwrap();
+        assert_eq!(account.address, "<MAIL_ADDRESS>");
+        assert_eq!(account.user, "<MAIL_ADDRESS>");
+        assert_eq!(account.imap, "<MAIL_IMAP>");
+        for missing in ["MAIL_ADDRESS", "MAIL_PASSWORD", "MAIL_IMAP", "MAIL_SMTP"] {
+            let error = mail_with(missing).unwrap_err();
+            assert!(matches!(error, ConfigError::Mail(name) if name == missing));
+        }
     }
 
     #[test]

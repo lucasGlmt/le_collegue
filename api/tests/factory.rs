@@ -3,6 +3,7 @@
 use api::{AgentFactory, LlmFactory};
 use engine::Mission;
 use skills::files::Workspace;
+use skills::mail::{Account, Mail};
 use skills::web::Web;
 use uuid::Uuid;
 
@@ -12,6 +13,16 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
     let factory = LlmFactory {
         workspace: Workspace::open(&directory).unwrap(),
         web: Web::new(["example.com"]).unwrap(),
+        mail: Some(
+            Mail::new(Account {
+                address: "ada@example.com".into(),
+                user: "ada".into(),
+                password: "password".into(),
+                imap: "imap.example.com".into(),
+                smtp: "smtp.example.com".into(),
+            })
+            .unwrap(),
+        ),
     };
     let skills = factory.skills(&Mission::new(Uuid::new_v4(), "Test").unwrap());
     let _ = std::fs::remove_dir_all(&directory);
@@ -31,6 +42,9 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
             ("replace_file", true),
             ("read_web_page", true),
             ("read_trusted_page", false),
+            ("list_mails", false),
+            ("read_mail", false),
+            ("send_mail", true),
             ("notify", false),
         ]
     );
