@@ -3,7 +3,8 @@
 //!
 //! A colleague can also notify the human in private. A reply goes to the conversation
 //! with this colleague, whose answers are then sent back too, until the human writes
-//! there from the app.
+//! from the app. The same goes for those who got what the human wrote in the general
+//! channel with a plugin: they may answer in private.
 //!
 //! Other plugins give tools to colleagues, who only see them once they are set up.
 
@@ -16,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use ::plugins::{
     Answer, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem, Signal, Tool,
 };
-use engine::{BoxError, Channel, Event, MissionStatus, SignalInfo, Skill};
+use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill};
 use protocol::{PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
 use store::Store;
@@ -24,7 +25,7 @@ use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
-use super::{Action, Supervisor, SupervisorError, lock};
+use super::{Action, ColleagueView, Supervisor, SupervisorError, lock, missions};
 
 const MIN_PAUSE: Duration = Duration::from_secs(5);
 const MAX_PAUSE: Duration = Duration::from_secs(60);
@@ -314,6 +315,8 @@ struct Followed {
     seen: usize,
     /// What the human wrote with the plugin, and is not yet read in the journal.
     written: VecDeque<String>,
+    /// The missions that were asked something since then, and did not answer yet.
+    asked: HashSet<Uuid>,
 }
 
 /// Something to send from a conversation.
@@ -389,9 +392,7 @@ impl Runner {
             }
             let is_heard = match &thread {
                 Some(thread) => self.hear_in_private(&supervisor, thread, &text),
-                None => supervisor
-                    .announce(&text)
-                    .map(|(_, recipients)| !recipients.is_empty()),
+                None => self.hear_in_general(&supervisor, &text),
             };
             let problem = match is_heard {
                 Ok(true) => continue,
@@ -402,6 +403,45 @@ impl Runner {
             messenger.tell(&self.host, &problem, thread.as_deref())?;
         }
         Ok(())
+    }
+
+    /// Writes to all colleagues, and follows the conversations of those who get it.
+    /// Returns whether there are some.
+    fn hear_in_general(
+        &self,
+        supervisor: &Supervisor,
+        text: &str,
+    ) -> Result<bool, SupervisorError> {
+        engine::check_message(text)?;
+        // Before writing: the answers may come at once.
+        let recipients = supervisor.recipients(text)?;
+        for view in &recipients {
+            self.follow(view, text);
+        }
+        let heard = supervisor.announce(text).map(|(_, heard)| heard);
+        for view in &recipients {
+            let id = view.colleague.id();
+            if !heard.as_ref().is_ok_and(|heard| heard.contains(&id)) {
+                lock(&self.followed).remove(&view.conversation.overview.mission.id());
+            }
+        }
+        Ok(!heard?.is_empty())
+    }
+
+    /// Follows a conversation, where the human is about to write this.
+    fn follow(&self, view: &ColleagueView, written: &str) {
+        let overview = &view.conversation.overview;
+        lock(&self.followed)
+            .entry(overview.mission.id())
+            .or_insert_with(|| Followed {
+                colleague: view.colleague.id(),
+                author: view.colleague.name().to_owned(),
+                seen: overview.journal_len,
+                written: VecDeque::new(),
+                asked: HashSet::new(),
+            })
+            .written
+            .push_back(written.to_owned());
     }
 
     /// Writes to a colleague in private, and follows the conversation from there.
@@ -421,23 +461,14 @@ impl Runner {
             Err(SupervisorError::UnknownColleague(_)) => return Ok(false),
             Err(error) => return Err(error),
         };
-        let overview = view.conversation.overview;
+        let overview = &view.conversation.overview;
         if overview.mission.status() != MissionStatus::Active || !view.conversation.running {
             return Ok(false);
         }
 
         // Before writing: the answer may come at once.
         let id = overview.mission.id();
-        lock(&self.followed)
-            .entry(id)
-            .or_insert_with(|| Followed {
-                colleague,
-                author: view.colleague.name().to_owned(),
-                seen: overview.journal_len,
-                written: VecDeque::new(),
-            })
-            .written
-            .push_back(text.clone());
+        self.follow(&view, &text);
         let say = Action::Say {
             text,
             channel: Channel::Private,
@@ -507,10 +538,28 @@ impl Runner {
                 }
                 | Event::HumanAsked { question: text } => news.push(News::Said(text)),
                 Event::ApprovalRequested { .. } => news.push(News::NeedsApproval),
-                Event::HumanSaid {
-                    text,
-                    channel: Channel::Private,
-                } => {
+                Event::SkillSucceeded { skill, input, .. } if skill == missions::RUN => {
+                    let mission = input.lines().next().unwrap_or_default();
+                    known.asked.extend(mission.trim().parse::<Uuid>());
+                }
+                // What they say otherwise stays in the app: they can notify the human.
+                Event::MissionReported {
+                    mission, report, ..
+                } if known.asked.contains(&mission) => {
+                    let answer = match report {
+                        Report::Said { text }
+                        | Report::Asked { question: text }
+                        | Report::Completed { summary: text } => text,
+                        Report::NeedsApproval { .. } => {
+                            news.push(News::NeedsApproval);
+                            continue;
+                        }
+                        Report::OutOfBudget { .. } => continue,
+                    };
+                    known.asked.remove(&mission);
+                    news.push(News::Said(answer));
+                }
+                Event::HumanSaid { text, .. } => {
                     if known.written.front() != Some(&text) {
                         // The human is back in the app.
                         followed.remove(&conversation);

@@ -1205,6 +1205,21 @@ impl AgentFactory for Pipe {
                             input: text.replace("notify ", ""),
                         }
                     }
+                    // An answer in the wrong place.
+                    Some(Event::HumanSaid { text, .. }) if text == "whisper" => Decision::Say {
+                        text: "psst".into(),
+                        channel: Channel::Private,
+                    },
+                    Some(Event::HumanSaid { text, .. }) if text.starts_with("run ") => {
+                        Decision::UseSkill {
+                            skill: "run_mission".into(),
+                            input: text.replace("run ", ""),
+                        }
+                    }
+                    Some(Event::Requested { text }) => Decision::Say {
+                        text: format!("done: {text}"),
+                        channel: Channel::Private,
+                    },
                     Some(Event::HumanSaid { text, .. }) if text.starts_with("write") => {
                         Decision::UseSkill {
                             skill: "write_diary".into(),
@@ -1325,6 +1340,61 @@ fn plugins_are_linked_to_the_general_channel() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(sent(4).len(), 4);
     assert_eq!(*pipe.heard.lock().unwrap(), ["Too late"]);
+}
+
+#[test]
+fn answers_go_where_the_human_wrote_from() {
+    let database = Database::new();
+    let pipe = Pipe::default();
+    let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let conversation = ada.conversation.overview.mission.id();
+    let mission = supervisor
+        .create_mission(ada.colleague.id(), "Read mails")
+        .unwrap();
+    let mission = mission.overview.mission.id();
+    supervisor.act(mission, Action::Submit).unwrap();
+    supervisor.act(mission, Action::Activate).unwrap();
+    let settings = [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("telegram", settings).unwrap();
+    let hear = |text: &str| pipe.heard.lock().unwrap().push(text.into());
+    let sent = |count: usize| {
+        eventually(|| {
+            let sent = pipe.sent.lock().unwrap().clone();
+            (sent.len() >= count).then_some(sent)
+        })
+    };
+    let say = |id: Uuid, text: &str| {
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+    };
+
+    // Even if the colleague answers in private.
+    hear("whisper");
+    assert_eq!(sent(1)[0], "Ada (private): psst");
+    hear("Hi");
+    assert_eq!(sent(2)[1], "Ada: re Hi");
+
+    // Or asks its mission, whose other messages stay in the app.
+    hear(&format!("run {mission}\nAny mail?"));
+    assert_eq!(sent(3)[2], "Ada (private): done: Any mail?");
+    say(mission, "Hello");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sent(3).len(), 3);
+
+    // Until the human is back in the app.
+    say(conversation, "whisper");
+    supervisor.announce("whisper").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sent(3).len(), 3);
+    hear("whisper");
+    assert_eq!(sent(4)[3], "Ada (private): psst");
+    supervisor.announce("whisper").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sent(4).len(), 4);
 }
 
 #[test]
