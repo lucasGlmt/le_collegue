@@ -30,7 +30,15 @@ On travaille sur la branche `develop`. La fusionner dans `main` met en ligne une
 | `main` | `ghcr.io/lucasglmt/le_collegue:latest` | [app-latest](https://github.com/lucasGlmt/le_collegue/releases/tag/app-latest) |
 | `develop` | `ghcr.io/lucasglmt/le_collegue:develop` | [app-develop](https://github.com/lucasGlmt/le_collegue/releases/tag/app-develop) |
 
-L'app est construite en même temps pour macOS (puce Apple), Windows et Linux (x86-64). Rien n'est publié si l'un des trois, ou l'image, échoue.
+L'app est construite en même temps pour Windows et Linux (x86-64). Rien n'est publié si l'une des deux, ou l'image, échoue.
+
+L'app macOS se publie depuis un Mac (puce Apple), car GitHub manque souvent de machines pour elle. Une fois la CI terminée, sur le commit publié :
+
+```bash
+just publish-macos
+```
+
+Chaque nouvelle publication retire l'app macOS précédente, qui ne correspondrait plus au serveur : il faut donc relancer cette commande.
 
 Chaque version de l'image a aussi une étiquette `sha-…`, du nom de son commit, pour y revenir. Les pull requests sont vérifiées et construites, mais pas publiées.
 

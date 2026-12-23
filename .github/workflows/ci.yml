@@ -4,6 +4,9 @@
 # - main: ghcr.io/lucasglmt/le_collegue:latest and the release app-latest
 # - develop: ghcr.io/lucasglmt/le_collegue:develop and the release app-develop
 #
+# The macOS app is added by hand with `just publish-macos`: machines for it are too
+# often missing.
+#
 # Actions are pinned to a commit, as a tag could be moved to another one.
 name: CI
 
@@ -142,10 +145,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos
-            runner: macos-15
-            build: app/macos/build.sh
-            program: target/macos/Le Collègue.app/Contents/MacOS/le-collegue
           - os: linux
             runner: ubuntu-24.04
             build: app/linux/build.sh
@@ -186,7 +185,6 @@ jobs:
         with:
           name: app-${{ matrix.os }}
           path: |
-            target/macos/*.dmg
             target/linux/*.deb
             target/linux/*.tar.gz
             target/windows/*.zip
@@ -261,6 +259,10 @@ jobs:
             gh api --silent --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" \
               --field sha="$GITHUB_SHA" --field force=true
             gh release upload "$TAG" --clobber -- *
+            # It is the one of another version, until `just publish-macos`.
+            gh release view "$TAG" --json assets \
+              --jq '.assets[].name | select(startswith("le-collegue-macos-"))' |
+              while read -r old; do gh release delete-asset "$TAG" "$old" --yes; done
             gh release edit "$TAG" "${options[@]}"
           else
             gh release create "$TAG" --target "$GITHUB_SHA" "${options[@]}" -- *
