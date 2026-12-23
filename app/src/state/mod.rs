@@ -14,8 +14,8 @@ use protocol::{Mission, MissionStatus};
 
 pub use live::Live;
 pub use missions::Missions;
-pub use open_mission::OpenMission;
-pub use thread::{Line, Place, Thread, Unsent, is_waiting};
+pub use open_mission::{Change, Changed, OpenMission};
+pub use thread::{Line, Notice, Place, Thread, Unsent, is_waiting};
 
 /// Whether nothing can change a mission anymore.
 pub fn is_over(mission: &Mission) -> bool {

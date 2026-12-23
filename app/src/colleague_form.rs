@@ -10,6 +10,7 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use protocol::{Colleague, MAX_INSTRUCTIONS};
 
+use crate::components::toast;
 use crate::labels;
 use crate::state::Missions;
 
@@ -153,6 +154,11 @@ impl ColleagueForm {
                 match saved {
                     Ok(colleague) => {
                         this.close(window, cx);
+                        let text = match is_new {
+                            true => format!("{} a rejoint tes collègues.", colleague.name),
+                            false => "Consignes enregistrées.".into(),
+                        };
+                        toast(text, window, cx);
                         if is_new {
                             cx.emit(Created(colleague));
                         }

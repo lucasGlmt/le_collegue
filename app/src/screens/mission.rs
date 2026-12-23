@@ -3,27 +3,25 @@ use std::sync::Arc;
 use client::Api;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Window, div,
+    Render, SharedString, Styled, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
-use crate::components::{error_alert, journal, notes, raw_text, status_tag};
+use crate::components::{error_alert, journal, notes, raw_text, status_tag, toast, toast_error};
 use crate::labels;
 use crate::route::{Navigate, Route};
-use crate::state::{Live, Missions, OpenMission, Place, is_over};
+use crate::state::{Change, Changed, Live, Missions, OpenMission, Place, is_over};
 
 /// A mission, where the human replies to its agent.
 pub struct MissionScreen {
     state: Entity<OpenMission>,
     /// Knows the colleagues.
     missions: Entity<Missions>,
-    /// Whether the colleagues to choose from are shown.
-    is_choosing: bool,
     /// Where to go back.
     back: Route,
     /// The answer to a question, or why something is denied.
@@ -63,13 +61,25 @@ impl MissionScreen {
         })
         .detach();
 
+        cx.subscribe_in(&state, window, |this, _, changed: &Changed, window, cx| {
+            let Changed { change, result } = changed;
+            let name = match change {
+                Change::Assign(Some(id)) => this.missions.read(cx).colleague_name(*id),
+                _ => None,
+            };
+            match result {
+                Ok(()) => toast(labels::changed(change, name), window, cx),
+                Err(error) => toast_error(error, window, cx),
+            }
+        })
+        .detach();
+
         let reply = cx.new(|cx| InputState::new(window, cx));
         cx.observe(&reply, |_, _, cx| cx.notify()).detach();
         cx.observe(&missions, |_, _, cx| cx.notify()).detach();
         Self {
             state,
             missions,
-            is_choosing: false,
             back,
             reply,
             request: None,
@@ -90,7 +100,8 @@ impl MissionScreen {
             .disabled(self.state.read(cx).is_acting())
             .on_click(cx.listener(move |this, _, _, cx| {
                 let actions = actions.clone();
-                this.state.update(cx, |state, cx| state.act(actions, cx));
+                let change = Change::Act(actions);
+                this.state.update(cx, |state, cx| state.change(change, cx));
             }))
     }
 
@@ -133,64 +144,75 @@ impl MissionScreen {
             .colleague_id
             .and_then(|id| missions.colleague_name(id));
         let change = (!is_over(mission)).then(|| {
-            let label = match (self.is_choosing, mission.colleague_id) {
-                (true, _) => "Annuler",
-                (false, Some(_)) => "Changer",
-                (false, None) => "Confier à…",
+            let label = match mission.colleague_id {
+                Some(_) => "Changer…",
+                None => "Confier à…",
             };
             Button::new("change-colleague")
                 .debug_selector(|| "change-colleague".into())
                 .label(label)
                 .disabled(is_acting)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.is_choosing = !this.is_choosing;
-                    cx.notify();
-                }))
-        });
-
-        let choices = (self.is_choosing && !is_over(mission)).then(|| {
-            let choice = |name: String, label: String, colleague: Option<Uuid>| {
-                let selector = name.clone();
-                Button::new(gpui::SharedString::from(name))
-                    .debug_selector(move || selector)
-                    .label(label)
-                    .disabled(is_acting)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.is_choosing = false;
-                        this.state
-                            .update(cx, |state, cx| state.assign(colleague, cx));
-                        cx.notify();
-                    }))
-            };
-            let others = colleagues
-                .iter()
-                .enumerate()
-                .filter(|(_, colleague)| Some(colleague.id) != mission.colleague_id)
-                .map(|(index, colleague)| {
-                    let name = format!("assign-{index}");
-                    choice(name, colleague.name.clone(), Some(colleague.id))
-                });
-            let nobody = mission
-                .colleague_id
-                .map(|_| choice("unassign".into(), "Personne pour l'instant".into(), None).ghost());
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .children(others)
-                .children(nobody)
+                .on_click(cx.listener(|this, _, window, cx| this.choose_colleague(window, cx)))
         });
 
         Some(
-            v_flex()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(labels::colleague(mission, name))
-                        .children(change),
-                )
-                .children(choices),
+            h_flex()
+                .gap_3()
+                .child(labels::colleague(mission, name))
+                .children(change),
         )
+    }
+
+    /// Opens a dialog to give the mission to someone else, or to nobody.
+    fn choose_colleague(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(details) = self.state.read(cx).details() else {
+            return;
+        };
+        let current = details.mission.colleague_id;
+        let colleagues = self.missions.read(cx).colleagues().iter().enumerate();
+        let mut choices: Vec<(SharedString, SharedString, Option<Uuid>)> = colleagues
+            .filter(|(_, colleague)| Some(colleague.id) != current)
+            .map(|(index, colleague)| {
+                let name = format!("assign-{index}").into();
+                (name, colleague.name.clone().into(), Some(colleague.id))
+            })
+            .collect();
+        if current.is_some() {
+            choices.push(("unassign".into(), "Personne pour l'instant".into(), None));
+        }
+
+        let state = self.state.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let buttons = choices.iter().cloned().map(|(name, label, colleague)| {
+                let state = state.clone();
+                let selector = name.to_string();
+                let button = Button::new(name)
+                    .debug_selector(move || selector)
+                    .label(label)
+                    .w_full()
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        state.update(cx, |state, cx| state.change(Change::Assign(colleague), cx));
+                    });
+                match colleague {
+                    Some(_) => button,
+                    None => button.ghost(),
+                }
+            });
+            let help = "Le journal et les notes de la mission sont gardés.";
+            dialog.title("Confier la mission").child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .pb_2()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(help),
+                    )
+                    .children(buttons),
+            )
+        });
     }
 
     /// What the agent asks to the human, if anything.

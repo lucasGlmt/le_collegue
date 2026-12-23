@@ -305,7 +305,7 @@ impl Render for AppView {
 mod tests {
     use client::Demo;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use gpui_component::Root;
+    use gpui_component::{Root, WindowExt};
     use protocol::State;
 
     use super::*;
@@ -409,6 +409,7 @@ mod tests {
             &demo.colleagues().unwrap()[0].conversation.state
         ));
 
+        click(cx, "actions");
         click(cx, "journal");
         click(cx, "back");
         let route = view.read_with(cx, |view, _| view.route);
@@ -497,11 +498,13 @@ mod tests {
         let instructions = || demo.colleagues().unwrap()[0].instructions.clone();
         let before = instructions();
         click(cx, "channel-0");
+        click(cx, "actions");
         click(cx, "configure");
         cx.simulate_input("Non. ");
         click(cx, "cancel-colleague");
         assert_eq!(instructions(), before);
 
+        click(cx, "actions");
         click(cx, "configure");
         cx.simulate_input("Oui. ");
         click(cx, "save-colleague");
@@ -516,18 +519,21 @@ mod tests {
         let (demo, view, cx) = open_app(cx);
         let ada = demo.colleagues().unwrap()[0].id;
         click(cx, "channel-0");
+        click(cx, "actions");
         click(cx, "delete");
-        click(cx, "cancel-delete");
-        assert!(cx.debug_bounds("confirm-delete").is_none());
-        // Going elsewhere is not a confirmation either.
+        click(cx, "cancel");
+        // Neither is a confirmation.
+        click(cx, "actions");
         click(cx, "delete");
-        click(cx, "general");
-        click(cx, "channel-0");
-        assert!(cx.debug_bounds("confirm-delete").is_none());
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
         assert_eq!(demo.colleagues().unwrap().len(), 3);
 
+        click(cx, "actions");
         click(cx, "delete");
-        click(cx, "confirm-delete");
+        click(cx, "confirm");
         assert!(demo.colleagues().unwrap().iter().all(|c| c.id != ada));
         view.read_with(cx, |view, cx| {
             assert_eq!(view.route, Route::Channel(Place::General));
@@ -536,13 +542,16 @@ mod tests {
         });
         let missions = demo.missions().unwrap();
         assert!(missions.iter().all(|m| m.colleague_id != Some(ada)));
-        assert!(cx.debug_bounds("delete").is_none());
+        assert!(cx.debug_bounds("actions").is_none());
+        let toasts = cx.update(|window, cx| window.notifications(cx).len());
+        assert_eq!(toasts, 1);
     }
 
     #[gpui::test]
     fn channel_of_a_colleague_deleted_elsewhere_is_closed(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         click(cx, "channel-1");
+        click(cx, "actions");
         click(cx, "journal");
         // There is nobody else to give a conversation to.
         assert!(cx.debug_bounds("change-colleague").is_none());

@@ -30,11 +30,8 @@ pub struct Thread {
     lines: Vec<Line>,
     outbox: Vec<Outgoing>,
     error: Option<Error>,
-    action_error: Option<Error>,
     is_acting: bool,
     is_loading_older: bool,
-    /// Whether nobody got the last message.
-    is_unheard: bool,
     /// Time of the last message marked as read.
     read_until: Option<Timestamp>,
     wake: async_channel::Sender<()>,
@@ -85,6 +82,17 @@ pub struct Unsent(pub String);
 
 impl EventEmitter<Unsent> for Thread {}
 
+/// Emitted when what the human did went wrong.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    /// The message was not sent, or the action not done.
+    Failed(Error),
+    /// Nobody got the message.
+    Unheard,
+}
+
+impl EventEmitter<Notice> for Thread {}
+
 impl Thread {
     pub fn new(
         api: Arc<dyn Api>,
@@ -124,10 +132,8 @@ impl Thread {
             lines: Vec::new(),
             outbox: Vec::new(),
             error: None,
-            action_error: None,
             is_acting: false,
             is_loading_older: false,
-            is_unheard: false,
             read_until: None,
             wake,
             _refresh: refresh,
@@ -156,19 +162,14 @@ impl Thread {
         }
     }
 
-    /// Why the last message or action failed or, failing that, why messages may
-    /// be outdated.
+    /// Why messages may be outdated.
     pub fn error(&self) -> Option<&Error> {
-        self.action_error.as_ref().or(self.error.as_ref())
+        self.error.as_ref()
     }
 
     /// Whether an approval is in progress: others are ignored until it ends.
     pub fn is_acting(&self) -> bool {
         self.is_acting
-    }
-
-    pub fn is_unheard(&self) -> bool {
-        self.is_unheard
     }
 
     /// Whether the beginning of the conversation is not shown.
@@ -218,8 +219,6 @@ impl Thread {
             since: None,
             is_sent: false,
         });
-        self.action_error = None;
-        self.is_unheard = false;
         self.update_lines();
         cx.notify();
         if !is_sending {
@@ -253,7 +252,9 @@ impl Thread {
     fn sent(&mut self, heard: Result<bool, Error>, cx: &mut Context<Self>) {
         match heard {
             Ok(is_heard) => {
-                self.is_unheard = !is_heard;
+                if !is_heard {
+                    cx.emit(Notice::Unheard);
+                }
                 if let Some(message) = self.outbox.iter_mut().find(|message| !message.is_sent) {
                     message.is_sent = true;
                 }
@@ -261,7 +262,7 @@ impl Thread {
                 self.send_next(cx);
             }
             Err(error) => {
-                self.action_error = Some(error);
+                cx.emit(Notice::Failed(error));
                 let (sent, unsent) = mem::take(&mut self.outbox)
                     .into_iter()
                     .partition(|message| message.is_sent);
@@ -283,7 +284,6 @@ impl Thread {
             return;
         }
         self.is_acting = true;
-        self.action_error = None;
         cx.notify();
 
         let result = ask(&self.api, cx, move |api| api.act(conversation, &action));
@@ -299,7 +299,7 @@ impl Thread {
                             *known = mission;
                         }
                     }
-                    Err(error) => this.action_error = Some(error),
+                    Err(error) => cx.emit(Notice::Failed(error)),
                 }
                 this.refresh();
                 cx.notify();
@@ -550,6 +550,18 @@ mod tests {
         })
     }
 
+    fn notices(thread: &Entity<Thread>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<Notice>>> {
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&notices);
+        cx.update(|cx| {
+            cx.subscribe(thread, move |_, notice: &Notice, _| {
+                log.borrow_mut().push(notice.clone());
+            })
+            .detach();
+        });
+        notices
+    }
+
     #[gpui::test]
     fn message_is_shown_while_it_is_sent(cx: &mut TestAppContext) {
         let demo = Arc::new(Demo::empty());
@@ -573,6 +585,7 @@ mod tests {
         let (thread, _) = open(Arc::new(nobody), Place::General, cx);
         let unsent = Rc::new(RefCell::new(Vec::new()));
         let log = Rc::clone(&unsent);
+        let notices = notices(&thread, cx);
         cx.update(|cx| {
             cx.subscribe(&thread, move |_, Unsent(text), _| {
                 log.borrow_mut().push(text.clone());
@@ -586,15 +599,16 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(*unsent.borrow(), ["Un\nDeux"]);
         assert!(texts(&thread, cx).is_empty());
-        thread.read_with(cx, |thread, _| assert!(thread.error().is_some()));
+        assert!(matches!(notices.borrow()[..], [Notice::Failed(_)]));
     }
 
     #[gpui::test]
     fn message_without_recipient_is_reported(cx: &mut TestAppContext) {
         let (thread, _) = open(Arc::new(Demo::empty()), Place::General, cx);
+        let notices = notices(&thread, cx);
         thread.update(cx, |thread, cx| thread.say("Hé ho".into(), cx));
         cx.run_until_parked();
-        thread.read_with(cx, |thread, _| assert!(thread.is_unheard()));
+        assert_eq!(*notices.borrow(), [Notice::Unheard]);
     }
 
     #[gpui::test]
@@ -605,6 +619,7 @@ mod tests {
             State::AwaitingApproval { request, .. } => request,
             _ => panic!("Ada should wait"),
         });
+        let notices = notices(&thread, cx);
         thread.update(cx, |thread, cx| {
             thread.act(Action::Approve { request }, cx);
             // Such as a double click.
@@ -612,7 +627,7 @@ mod tests {
         });
         cx.run_until_parked();
         thread.read_with(cx, |thread, _| {
-            assert!(thread.error().is_none() && !thread.is_acting());
+            assert!(notices.borrow().is_empty() && !thread.is_acting());
             assert_eq!(thread.mission().unwrap().state, State::Idle);
         });
     }

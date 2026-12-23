@@ -1,23 +1,26 @@
 use std::sync::Arc;
 
-use client::{Api, Error};
+use client::Api;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ListAlignment, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Anchor, AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement,
+    IntoElement, ListAlignment, ParentElement, Render, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use protocol::{Action, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
-use crate::components::{error_alert, message, raw_text};
+use crate::components::{
+    confirm, error_alert, message, raw_text, toast, toast_error, toast_warning,
+};
 use crate::labels;
 use crate::route::{Navigate, Route};
-use crate::state::{Line, Live, Missions, Place, Thread, Unsent};
+use crate::state::{Line, Live, Missions, Notice, Place, Thread, Unsent};
 
 /// A channel, where the human writes to one or all colleagues.
 pub struct ChannelScreen {
@@ -30,16 +33,7 @@ pub struct ChannelScreen {
     lines: Vec<Line>,
     /// Whether this screen is the current one.
     is_shown: bool,
-    deletion: Deletion,
-}
-
-/// Where the human is in deleting the colleague.
-enum Deletion {
-    No,
-    /// They have to confirm.
-    Asked,
-    InProgress,
-    Failed(Error),
+    is_deleting: bool,
 }
 
 impl EventEmitter<Navigate> for ChannelScreen {}
@@ -69,6 +63,11 @@ impl ChannelScreen {
             });
         })
         .detach();
+        cx.subscribe_in(&thread, window, |_, _, notice, window, cx| match notice {
+            Notice::Failed(error) => toast_error(error, window, cx),
+            Notice::Unheard => toast_warning(labels::UNHEARD, window, cx),
+        })
+        .detach();
         cx.observe(&missions, |_, _, cx| cx.notify()).detach();
 
         let draft = cx.new(|cx| {
@@ -94,7 +93,7 @@ impl ChannelScreen {
             scroller,
             lines: Vec::new(),
             is_shown: false,
-            deletion: Deletion::No,
+            is_deleting: false,
         }
     }
 
@@ -109,83 +108,51 @@ impl ChannelScreen {
     /// Must be called when another screen replaces this one.
     pub fn leave(&mut self) {
         self.is_shown = false;
-        if matches!(self.deletion, Deletion::Asked | Deletion::Failed(_)) {
-            self.deletion = Deletion::No;
-        }
-    }
-
-    /// The app then leaves this screen, as the colleague no longer exists.
-    fn delete(&mut self, colleague: Uuid, cx: &mut Context<Self>) {
-        self.deletion = Deletion::InProgress;
-        cx.notify();
-        let deleted = self
-            .missions
-            .update(cx, |missions, cx| missions.delete_colleague(colleague, cx));
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = deleted.await {
-                // Fails if the window was closed.
-                let _ = this.update(cx, |this, cx| {
-                    this.deletion = Deletion::Failed(error);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
     }
 
     /// Asks to confirm, as this can't be undone.
-    fn confirmation(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let Place::Private { colleague, .. } = self.thread.read(cx).place() else {
-            return None;
-        };
-        let is_in_progress = match &self.deletion {
-            Deletion::Asked => false,
-            Deletion::InProgress => true,
-            Deletion::No | Deletion::Failed(_) => return None,
-        };
+    fn confirm_deletion(&self, colleague: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let missions = self.missions.read(cx);
-        let name = missions.colleague_name(colleague).unwrap_or("ce collègue");
+        let name = missions.colleague_name(colleague);
+        let title = format!("Supprimer {} ?", name.unwrap_or("ce collègue"));
+        let text = labels::deletion(missions.count_ongoing(colleague));
+        let this = cx.weak_entity();
+        let delete = move |window: &mut Window, cx: &mut App| {
+            // Fails if the colleague was deleted elsewhere.
+            let _ = this.update(cx, |this, cx| this.delete(colleague, window, cx));
+        };
+        confirm(title, text, "Supprimer", delete, window, cx);
+    }
 
-        Some(
-            v_flex()
-                .flex_none()
-                .mx_6()
-                .mt_3()
-                .p_4()
-                .gap_3()
-                .border_1()
-                .border_color(cx.theme().danger)
-                .rounded_md()
-                .child(labels::deletion(name, missions.count_ongoing(colleague)))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("confirm-delete")
-                                .debug_selector(|| "confirm-delete".into())
-                                .danger()
-                                .label(if is_in_progress {
-                                    "Suppression…"
-                                } else {
-                                    "Supprimer"
-                                })
-                                .disabled(is_in_progress)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete(colleague, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("cancel-delete")
-                                .debug_selector(|| "cancel-delete".into())
-                                .label("Annuler")
-                                .disabled(is_in_progress)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.deletion = Deletion::No;
-                                    cx.notify();
-                                })),
-                        ),
+    /// The app then leaves this screen, as the colleague no longer exists.
+    fn delete(&mut self, colleague: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_deleting {
+            return;
+        }
+        self.is_deleting = true;
+        cx.notify();
+        let name = channel_name(self.thread.read(cx).place(), &self.missions, cx);
+        let deleted = self
+            .missions
+            .update(cx, |missions, cx| missions.delete_colleague(colleague, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = deleted.await;
+            // Fails if the window was closed.
+            let _ = cx.update(|window, cx| match &result {
+                Ok(()) => toast(
+                    format!("{name} ne fait plus partie de tes collègues."),
+                    window,
+                    cx,
                 ),
-        )
+                Err(error) => toast_error(error, window, cx),
+            });
+            // Fails if this is done.
+            let _ = this.update(cx, |this, cx| {
+                this.is_deleting = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Unless the human can't see messages.
@@ -238,43 +205,11 @@ impl ChannelScreen {
             }
             (_, mission) => mission.and_then(labels::state),
         };
-        let buttons = match place {
-            Place::General => None,
-            Place::Private {
-                colleague,
-                conversation,
-            } => Some([
-                Button::new("configure")
-                    .debug_selector(|| "configure".into())
-                    .ghost()
-                    .label("Configurer")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let colleague = this.missions.read(cx).colleague(colleague).cloned();
-                        if colleague.is_some() {
-                            ColleagueForm::open(this.missions.clone(), colleague, window, cx);
-                        }
-                    })),
-                Button::new("journal")
-                    .debug_selector(|| "journal".into())
-                    .ghost()
-                    .label("Journal et notes")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(Navigate(Route::Conversation {
-                            id: conversation,
-                            place,
-                        }));
-                    })),
-                Button::new("delete")
-                    .debug_selector(|| "delete".into())
-                    .ghost()
-                    .label("Supprimer")
-                    .disabled(matches!(self.deletion, Deletion::InProgress))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.deletion = Deletion::Asked;
-                        cx.notify();
-                    })),
-            ]),
+        let details = match self.is_deleting {
+            true => Some("Suppression en cours…".into()),
+            false => details,
         };
+        let actions = self.actions(place, cx);
 
         h_flex()
             .flex_none()
@@ -294,7 +229,74 @@ impl ChannelScreen {
                     )
                     .children(details.map(|details: String| muted(details, cx))),
             )
-            .children(buttons.map(|buttons| h_flex().flex_none().children(buttons)))
+            .children(actions)
+    }
+
+    /// What can be done with a colleague.
+    fn actions(&self, place: Place, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Place::Private {
+            colleague,
+            conversation,
+        } = place
+        else {
+            return None;
+        };
+        let this = cx.weak_entity();
+        // Builds an entry of the menu.
+        let item = move |name: &'static str,
+                         label: &'static str,
+                         run: fn(&mut Self, Place, Uuid, Uuid, &mut Window, &mut Context<Self>)| {
+            let this = this.clone();
+            PopupMenuItem::element(move |_, cx| {
+                let entry = div().debug_selector(|| name.into()).child(label);
+                match name {
+                    "delete" => entry.text_color(cx.theme().danger),
+                    _ => entry,
+                }
+            })
+            .accessibility_label(label)
+            .on_click(move |_, window, cx| {
+                // Fails if the colleague was deleted elsewhere.
+                let _ = this.update(cx, |this, cx| {
+                    run(this, place, colleague, conversation, window, cx);
+                });
+            })
+        };
+        Some(
+            Button::new("actions")
+                .debug_selector(|| "actions".into())
+                .ghost()
+                .icon(IconName::Ellipsis)
+                .tooltip("Actions")
+                .disabled(self.is_deleting)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    menu.item(item(
+                        "configure",
+                        "Configurer",
+                        |this, _, id, _, window, cx| {
+                            let colleague = this.missions.read(cx).colleague(id).cloned();
+                            if colleague.is_some() {
+                                ColleagueForm::open(this.missions.clone(), colleague, window, cx);
+                            }
+                        },
+                    ))
+                    .item(item(
+                        "journal",
+                        "Journal et notes",
+                        |_, place, _, id, _, cx| {
+                            cx.emit(Navigate(Route::Conversation { id, place }));
+                        },
+                    ))
+                    .separator()
+                    .item(item(
+                        "delete",
+                        "Supprimer…",
+                        |this, _, id, _, window, cx| {
+                            this.confirm_deletion(id, window, cx);
+                        },
+                    ))
+                }),
+        )
     }
 
     fn messages(&self, cx: &Context<Self>) -> AnyElement {
@@ -352,16 +354,22 @@ impl ChannelScreen {
                             cx.emit(Navigate(Route::Mission(mission)));
                         });
                     });
-                let text = labels::report(report).into();
+                let text = labels::report(report);
                 v_flex()
                     .items_start()
-                    .child(message(Some(name(*author)), Some(*at), text, cx))
+                    .child(message(
+                        ("message", index).into(),
+                        Some(name(*author)),
+                        Some(*at),
+                        &text,
+                        cx,
+                    ))
                     .child(open)
                     .into_any_element()
             }
             Line::Message { author, at, text } => {
                 let author = author.map(name);
-                message(author, *at, text.clone().into(), cx).into_any_element()
+                message(("message", index).into(), author, *at, text, cx).into_any_element()
             }
             Line::Activity(entry) => {
                 let title = labels::event(&entry.event).0;
@@ -462,18 +470,13 @@ impl Render for ChannelScreen {
         let is_paused = thread
             .mission()
             .is_some_and(|mission| mission.status == MissionStatus::Paused);
-        let notice = if thread.is_unheard() {
-            Some("Personne n'a reçu ce message : aucun collègue concerné n'est actif.")
-        } else if is_paused {
-            Some("En pause : tes messages seront lus à la reprise, depuis « Journal et notes ».")
-        } else {
-            None
-        };
+        let notice = is_paused.then_some(
+            "En pause : tes messages seront lus à la reprise, depuis « Journal et notes » dans le menu.",
+        );
 
         v_flex()
             .size_full()
             .child(self.header(cx))
-            .children(self.confirmation(cx))
             .children(older)
             .child(self.messages(cx))
             .child(
@@ -484,10 +487,6 @@ impl Render for ChannelScreen {
                     .pb_4()
                     .gap_3()
                     .children(thread.error().map(error_alert))
-                    .children(match &self.deletion {
-                        Deletion::Failed(error) => Some(error_alert(error)),
-                        _ => None,
-                    })
                     .children(notice.map(|notice| muted(notice.into(), cx)))
                     .children(
                         thread

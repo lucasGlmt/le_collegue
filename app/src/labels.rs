@@ -1,5 +1,6 @@
 //! All that is said in French about the data.
 
+use crate::state::Change;
 use client::Error;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -47,7 +48,7 @@ pub fn colleague(mission: &Mission, name: Option<&str>) -> String {
 
 /// What is lost, and what is not, by deleting a colleague in charge of `missions`
 /// that are not over.
-pub fn deletion(name: &str, missions: usize) -> String {
+pub fn deletion(missions: usize) -> String {
     let missions = match missions {
         0 => String::new(),
         1 => " Sa mission en cours est gardée, en attente d'un autre collègue.".into(),
@@ -55,10 +56,30 @@ pub fn deletion(name: &str, missions: usize) -> String {
             " Ses {missions} missions en cours sont gardées, en attente d'un autre collègue."
         ),
     };
-    format!(
-        "Supprimer {name} ? Votre conversation et ses messages dans Général seront effacés pour de bon.{missions}"
-    )
+    format!("Votre conversation et ses messages dans Général seront effacés pour de bon.{missions}")
 }
+
+/// What a change of a mission did. `name` is the one of its new colleague.
+pub fn changed(change: &Change, name: Option<&str>) -> String {
+    let actions = match (change, name) {
+        (Change::Assign(None), _) => return "La mission n'a plus de collègue.".into(),
+        (Change::Assign(Some(_)), Some(name)) => return format!("Mission confiée à {name}."),
+        (Change::Assign(Some(_)), None) => return "Mission confiée.".into(),
+        (Change::Act(actions), _) => actions,
+    };
+    match actions.last() {
+        Some(Action::Activate) => "C'est démarré.",
+        Some(Action::Pause) => "C'est en pause.",
+        Some(Action::Resume) => "C'est reparti.",
+        Some(Action::Approve { .. }) => "Accord donné.",
+        Some(Action::Deny { .. }) => "Accord refusé.",
+        Some(Action::Answer { .. }) => "Réponse envoyée.",
+        _ => "C'est fait.",
+    }
+    .into()
+}
+
+pub const UNHEARD: &str = "Personne n'a reçu ce message : aucun collègue concerné n'est actif.";
 
 /// A button to change the status, with the actions that it runs.
 pub fn command(status: MissionStatus) -> Option<(&'static str, Vec<Action>)> {

@@ -155,7 +155,13 @@ impl Demo {
             mission.sleep();
         }
         let event = mission.reported(Report::Said {
-            text: "Rien de neuf sur le blog de Rust depuis hier.".into(),
+            text: "À la une du [blog de Rust](https://blog.rust-lang.org) :\n\
+                   • **crates.io** : l'API `GET /crates` change le 1er février.\n\
+                   • **rustup** : la version *1.29.4* est sortie.\n\n\
+                   Pour l'installer :\n\n\
+                   ```\nrustup self update\n```\n\
+                   ![Logo](https://example.com/logo.png)"
+                .into(),
         });
         world.members[2].conversation.log(event);
 

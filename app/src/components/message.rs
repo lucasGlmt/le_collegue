@@ -1,15 +1,19 @@
-use gpui::{App, IntoElement, ParentElement, SharedString, Styled, div, px, relative};
+use gpui::{App, ElementId, IntoElement, ParentElement, SharedString, Styled, div, px, relative};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use jiff::Timestamp;
 
+use super::rich_text;
 use crate::{labels, theme as colors};
 
 /// A message: those of the human are on the right, without `author`. It has no
 /// time while it is being sent.
+///
+/// `id` must be unique in the screen.
 pub fn message(
+    id: ElementId,
     author: Option<SharedString>,
     at: Option<Timestamp>,
-    text: SharedString,
+    text: &str,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
@@ -36,7 +40,7 @@ pub fn message(
                 } else {
                     theme.muted
                 })
-                .child(text),
+                .child(rich_text(id, text, cx)),
         );
     let row = h_flex().w_full();
     if is_human {
