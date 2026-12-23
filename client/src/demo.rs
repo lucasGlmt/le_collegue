@@ -945,8 +945,8 @@ fn telegram(is_plugged: bool) -> Plugin {
         id: "telegram".into(),
         name: "Telegram".into(),
         description: text(
-            "The General channel in a conversation with your bot.",
-            "Le canal Général dans une conversation avec votre bot.",
+            "Your colleagues in a conversation with your bot.",
+            "Vos collègues dans une conversation avec votre bot.",
         ),
         hosts: vec!["api.telegram.org".into()],
         settings: vec![PluginSetting {

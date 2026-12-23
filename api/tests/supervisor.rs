@@ -1119,6 +1119,8 @@ fn trusted_sites_are_given_to_agents_even_after_a_restart() {
 #[derive(Clone, Default)]
 struct Pipe {
     heard: Arc<Mutex<Vec<String>>>,
+    /// Those of the last private messages.
+    threads: Arc<Mutex<Vec<String>>>,
     sent: Arc<Mutex<Vec<String>>>,
     fails: Arc<Mutex<bool>>,
 }
@@ -1138,25 +1140,48 @@ impl plugins::Plugin for Pipe {
         })
     }
 
-    fn receive(&self, _: &dyn plugins::Host) -> Result<Vec<String>, plugins::Problem> {
+    fn receive(&self, _: &dyn plugins::Host) -> Result<Vec<plugins::Incoming>, plugins::Problem> {
         std::thread::sleep(Duration::from_millis(10));
-        Ok(std::mem::take(&mut *self.heard.lock().unwrap()))
+        let heard = std::mem::take(&mut *self.heard.lock().unwrap());
+        let incoming = |text: String| match text.strip_prefix("reply ") {
+            Some(text) => plugins::Incoming {
+                text: text.into(),
+                thread: self.threads.lock().unwrap().last().cloned(),
+            },
+            None => plugins::Incoming { text, thread: None },
+        };
+        Ok(heard.into_iter().map(incoming).collect())
     }
 
     fn send(
         &self,
         _: &dyn plugins::Host,
-        author: &str,
-        text: &str,
+        message: &plugins::Outgoing<'_>,
     ) -> Result<(), plugins::Problem> {
         if std::mem::take(&mut *self.fails.lock().unwrap()) {
             return Err(plugins::Problem(Text::untranslated("once")));
         }
-        self.sent.lock().unwrap().push(format!("{author}: {text}"));
+        let plugins::Outgoing {
+            author,
+            text,
+            thread,
+        } = message;
+        let place = if thread.is_some() { " (private)" } else { "" };
+        self.threads
+            .lock()
+            .unwrap()
+            .extend(thread.map(str::to_owned));
+        let text = format!("{author}{place}: {text}");
+        self.sent.lock().unwrap().push(text);
         Ok(())
     }
 
-    fn tell(&self, _: &dyn plugins::Host, text: &Text) -> Result<(), plugins::Problem> {
+    fn tell(
+        &self,
+        _: &dyn plugins::Host,
+        text: &Text,
+        _: Option<&str>,
+    ) -> Result<(), plugins::Problem> {
         self.sent.lock().unwrap().push(format!("-: {text}"));
         Ok(())
     }
@@ -1279,7 +1304,35 @@ fn colleagues_notify_the_human_once_a_plugin_is_linked() {
     });
     ask("notify 7 °C");
     assert_eq!(outcome(1).unwrap(), "sent through Telegram");
-    assert_eq!(*pipe.sent.lock().unwrap(), ["Ada: 7 °C"]);
+    assert_eq!(*pipe.sent.lock().unwrap(), ["Ada (private): 7 °C"]);
+
+    // Its colleague gets the reply, and what it is about.
+    supervisor.create_colleague("Bob", "").unwrap();
+    let sent = |count: usize| {
+        eventually(|| {
+            let sent = pipe.sent.lock().unwrap().clone();
+            (sent.len() >= count).then_some(sent)
+        })
+    };
+    let hear = |text: &str| pipe.heard.lock().unwrap().push(text.into());
+    hear("reply Thanks");
+    assert_eq!(sent(2)[1], "Ada (private): re > 7 °C\n\nThanks");
+    hear("reply And tomorrow?");
+    assert_eq!(sent(3)[2], "Ada (private): re And tomorrow?");
+    // Not the general channel.
+    assert!(supervisor.general(10).unwrap().is_empty());
+
+    // Until the human is back in the app.
+    ask("I am here");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sent(3).len(), 3);
+    hear("reply Out again");
+    assert_eq!(sent(4)[3], "Ada (private): re Out again");
+
+    // Nobody else gets it once the colleague is deleted.
+    supervisor.delete_colleague(ada.colleague.id()).unwrap();
+    hear("reply Still there?");
+    assert!(sent(5)[4].starts_with("-: Message not delivered"));
 }
 
 #[test]

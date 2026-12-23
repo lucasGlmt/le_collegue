@@ -1,14 +1,18 @@
 //! Runs plugins: what the human writes with them goes to the general channel, and
 //! what colleagues write there goes to them.
+//!
+//! A colleague can also notify the human in private. A reply goes to the conversation
+//! with this colleague, whose answers are then sent back too, until the human writes
+//! there from the app.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use ::plugins::{Answer, Host, Manifest, Network, Plugin, Problem};
-use engine::{BoxError, Skill};
+use ::plugins::{Answer, Host, Incoming, Manifest, Network, Outgoing, Plugin, Problem};
+use engine::{BoxError, Channel, Event, MissionStatus, Skill};
 use protocol::{PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
 use store::Store;
@@ -16,7 +20,7 @@ use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
-use super::{Supervisor, SupervisorError, lock};
+use super::{Action, Supervisor, SupervisorError, lock};
 
 const MIN_PAUSE: Duration = Duration::from_secs(5);
 const MAX_PAUSE: Duration = Duration::from_secs(60);
@@ -24,6 +28,10 @@ const MAX_PAUSE: Duration = Duration::from_secs(60);
 const PAUSE_STEP: Duration = Duration::from_millis(200);
 /// How many messages are looked at to find the new ones.
 const LAST_MESSAGES: usize = 200;
+/// How many entries of a conversation are read at once.
+const PAGE: usize = 100;
+/// Length of what is recalled of a notification when the human replies to it.
+const MAX_QUOTE: usize = 300;
 
 /// Told to the human who wrote from a plugin.
 fn unheard() -> Text {
@@ -37,6 +45,14 @@ fn unheard() -> Text {
 fn refused() -> Text {
     Text::untranslated("Message not delivered: it may be too long.")
         .with("fr", "Message non distribué : il est peut-être trop long.")
+}
+
+/// Told to them when a colleague that they write to from there is stuck.
+fn needs_approval(author: &str) -> Text {
+    Text::untranslated(format!("{author} needs your approval in the app.")).with(
+        "fr",
+        format!("{author} a besoin de votre accord dans l'app."),
+    )
 }
 
 type Settings = BTreeMap<String, String>;
@@ -203,6 +219,7 @@ impl Supervisor {
             supervisor: self.itself.clone(),
             plugin: Arc::clone(plugin),
             status: Mutex::new(PluginStatus::Starting),
+            followed: Mutex::default(),
             is_stopped: Arc::clone(&is_stopped),
             host: PluginHost {
                 store: Arc::clone(&self.store),
@@ -251,7 +268,49 @@ struct Runner {
     plugin: Arc<dyn Plugin>,
     host: PluginHost,
     status: Mutex<PluginStatus>,
+    /// The conversations where the human last wrote with this plugin, by id.
+    followed: Mutex<HashMap<Uuid, Followed>>,
     is_stopped: Arc<AtomicBool>,
+}
+
+/// A conversation whose new messages are sent to the human.
+struct Followed {
+    colleague: Uuid,
+    author: String,
+    /// How many entries of its journal were read.
+    seen: usize,
+    /// What the human wrote with the plugin, and is not yet read in the journal.
+    written: VecDeque<String>,
+}
+
+/// Something to send from a conversation.
+enum News {
+    Said(String),
+    NeedsApproval,
+}
+
+/// What a private message is about, given back by plugins with the replies to it: the
+/// colleague, and what it said if this is not in its conversation.
+fn thread(colleague: Uuid, notice: Option<&str>) -> String {
+    match notice {
+        Some(notice) => format!("{colleague}\n{notice}"),
+        None => colleague.to_string(),
+    }
+}
+
+/// Reads a [`thread`], and recalls what the human replies to.
+fn reply(thread: &str, text: &str) -> Option<(Uuid, String)> {
+    let (colleague, notice) = thread.split_once('\n').unwrap_or((thread, ""));
+    let colleague = colleague.parse().ok()?;
+    if notice.is_empty() {
+        return Some((colleague, text.to_owned()));
+    }
+    let mut quote: String = notice.chars().take(MAX_QUOTE).collect();
+    if quote.len() < notice.len() {
+        quote.push('…');
+    }
+    let quote = quote.trim().replace('\n', "\n> ");
+    Some((colleague, format!("> {quote}\n\n{text}")))
 }
 
 impl Runner {
@@ -274,22 +333,148 @@ impl Runner {
 
     fn receive_once(&self) -> Result<(), Problem> {
         self.set_status(self.plugin.status(&self.host)?);
-        for text in self.plugin.receive(&self.host)? {
+        for Incoming { text, thread } in self.plugin.receive(&self.host)? {
             let Some(supervisor) = self.supervisor.upgrade() else {
                 return Ok(());
             };
             if self.is_stopped() {
                 return Ok(());
             }
-            let problem = match supervisor.announce(&text) {
-                Ok((_, recipients)) if !recipients.is_empty() => continue,
-                Ok(_) => unheard(),
+            let is_heard = match &thread {
+                Some(thread) => self.hear_in_private(&supervisor, thread, &text),
+                None => supervisor
+                    .announce(&text)
+                    .map(|(_, recipients)| !recipients.is_empty()),
+            };
+            let problem = match is_heard {
+                Ok(true) => continue,
+                Ok(false) => unheard(),
                 Err(SupervisorError::Engine(_)) => refused(),
                 Err(error) => return Err(error.into()),
             };
-            self.plugin.tell(&self.host, &problem)?;
+            self.plugin.tell(&self.host, &problem, thread.as_deref())?;
         }
         Ok(())
+    }
+
+    /// Writes to a colleague in private, and follows the conversation from there.
+    /// Returns whether it was heard.
+    fn hear_in_private(
+        &self,
+        supervisor: &Supervisor,
+        thread: &str,
+        text: &str,
+    ) -> Result<bool, SupervisorError> {
+        let Some((colleague, text)) = reply(thread, text) else {
+            return Ok(false);
+        };
+        engine::check_message(&text)?;
+        let view = match supervisor.colleague(colleague) {
+            Ok(view) => view,
+            Err(SupervisorError::UnknownColleague(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let overview = view.conversation.overview;
+        if overview.mission.status() != MissionStatus::Active || !view.conversation.running {
+            return Ok(false);
+        }
+
+        // Before writing: the answer may come at once.
+        let id = overview.mission.id();
+        lock(&self.followed)
+            .entry(id)
+            .or_insert_with(|| Followed {
+                colleague,
+                author: view.colleague.name().to_owned(),
+                seen: overview.journal_len,
+                written: VecDeque::new(),
+            })
+            .written
+            .push_back(text.clone());
+        let say = Action::Say {
+            text,
+            channel: Channel::Private,
+        };
+        match supervisor.act(id, say) {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                lock(&self.followed).remove(&id);
+                match error {
+                    SupervisorError::AgentStopped | SupervisorError::MissionOver(_) => Ok(false),
+                    error => Err(error),
+                }
+            }
+        }
+    }
+
+    /// Sends what is new in a conversation, if it is followed.
+    fn relay(&self, conversation: Uuid) {
+        while let Some((colleague, author, news)) = self.news(conversation) {
+            let thread = thread(colleague, None);
+            for news in news {
+                self.insist(|| match &news {
+                    News::Said(text) => {
+                        let message = Outgoing {
+                            author: &author,
+                            text,
+                            thread: Some(&thread),
+                        };
+                        self.plugin.send(&self.host, &message)
+                    }
+                    News::NeedsApproval => {
+                        let text = needs_approval(&author);
+                        self.plugin.tell(&self.host, &text, Some(&thread))
+                    }
+                });
+            }
+        }
+    }
+
+    /// The colleague of a conversation, its name, and what is new there. `None` once
+    /// there is nothing more.
+    fn news(&self, conversation: Uuid) -> Option<(Uuid, String, Vec<News>)> {
+        let mut followed = lock(&self.followed);
+        let known = followed.get_mut(&conversation)?;
+        let supervisor = self.supervisor.upgrade()?;
+        let entries = match supervisor.journal(conversation, known.seen, PAGE) {
+            Ok(entries) => entries,
+            Err(error) => {
+                // Its colleague may be deleted.
+                tracing::debug!(%error, "a conversation is not followed anymore");
+                followed.remove(&conversation);
+                return None;
+            }
+        };
+        if entries.is_empty() {
+            return None;
+        }
+        known.seen += entries.len();
+        let (colleague, author) = (known.colleague, known.author.clone());
+
+        let mut news = Vec::new();
+        for entry in entries {
+            match entry.event {
+                Event::AgentSaid {
+                    text,
+                    channel: Channel::Private,
+                }
+                | Event::HumanAsked { question: text } => news.push(News::Said(text)),
+                Event::ApprovalRequested { .. } => news.push(News::NeedsApproval),
+                Event::HumanSaid {
+                    text,
+                    channel: Channel::Private,
+                } => {
+                    if known.written.front() != Some(&text) {
+                        // The human is back in the app.
+                        followed.remove(&conversation);
+                        break;
+                    }
+                    known.written.pop_front();
+                }
+                _ => {}
+            }
+        }
+        Some((colleague, author, news))
     }
 
     /// Sends what colleagues write from now on.
@@ -299,9 +484,17 @@ impl Runner {
         let mut seen = HashSet::new();
         loop {
             match updates.blocking_recv() {
-                Ok(Update::General) | Err(RecvError::Lagged(_)) => {}
                 Ok(_) if self.is_stopped() => return,
-                Ok(_) => continue,
+                Ok(Update::General) => {}
+                Ok(Update::Mission { id }) => {
+                    self.relay(id);
+                    continue;
+                }
+                Ok(Update::Everything) => continue,
+                Err(RecvError::Lagged(_)) => {
+                    let followed: Vec<_> = lock(&self.followed).keys().copied().collect();
+                    followed.into_iter().for_each(|id| self.relay(id));
+                }
                 Err(RecvError::Closed) => return,
             }
             let messages = {
@@ -319,7 +512,12 @@ impl Runner {
             };
             for (author, text) in messages {
                 if !matches!(*lock(&self.status), PluginStatus::ToLink { .. }) {
-                    self.insist(&author, &text);
+                    let message = Outgoing {
+                        author: &author,
+                        text: &text,
+                        thread: None,
+                    };
+                    self.insist(|| self.plugin.send(&self.host, &message));
                 }
                 if self.is_stopped() {
                     return;
@@ -328,11 +526,11 @@ impl Runner {
         }
     }
 
-    /// Tries to send a message until it works.
-    fn insist(&self, author: &str, text: &str) {
+    /// Tries to send something until it works.
+    fn insist(&self, send: impl Fn() -> Result<(), Problem>) {
         let mut pause = MIN_PAUSE;
         while !self.is_stopped() {
-            match self.plugin.send(&self.host, author, text) {
+            match send() {
                 Ok(()) => return,
                 Err(error) => {
                     self.failed(&error);
@@ -420,7 +618,8 @@ impl Supervisor {
                 "Sends a message to the human on their phone, through {}. Use it when they ask to \
                  be notified or told there, or if something can't wait for them to open the app. \
                  The input is the message, in plain text without Markdown: it must be clear on \
-                 its own. Your name is added to it.",
+                 its own. Your name is added to it. If they reply there, you get it in your \
+                 private conversation with them, and what you write in it is sent there too.",
                 names.join(" or ")
             ),
         }))
@@ -442,10 +641,16 @@ impl Supervisor {
                     .into(),
             );
         }
+        let thread = thread(colleague, Some(text));
+        let message = Outgoing {
+            author: author.name(),
+            text,
+            thread: Some(&thread),
+        };
         let mut sent = Vec::new();
         let mut last_error = None;
         for runner in ready {
-            match runner.plugin.send(&runner.host, author.name(), text) {
+            match runner.plugin.send(&runner.host, &message) {
                 Ok(()) => sent.push(runner.host.manifest.name.clone()),
                 Err(error) => last_error = Some(error),
             }

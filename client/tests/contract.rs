@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use plugins::{Host, Manifest, Plugin, Problem, Telegram};
+use plugins::{Host, Incoming, Manifest, Outgoing, Plugin, Problem, Telegram};
 use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Text, Update};
 use server::Secret;
 use store::Store;
@@ -71,16 +71,16 @@ impl Plugin for FakeTelegram {
         Ok(PluginStatus::On { text })
     }
 
-    fn receive(&self, _: &dyn Host) -> Result<Vec<String>, Problem> {
+    fn receive(&self, _: &dyn Host) -> Result<Vec<Incoming>, Problem> {
         std::thread::sleep(Duration::from_millis(20));
         Ok(Vec::new())
     }
 
-    fn send(&self, _: &dyn Host, _: &str, _: &str) -> Result<(), Problem> {
+    fn send(&self, _: &dyn Host, _: &Outgoing<'_>) -> Result<(), Problem> {
         Ok(())
     }
 
-    fn tell(&self, _: &dyn Host, _: &Text) -> Result<(), Problem> {
+    fn tell(&self, _: &dyn Host, _: &Text, _: Option<&str>) -> Result<(), Problem> {
         Ok(())
     }
 }

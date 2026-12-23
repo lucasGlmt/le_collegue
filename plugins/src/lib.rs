@@ -43,7 +43,7 @@ impl<E: Error> From<E> for Problem {
     }
 }
 
-/// Links the general channel to another service.
+/// Links the conversations with colleagues to another service.
 ///
 /// Its methods may be called at the same time, from several threads. The texts that
 /// they return are in all the languages that the plugin speaks: the app chooses.
@@ -72,7 +72,7 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn receive(&self, host: &dyn Host) -> Result<Vec<String>, Problem>;
+    fn receive(&self, host: &dyn Host) -> Result<Vec<Incoming>, Problem>;
 
     /// Sends a message of a colleague to the human. Only called once
     /// [ready](PluginStatus::On).
@@ -80,15 +80,36 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn send(&self, host: &dyn Host, author: &str, text: &str) -> Result<(), Problem>;
+    fn send(&self, host: &dyn Host, message: &Outgoing<'_>) -> Result<(), Problem>;
 
-    /// Tells something to the human about what they just wrote, in the language that
-    /// they use there.
+    /// Tells something to the human about a conversation, in the language that they use
+    /// there. `thread` is the same as in [`Outgoing`].
     ///
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn tell(&self, host: &dyn Host, text: &Text) -> Result<(), Problem>;
+    fn tell(&self, host: &dyn Host, text: &Text, thread: Option<&str>) -> Result<(), Problem>;
+}
+
+/// What a colleague writes to the human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outgoing<'a> {
+    /// The name of the colleague.
+    pub author: &'a str,
+    /// What it says.
+    pub text: &'a str,
+    /// Identifies a private conversation, `None` for the general channel. It is given
+    /// back with the replies of the human, and means nothing to the plugin.
+    pub thread: Option<&'a str>,
+}
+
+/// What the human writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incoming {
+    /// What they say.
+    pub text: String,
+    /// The one of the message that they reply to, if it was private.
+    pub thread: Option<String>,
 }
 
 /// What a plugin is, and all that it needs.

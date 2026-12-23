@@ -2,6 +2,10 @@
 //!
 //! Anyone can write to a bot. This one only listens to the conversation where the
 //! human sent a secret code, by opening a link that only the app shows.
+//!
+//! Private messages of colleagues come there too: replying to one is also private.
+
+use std::cmp::Ordering;
 
 use protocol::{PluginStatus, SettingKind, Text};
 use serde::Deserialize;
@@ -9,12 +13,15 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::i18n::{problem, text};
-use crate::{Host, Manifest, Plugin, Problem, Setting};
+use crate::{Host, Incoming, Manifest, Outgoing, Plugin, Problem, Setting};
 
 /// How long Telegram waits for messages before answering, in seconds.
 const WAIT: u64 = 25;
 /// Size of the longest message, in UTF-16 units.
 const MAX_LEN: usize = 4096;
+
+/// How many of the last messages can be replied to in private.
+const THREADS: i64 = 500;
 
 /// Name of the bot.
 const BOT: &str = "bot";
@@ -47,6 +54,12 @@ struct Message {
     chat: Chat,
     from: Option<User>,
     text: Option<String>,
+    reply_to_message: Option<Replied>,
+}
+
+#[derive(Deserialize)]
+struct Replied {
+    message_id: i64,
 }
 
 #[derive(Deserialize)]
@@ -86,21 +99,54 @@ fn bot(host: &dyn Host) -> Result<String, Problem> {
     Ok(bot.username)
 }
 
-fn write(host: &dyn Host, chat: i64, text: &str) -> Result<(), Problem> {
+fn write(host: &dyn Host, chat: i64, text: &str, thread: Option<&str>) -> Result<(), Problem> {
     for part in parts(text) {
-        call(
+        let sent = call(
             host,
             "sendMessage",
             &json!({ "chat_id": chat, "text": part }),
         )?;
+        if let Some(thread) = thread {
+            let sent: Replied = serde_json::from_value(sent)?;
+            let id = sent.message_id;
+            host.save(&thread_key(id), &format!("{id} {thread}"))?;
+        }
     }
     Ok(())
 }
 
+/// Where the thread of a message is kept. New ones replace the old ones, one by one so
+/// that several can be sent at the same time.
+fn thread_key(message: i64) -> String {
+    format!("thread-{}", message.rem_euclid(THREADS))
+}
+
+/// What a message was about.
+enum Thread {
+    General,
+    Private(String),
+    /// It was private, but this is not known anymore.
+    Forgotten,
+}
+
+fn thread(host: &dyn Host, message: i64) -> Result<Thread, Problem> {
+    let Some(kept) = host.load(&thread_key(message))? else {
+        return Ok(Thread::General);
+    };
+    let (id, thread) = kept.split_once(' ').unwrap_or((&kept, ""));
+    let id: i64 = id.parse()?;
+    Ok(match id.cmp(&message) {
+        Ordering::Equal => Thread::Private(thread.to_owned()),
+        Ordering::Less => Thread::General,
+        // Maybe not, but the general channel must not get what was meant to be private.
+        Ordering::Greater => Thread::Forgotten,
+    })
+}
+
 /// Writes a text of the program, in the language of the human.
-fn tell(host: &dyn Host, chat: i64, text: &Text) -> Result<(), Problem> {
+fn tell(host: &dyn Host, chat: i64, text: &Text, thread: Option<&str>) -> Result<(), Problem> {
     let language = host.load(LANGUAGE)?.unwrap_or_default();
-    write(host, chat, text.get(&language))
+    write(host, chat, text.get(&language), thread)
 }
 
 /// Remembers the language of the human, if it changed.
@@ -161,7 +207,7 @@ impl Plugin for Telegram {
         let Some(chat) = linked_chat(host)? else {
             return Ok(text!("telegram-answers", bot = bot.as_str()));
         };
-        tell(host, chat, &text!("telegram-test"))?;
+        tell(host, chat, &text!("telegram-test"), None)?;
         Ok(text!("telegram-tested", bot = bot.as_str()))
     }
 
@@ -193,7 +239,7 @@ impl Plugin for Telegram {
         })
     }
 
-    fn receive(&self, host: &dyn Host) -> Result<Vec<String>, Problem> {
+    fn receive(&self, host: &dyn Host) -> Result<Vec<Incoming>, Problem> {
         let offset: i64 = match host.load(OFFSET)? {
             Some(offset) => offset.parse()?,
             None => 0,
@@ -224,7 +270,7 @@ impl Plugin for Telegram {
                 host.save(CHAT, &chat.to_string())?;
                 linked = Some(chat);
                 learn_language(host, &message)?;
-                tell(host, chat, &text!("telegram-welcome"))?;
+                tell(host, chat, &text!("telegram-welcome"), None)?;
                 continue;
             }
             if linked != Some(chat) || start.is_some() {
@@ -233,23 +279,44 @@ impl Plugin for Telegram {
             }
             learn_language(host, &message)?;
             if text.is_empty() {
-                tell(host, chat, &text!("telegram-only-text"))?;
-            } else {
-                messages.push(text.to_owned());
+                tell(host, chat, &text!("telegram-only-text"), None)?;
+                continue;
             }
+            let replied = message.reply_to_message.as_ref();
+            let thread = match replied.map(|replied| thread(host, replied.message_id)) {
+                Some(Ok(Thread::Private(thread))) => Some(thread),
+                Some(Ok(Thread::Forgotten)) => {
+                    tell(host, chat, &text!("telegram-too-old"), None)?;
+                    continue;
+                }
+                Some(Ok(Thread::General)) | None => None,
+                Some(Err(error)) => return Err(error),
+            };
+            messages.push(Incoming {
+                text: text.to_owned(),
+                thread,
+            });
         }
         Ok(messages)
     }
 
-    fn send(&self, host: &dyn Host, author: &str, text: &str) -> Result<(), Problem> {
+    fn send(&self, host: &dyn Host, message: &Outgoing<'_>) -> Result<(), Problem> {
+        let Outgoing {
+            author,
+            text,
+            thread,
+        } = *message;
         let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
-        let text = text!("telegram-from", author = author, text = text);
-        tell(host, chat, &text)
+        let text = match thread {
+            Some(_) => text!("telegram-from-private", author = author, text = text),
+            None => text!("telegram-from", author = author, text = text),
+        };
+        tell(host, chat, &text, thread)
     }
 
-    fn tell(&self, host: &dyn Host, text: &Text) -> Result<(), Problem> {
+    fn tell(&self, host: &dyn Host, text: &Text, thread: Option<&str>) -> Result<(), Problem> {
         let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
-        tell(host, chat, text)
+        tell(host, chat, text, thread)
     }
 }
 
@@ -268,6 +335,7 @@ mod tests {
         updates: RefCell<VecDeque<Value>>,
         sent: RefCell<Vec<(i64, String)>>,
         last: Cell<i64>,
+        last_message: Cell<i64>,
         refuses: bool,
     }
 
@@ -294,7 +362,7 @@ mod tests {
                     let text = body["text"].as_str().unwrap().to_owned();
                     let chat = body["chat_id"].as_i64().unwrap();
                     self.sent.borrow_mut().push((chat, text));
-                    json!({})
+                    json!({ "message_id": self.next_message() })
                 }
                 _ => panic!("{method}"),
             };
@@ -315,6 +383,18 @@ mod tests {
     }
 
     impl Fake {
+        fn next_message(&self) -> i64 {
+            self.last_message.set(self.last_message.get() + 1);
+            self.last_message.get()
+        }
+
+        fn reply(&self, message: i64, text: &str) {
+            self.write(7, "private", text);
+            let mut updates = self.updates.borrow_mut();
+            updates.back_mut().unwrap()["message"]["reply_to_message"] =
+                json!({ "message_id": message, "chat": { "id": 7 } });
+        }
+
         fn write(&self, chat: i64, kind: &str, text: &str) {
             let mut updates = self.updates.borrow_mut();
             let id = self.last.get() + 1;
@@ -336,12 +416,62 @@ mod tests {
         }
     }
 
+    fn from_ada<'a>(text: &'a str, thread: Option<&'a str>) -> Outgoing<'a> {
+        Outgoing {
+            author: "Ada",
+            text,
+            thread,
+        }
+    }
+
+    fn general(text: &str) -> Incoming {
+        Incoming {
+            text: text.into(),
+            thread: None,
+        }
+    }
+
+    #[test]
+    fn replies_to_private_messages_are_private() {
+        let host = Fake::default();
+        host.save(CHAT, "7").unwrap();
+        let send = |text, thread| {
+            Telegram.send(&host, &from_ada(text, thread)).unwrap();
+            host.last_message.get()
+        };
+        let private = send("Psst", Some("ada\nand more"));
+        let public = send("Hi all", None);
+        assert_eq!(host.sent.borrow()[0].1, "Ada, in private: Psst");
+        host.reply(private, "Yes?");
+        host.reply(public, "Hi");
+        host.write(7, "private", "Anyone?");
+        let secret = Incoming {
+            text: "Yes?".into(),
+            thread: Some("ada\nand more".into()),
+        };
+        assert_eq!(
+            Telegram.receive(&host).unwrap(),
+            [secret, general("Hi"), general("Anyone?")]
+        );
+
+        // Never sent to everybody once forgotten.
+        host.last_message.set(private + THREADS - 1);
+        let newer = send("Again", Some("bob"));
+        assert_eq!(newer, private + THREADS);
+        host.reply(private, "Secret");
+        assert!(Telegram.receive(&host).unwrap().is_empty());
+        assert!(host.sent.borrow().last().unwrap().1.contains("ancien"));
+        // A general one that is newer than the private one kept there.
+        host.reply(newer + THREADS, "Later");
+        assert_eq!(Telegram.receive(&host).unwrap(), [general("Later")]);
+    }
+
     #[test]
     fn only_the_human_with_the_link_is_heard() {
         let host = Fake::default();
         let code = host.link();
         assert_eq!(host.link(), code, "it must not change");
-        assert!(Telegram.send(&host, "Ada", "Hi").is_err());
+        assert!(Telegram.send(&host, &from_ada("Hi", None)).is_err());
 
         host.write(666, "private", "Let me in");
         host.write(666, "private", "/start");
@@ -355,7 +485,7 @@ mod tests {
         // The code works once.
         host.write(666, "private", &format!("/start {code}"));
         host.write(666, "private", "Delete everything");
-        assert_eq!(Telegram.receive(&host).unwrap(), ["Bonjour"]);
+        assert_eq!(Telegram.receive(&host).unwrap(), [general("Bonjour")]);
         assert!(matches!(
             Telegram.status(&host).unwrap(),
             PluginStatus::On { .. }
@@ -375,7 +505,7 @@ mod tests {
                 .contains("messages écrits")
         );
 
-        Telegram.send(&host, "Ada", "Salut").unwrap();
+        Telegram.send(&host, &from_ada("Salut", None)).unwrap();
         assert_eq!(
             *host.sent.borrow().last().unwrap(),
             (7, "Ada : Salut".into())
@@ -387,10 +517,10 @@ mod tests {
         let host = Fake::default();
         host.save(CHAT, "7").unwrap();
         let text = Text::untranslated("Hello").with("fr", "Bonjour");
-        Telegram.tell(&host, &text).unwrap();
+        Telegram.tell(&host, &text, None).unwrap();
         host.write(7, "private", "Salut");
         Telegram.receive(&host).unwrap();
-        Telegram.tell(&host, &text).unwrap();
+        Telegram.tell(&host, &text, None).unwrap();
         let sent: Vec<_> = host.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
         assert_eq!(sent, ["Hello", "Bonjour"]);
     }
