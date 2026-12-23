@@ -110,6 +110,8 @@ pub enum Event {
     Assigned { colleague: String },
     /// The mission was taken away from its colleague.
     Unassigned,
+    /// The human agreed to replace the objective of the mission by this one.
+    Redefined { objective: String },
     /// The mission was completed.
     Completed { summary: String },
 }

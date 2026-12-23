@@ -527,6 +527,11 @@ export interface components {
             /** @enum {string} */
             type: "unassigned";
         } | {
+            /** @description The new one. */
+            objective: string;
+            /** @enum {string} */
+            type: "redefined";
+        } | {
             summary: string;
             /** @enum {string} */
             type: "completed";

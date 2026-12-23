@@ -29,6 +29,8 @@ pub(super) enum Order {
         objective: String,
         report: Report,
     },
+    /// Replaces the objective of the mission.
+    Redefine(String),
     /// Gives the mission to a colleague, or to nobody, with the skills it needs.
     Assign {
         colleague: Option<Colleague>,
@@ -59,6 +61,7 @@ impl Order {
                 engine.report(now, mission, objective, report);
                 Ok(())
             }
+            Self::Redefine(objective) => Ok(engine.redefine(now, objective)?),
             Self::Assign { colleague, skills } => {
                 engine.replace_skills(skills)?;
                 engine.assign(now, colleague.as_ref())?;

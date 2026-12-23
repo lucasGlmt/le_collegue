@@ -550,6 +550,25 @@ impl Engine {
         Ok(())
     }
 
+    /// Replaces the objective of the mission. The agent reads it at the next tick,
+    /// even if it was sleeping or waiting for a human: what it asked may no longer
+    /// make sense, so it has to ask again. The journal and the notes are kept.
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::redefine`].
+    pub fn redefine(
+        &mut self,
+        now: SystemTime,
+        objective: impl Into<String>,
+    ) -> Result<(), MissionError> {
+        let objective = objective.into();
+        self.mission.redefine(objective.clone())?;
+        self.state = State::Ready;
+        self.log(now, Event::Redefined { objective });
+        Ok(())
+    }
+
     /// Cancels the mission for good.
     ///
     /// # Errors
@@ -618,8 +637,20 @@ impl Engine {
                 let sensitive = self
                     .infos
                     .iter()
-                    .any(|info| info.name == skill && info.requires_approval);
-                if sensitive {
+                    .position(|info| info.name == skill && info.requires_approval);
+                if let Some(index) = sensitive {
+                    if let Err(error) = self.skills[index].check(&input) {
+                        let error = error.to_string();
+                        self.log(
+                            now,
+                            Event::SkillFailed {
+                                skill,
+                                input,
+                                error,
+                            },
+                        );
+                        return;
+                    }
                     self.log(
                         now,
                         Event::ApprovalRequested {

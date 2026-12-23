@@ -240,9 +240,11 @@ impl MissionScreen {
                 };
                 let approve = vec![Action::Approve { request }];
                 let deny = vec![Action::Deny { request, reason }];
+                let missions = self.missions.read(cx);
+                let (title, text) = labels::approval(skill, input, |id| missions.objective(id));
                 (
-                    labels::approval(skill),
-                    input,
+                    title,
+                    text,
                     vec![
                         self.button("approve", "Approuver", approve, cx).primary(),
                         self.button("deny", "Refuser", deny, cx),
@@ -263,7 +265,11 @@ impl MissionScreen {
                 } else {
                     button
                 };
-                ("L'agent te demande :".into(), question, vec![button])
+                (
+                    "L'agent te demande :".into(),
+                    question.as_str(),
+                    vec![button],
+                )
             }
             _ => return None,
         };
@@ -277,7 +283,7 @@ impl MissionScreen {
                 .rounded(px(10.0))
                 .bg(colors::colleague_message())
                 .child(title)
-                .child(raw_text(text.clone().into(), cx))
+                .child(raw_text(text.to_owned().into(), cx))
                 .child(
                     div()
                         .debug_selector(|| "reply".into())

@@ -99,7 +99,7 @@ impl Database {
     }
 
     pub fn start(&self, script: Script) -> Arc<Supervisor> {
-        Arc::new(Supervisor::start(self.store(), Factory(script)).unwrap())
+        Supervisor::start(self.store(), Factory(script)).unwrap()
     }
 }
 

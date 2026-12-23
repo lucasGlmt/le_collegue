@@ -5,7 +5,7 @@ mod missions;
 mod worker;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -20,7 +20,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub use action::Action;
-use missions::{OwnMissions, RunMission};
+use missions::OwnMissions;
 use worker::{Order, Worker};
 
 /// How to behave in a conversation, given to colleagues instead of a mission.
@@ -119,6 +119,8 @@ const MAX_LATE_UPDATES: usize = 256;
 /// Its methods block, for as long as a decision of the brain for
 /// [`act`](Self::act): don't call them from asynchronous code directly.
 pub struct Supervisor {
+    /// Given to the skills that act on missions.
+    itself: Weak<Self>,
     store: Arc<Mutex<Store>>,
     factory: Box<dyn AgentFactory>,
     workers: Arc<Mutex<HashMap<Uuid, Worker>>>,
@@ -141,14 +143,15 @@ impl Supervisor {
     pub fn start(
         store: Store,
         factory: impl AgentFactory + 'static,
-    ) -> Result<Self, SupervisorError> {
-        let supervisor = Self {
+    ) -> Result<Arc<Self>, SupervisorError> {
+        let supervisor = Arc::new_cyclic(|itself| Self {
+            itself: itself.clone(),
             store: Arc::new(Mutex::new(store)),
             factory: Box::new(factory),
             workers: Arc::default(),
             assigning: Mutex::default(),
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
-        };
+        });
 
         let mut engines = Vec::new();
         // Not in the loop's header, which would keep the store locked.
@@ -593,10 +596,10 @@ impl Supervisor {
         if is_conversation && let Some(colleague) = engine.mission().colleague_id() {
             let missions = OwnMissions {
                 colleague,
-                store: Arc::clone(&self.store),
-                workers: Arc::downgrade(&self.workers),
+                conversation: engine.mission().id(),
+                supervisor: self.itself.clone(),
             };
-            skills.push(Box::new(RunMission::new(missions.clone())));
+            skills.extend(missions.skills());
             engine = engine
                 .with_missions(move || missions.list())
                 .with_limits(Limits {

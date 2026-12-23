@@ -803,3 +803,149 @@ fn mission_is_not_run_twice_for_the_same_request() {
         .filter(|e| matches!(e.event, Event::Requested { .. }));
     assert_eq!(requests.count(), 1);
 }
+
+/// Uses the skill named by the first line of what the human writes. `ID` stands
+/// for the only mission.
+fn obey(context: &Context<'_>) -> Decision {
+    let last = context.journal.last().map(|entry| &entry.event);
+    match last {
+        Some(Event::HumanSaid { text, .. }) => {
+            let (skill, input) = text.split_once('\n').unwrap();
+            let id = context.missions.first().map(|mission| mission.id);
+            Decision::UseSkill {
+                skill: skill.into(),
+                input: input.replace("ID", &id.unwrap_or_default().to_string()),
+            }
+        }
+        _ if context.mission.is_conversation() => Decision::Wait,
+        _ => sleep(context),
+    }
+}
+
+/// Writes to the agent, and waits until it has nothing left to do.
+fn tell(supervisor: &Supervisor, talk: Uuid, text: &str) -> MissionView {
+    let say = Action::Say {
+        text: text.into(),
+        channel: Channel::Private,
+    };
+    supervisor.act(talk, say).unwrap();
+    wait_for(supervisor, talk, |state| *state != State::Ready)
+}
+
+fn approve(supervisor: &Supervisor, view: &MissionView) {
+    let request = view.pending_request().expect("nothing to approve");
+    let id = view.overview.mission.id();
+    supervisor.act(id, Action::Approve { request }).unwrap();
+    wait_for(supervisor, id, |state| *state == State::Idle);
+}
+
+fn last_error(supervisor: &Supervisor, id: Uuid) -> Option<String> {
+    let journal = supervisor.journal(id, 0, 100).unwrap();
+    journal
+        .into_iter()
+        .rev()
+        .find_map(|entry| match entry.event {
+            Event::SkillFailed { error, .. } => Some(error),
+            _ => None,
+        })
+}
+
+#[test]
+fn missions_are_managed_from_the_conversation() {
+    let database = Database::new();
+    let supervisor = database.start(obey);
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let talk = ada.conversation.overview.mission.id();
+
+    let view = tell(&supervisor, talk, "create_mission\nRead the news");
+    assert!(supervisor.missions().unwrap().is_empty());
+    approve(&supervisor, &view);
+    let created = supervisor.missions().unwrap().remove(0).overview.mission;
+    assert_eq!(created.objective(), "Read the news");
+    assert_eq!(created.colleague_id(), Some(ada.colleague.id()));
+    let id = created.id();
+    wait_for(&supervisor, id, is_sleeping);
+
+    // Nobody is asked to approve what can't be done.
+    for (order, expected) in [
+        ("create_mission\nRead the news", "already have"),
+        ("create_mission\n ", "between 1 and"),
+        ("change_mission\nID", "between 1 and"),
+        ("change_mission\nThe news\nTest", "must be the id"),
+        ("resume_mission\nID", "already in progress"),
+    ] {
+        let view = tell(&supervisor, talk, order);
+        assert_eq!(view.pending_request(), None, "{order}");
+        let error = last_error(&supervisor, talk).unwrap();
+        assert!(error.contains(expected), "{order}: {error}");
+    }
+
+    let view = tell(
+        &supervisor,
+        talk,
+        "change_mission\nID\nRead the mails\nTwice",
+    );
+    approve(&supervisor, &view);
+    wait_for(&supervisor, id, is_sleeping);
+    let redefined = Event::Redefined {
+        objective: "Read the mails\nTwice".into(),
+    };
+    let journal = supervisor.journal(id, 0, 100).unwrap();
+    assert!(journal.iter().any(|entry| entry.event == redefined));
+
+    let status = || supervisor.mission(id).unwrap().overview.mission.status();
+    let view = tell(&supervisor, talk, "pause_mission\nID");
+    assert_eq!(view.pending_request(), None);
+    assert_eq!(status(), MissionStatus::Paused);
+    let view = tell(&supervisor, talk, "resume_mission\nID");
+    assert_eq!(status(), MissionStatus::Paused);
+    approve(&supervisor, &view);
+    assert_eq!(status(), MissionStatus::Active);
+
+    // All this is saved.
+    supervisor.stop(Duration::from_secs(5));
+    let supervisor = database.start(obey);
+    let mission = supervisor.mission(id).unwrap().overview.mission;
+    assert_eq!(mission.objective(), "Read the mails\nTwice");
+    let view = tell(&supervisor, talk, "cancel_mission\nID");
+    approve(&supervisor, &view);
+    let mission = supervisor.mission(id).unwrap().overview.mission;
+    assert_eq!(mission.status(), MissionStatus::Cancelled);
+}
+
+#[test]
+fn missions_of_others_are_out_of_reach() {
+    let database = Database::new();
+    let supervisor = database.start(obey);
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let bob = supervisor.create_colleague("Bob", "").unwrap();
+    let mission = supervisor
+        .create_mission(bob.colleague.id(), "Test")
+        .unwrap();
+    let id = mission.overview.mission.id();
+    let talk = ada.conversation.overview.mission.id();
+    let view = tell(&supervisor, talk, &format!("cancel_mission\n{id}"));
+    assert_eq!(view.pending_request(), None);
+    let error = last_error(&supervisor, talk).unwrap();
+    assert!(error.contains("no such mission"), "{error}");
+}
+
+#[test]
+fn colleague_is_deleted_while_it_creates_a_mission() {
+    let database = Database::new();
+    let supervisor = database.start(obey);
+    for round in 0..10 {
+        let ada = supervisor.create_colleague("Ada", "").unwrap();
+        let talk = ada.conversation.overview.mission.id();
+        let view = tell(&supervisor, talk, &format!("create_mission\nTest {round}"));
+        let request = view.pending_request().unwrap();
+        std::thread::scope(|scope| {
+            // Whoever is first, none must wait for the other forever.
+            scope.spawn(|| supervisor.act(talk, Action::Approve { request }));
+            supervisor.delete_colleague(ada.colleague.id()).unwrap();
+        });
+    }
+    let missions = supervisor.missions().unwrap();
+    let is_orphan = |view: &MissionView| view.overview.mission.colleague_id().is_none();
+    assert!(missions.iter().all(is_orphan));
+}

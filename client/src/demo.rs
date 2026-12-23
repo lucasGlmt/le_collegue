@@ -312,6 +312,14 @@ impl Simulated {
         {
             return None;
         }
+        // Enough to try it: real agents understand any wording.
+        if self.is_conversation
+            && channel == Channel::Private
+            && text.to_lowercase().starts_with("chaque")
+        {
+            self.request_approval("create_mission", text);
+            return None;
+        }
 
         let reply = "Bien reçu, je m'en occupe.".to_owned();
         self.log(Event::AgentSaid {
@@ -724,8 +732,21 @@ impl Api for Demo {
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {
         let mut world = self.world();
         let simulated = world.find(id)?;
+        let before = simulated.mission.clone();
         simulated.act(action.clone())?;
         let mission = simulated.mission.clone();
+        if let (
+            Action::Approve { .. },
+            Some(colleague),
+            State::AwaitingApproval { skill, input, .. },
+        ) = (action, before.colleague_id, before.state)
+            && skill == "create_mission"
+        {
+            let created = world.add(colleague, &input);
+            created.start();
+            created.sleep();
+            world.publish(Update::Everything);
+        }
         world.publish(Update::Mission { id });
         Ok(mission)
     }

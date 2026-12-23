@@ -247,6 +247,26 @@ impl Mission {
         Ok(())
     }
 
+    /// Replaces the objective. The status is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MissionError::BlankObjective`],
+    /// [`MissionError::InvalidTransition`] if the mission is already completed or
+    /// cancelled, or [`MissionError::Endless`] for a conversation.
+    pub fn redefine(&mut self, objective: impl Into<String>) -> Result<(), MissionError> {
+        if self.is_conversation {
+            return Err(MissionError::Endless { action: "redefine" });
+        }
+        let objective = objective.into();
+        if objective.trim().is_empty() {
+            return Err(MissionError::BlankObjective);
+        }
+        self.transition("redefine", !self.status.is_terminal(), self.status)?;
+        self.objective = objective;
+        Ok(())
+    }
+
     /// Finishes an active mission: `Active` to `Completed`.
     ///
     /// # Errors
@@ -420,6 +440,22 @@ mod tests {
     fn cancel_transitions() {
         let allowed = [Draft, Pending, Active, Paused];
         check("cancel", Mission::cancel, &allowed, Cancelled);
+    }
+
+    #[test]
+    fn objective_changes_until_the_mission_is_over() {
+        for status in ALL {
+            let mut mission = mission(status);
+            assert_eq!(mission.redefine(" "), Err(MissionError::BlankObjective));
+            let result = mission.redefine("Sort the photos");
+            assert_eq!(result.is_ok(), !status.is_terminal(), "{status}");
+            let expected = match status.is_terminal() {
+                true => "Sort the inbox",
+                false => "Sort the photos",
+            };
+            assert_eq!(mission.objective(), expected, "{status}");
+            assert_eq!(mission.status(), status);
+        }
     }
 
     #[test]

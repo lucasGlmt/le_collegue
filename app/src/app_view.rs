@@ -451,6 +451,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_mission_is_created_by_talking(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let before = demo.missions().unwrap().len();
+        click(cx, "channel-1");
+        cx.simulate_input("Chaque matin, résume mes mails");
+        click(cx, "send");
+        assert_eq!(demo.missions().unwrap().len(), before);
+
+        click(cx, "approve");
+        let missions = demo.missions().unwrap();
+        assert_eq!(missions.len(), before + 1);
+        let created = missions.last().unwrap();
+        assert_eq!(created.objective, "Chaque matin, résume mes mails");
+        assert_eq!(created.status, protocol::MissionStatus::Active);
+    }
+
+    #[gpui::test]
     fn messages_are_read_once_seen(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         let unread = || {

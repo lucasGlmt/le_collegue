@@ -34,7 +34,7 @@ pub async fn serve(config: Config) -> Result<(), BoxError> {
     factory.brain()?;
     let _lock = lock(&config.database)?;
     let listener = TcpListener::bind(config.address).await?;
-    let supervisor = Arc::new(Supervisor::start(Store::open(&config.database)?, factory)?);
+    let supervisor = Supervisor::start(Store::open(&config.database)?, factory)?;
 
     tracing::info!("documentation: http://{}/docs", config.address);
     let app = axum::serve(listener, router(Arc::clone(&supervisor), config.token));

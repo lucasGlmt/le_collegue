@@ -347,6 +347,11 @@ pub enum Event {
     },
     /// The mission was taken away from its colleague.
     Unassigned,
+    /// The human agreed to replace the objective of the mission.
+    Redefined {
+        /// The new one.
+        objective: String,
+    },
     Completed {
         summary: String,
     },

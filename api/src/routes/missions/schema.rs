@@ -234,6 +234,7 @@ fn event(event: engine::Event) -> Event {
         E::Idled => Event::Idled,
         E::Assigned { colleague } => Event::Assigned { colleague },
         E::Unassigned => Event::Unassigned,
+        E::Redefined { objective } => Event::Redefined { objective },
         E::Completed { summary } => Event::Completed { summary },
     }
 }

@@ -114,6 +114,8 @@ export function describeEvent(event: Entry['event']): { title: string; details: 
       return { title: `Confiée à ${event.colleague}`, details: [] }
     case 'unassigned':
       return { title: 'Retirée à son collègue', details: [] }
+    case 'redefined':
+      return { title: 'Nouvel objectif', details: [event.objective] }
     case 'completed':
       return { title: 'Mission terminée', details: [event.summary] }
   }

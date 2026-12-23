@@ -229,6 +229,7 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (id) DO UPDATE SET
                  colleague_id = excluded.colleague_id,
+                 objective = excluded.objective,
                  status = excluded.status,
                  state = excluded.state,
                  wake_at = excluded.wake_at",

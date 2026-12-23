@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use protocol::{Action, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Report, State};
+use uuid::Uuid;
 
 pub fn status(status: MissionStatus) -> &'static str {
     match status {
@@ -140,6 +141,7 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         Event::Idled => ("Attend un message".into(), vec![]),
         Event::Assigned { colleague } => (format!("Confiée à {colleague}"), vec![]),
         Event::Unassigned => ("Retirée à son collègue".into(), vec![]),
+        Event::Redefined { objective } => ("Nouvel objectif".into(), vec![objective]),
         Event::Completed { summary } => ("Mission terminée".into(), vec![summary]),
     }
 }
@@ -171,6 +173,11 @@ fn skill(name: &str) -> &str {
         "send_mail" => "Envoyer un mail",
         "read_web_page" | "read_trusted_page" => "Lire une page web",
         "run_mission" => "Lancer une mission",
+        "create_mission" => "Créer une mission",
+        "change_mission" => "Modifier une mission",
+        "pause_mission" => "Mettre une mission en pause",
+        "resume_mission" => "Reprendre une mission",
+        "cancel_mission" => "Arrêter une mission",
         _ => name,
     }
 }
@@ -234,8 +241,33 @@ pub fn name_taken(name: &str) -> String {
     format!("{name} existe déjà.")
 }
 
-pub fn approval(skill: &str) -> String {
-    format!("L'agent veut utiliser {skill} avec exactement ceci :")
+/// What the human is asked to approve: a title, and exactly what it is about.
+/// `objective` finds the one of a mission.
+pub fn approval<'a>(
+    skill: &str,
+    input: &'a str,
+    objective: impl Fn(Uuid) -> Option<&'a str>,
+) -> (String, &'a str) {
+    let input = input.trim();
+    if skill == "create_mission" {
+        return ("Je te propose de démarrer cette mission :".into(), input);
+    }
+    let (id, text) = input.split_once('\n').unwrap_or((input, ""));
+    let known = id.trim().parse().ok().and_then(objective);
+    match (skill, known) {
+        ("change_mission", Some(old)) => {
+            let title = format!("{}\nJe te propose ce nouvel objectif :", mission(old));
+            (title, text.trim())
+        }
+        ("resume_mission", Some(objective)) => ("Je reprends cette mission ?".into(), objective),
+        ("cancel_mission", Some(objective)) => {
+            ("J'arrête cette mission pour de bon ?".into(), objective)
+        }
+        _ => {
+            let title = format!("L'agent veut utiliser {skill} avec exactement ceci :");
+            (title, input)
+        }
+    }
 }
 
 pub fn hour(at: Timestamp) -> String {
@@ -291,6 +323,27 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
+
+    #[test]
+    fn missions_to_approve_are_named() {
+        let id = Uuid::new_v4();
+        let ask = |skill, input: &str| {
+            let find = |other| (other == id).then_some("Trie les photos");
+            let (title, text) = approval(skill, input, find);
+            format!("{title}|{text}")
+        };
+        let created = ask("create_mission", "Lis\nles actus");
+        assert!(created.ends_with("|Lis\nles actus"));
+        let changed = ask("change_mission", &format!("{id}\nTrie\nles mails"));
+        assert!(changed.starts_with("Mission : Trie les photos\n"));
+        assert!(changed.ends_with("|Trie\nles mails"));
+        assert!(ask("cancel_mission", &id.to_string()).ends_with("|Trie les photos"));
+        // Nothing is hidden when the mission is not known.
+        let unknown = Uuid::new_v4().to_string();
+        assert!(ask("cancel_mission", &unknown).ends_with(&format!("|{unknown}")));
+        let mail = ask("send_mail", "To: a\nb");
+        assert!(mail.contains("send_mail") && mail.ends_with("|To: a\nb"));
+    }
 
     #[test]
     fn days_are_named_from_today() {

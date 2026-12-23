@@ -492,6 +492,7 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
         | Event::StepLimitReached
         | Event::Assigned { .. }
         | Event::Unassigned
+        | Event::Redefined { .. }
         | Event::Completed { .. } => Some(Line::Activity(entry.clone())),
     }
 }

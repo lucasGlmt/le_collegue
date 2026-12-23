@@ -475,6 +475,8 @@ impl ChannelScreen {
             return None;
         };
         let request = *request;
+        let missions = self.missions.read(cx);
+        let (title, text) = labels::approval(skill, input, |id| missions.objective(id));
         let button = |name: &'static str, label, action: Action| {
             Button::new(name)
                 .debug_selector(|| name.into())
@@ -500,13 +502,13 @@ impl ChannelScreen {
                 .border_color(cx.theme().warning)
                 .rounded(px(10.0))
                 .bg(colors::colleague_message())
-                .child(labels::approval(skill))
+                .child(title)
                 .child(
                     div()
                         .id(("request", request))
                         .max_h(px(220.0))
                         .overflow_y_scroll()
-                        .child(raw_text(input.clone().into(), cx)),
+                        .child(raw_text(text.to_owned().into(), cx)),
                 )
                 .child(
                     h_flex()

@@ -1,6 +1,5 @@
 //! Checks that the real API and the demo behave the same way for clients.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::api::{AgentFactory, Supervisor, router};
@@ -38,7 +37,7 @@ impl AgentFactory for Sleepers {
 fn with_api(test: impl FnOnce(&str)) {
     let directory = std::env::temp_dir().join(format!("client-test-{}", Uuid::new_v4()));
     let store = Store::open(directory.join("api.db")).unwrap();
-    let supervisor = Arc::new(Supervisor::start(store, Sleepers).unwrap());
+    let supervisor = Supervisor::start(store, Sleepers).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

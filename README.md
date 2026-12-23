@@ -11,6 +11,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
   - Chaque collègue a une conversation privée qui ne se termine jamais. Il s'y réveille au plus toutes les 15 minutes, ou dès qu'on lui écrit
+  - On lui confie des missions en lui parlant. Créer, modifier, reprendre ou arrêter une mission demande un accord, la mettre en pause non
   - Le canal Général (`/v1/general/messages`) écrit à tous les collègues actifs, ou seulement à ceux nommés, comme `@Ada`
   - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse. L'admin ne le relaie pas : son interface s'actualise toutes les 3 secondes
 - `admin` : l'app web d'administration, un petit serveur qui sert l'interface (`admin/web`, en React et MUI) et relaie ses requêtes vers l'API
