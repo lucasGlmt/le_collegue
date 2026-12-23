@@ -10,6 +10,10 @@ pub struct Config {
     pub address: SocketAddr,
     /// The SQLite database.
     pub database: PathBuf,
+    /// The only directory whose files agents can access.
+    pub workspace: PathBuf,
+    /// The sites that agents can read without any approval.
+    pub web_sites: Vec<String>,
 }
 
 /// Errors in the settings.
@@ -27,7 +31,9 @@ impl Config {
     /// Reads the settings from environment variables:
     ///
     /// - `API_ADDRESS`: `127.0.0.1:3000` by default;
-    /// - `API_DATABASE`: `.le_collegue/api.db` by default.
+    /// - `API_DATABASE`: `.le_collegue/api.db` by default;
+    /// - `WORKSPACE_DIR`: `.le_collegue/workspace` by default;
+    /// - `WEB_SITES`: domains separated by commas, none by default.
     ///
     /// # Errors
     ///
@@ -50,6 +56,12 @@ impl Config {
         Ok(Self {
             address,
             database: or_default("API_DATABASE", ".le_collegue/api.db").into(),
+            workspace: or_default("WORKSPACE_DIR", ".le_collegue/workspace").into(),
+            web_sites: or_default("WEB_SITES", "")
+                .split(',')
+                .map(|site| site.trim().to_owned())
+                .filter(|site| !site.is_empty())
+                .collect(),
         })
     }
 }
@@ -67,7 +79,16 @@ mod tests {
         let config = Config::from_variables(|_| None).unwrap();
         assert_eq!(config.address.to_string(), "127.0.0.1:3000");
         assert_eq!(config.database, PathBuf::from(".le_collegue/api.db"));
+        assert_eq!(config.workspace, PathBuf::from(".le_collegue/workspace"));
+        assert!(config.web_sites.is_empty());
         assert_eq!(with_address("").unwrap(), config);
+    }
+
+    #[test]
+    fn web_sites_are_separated_by_commas() {
+        let config =
+            Config::from_variables(|name| (name == "WEB_SITES").then(|| "a.com, b.org,".into()));
+        assert_eq!(config.unwrap().web_sites, ["a.com", "b.org"]);
     }
 
     #[test]

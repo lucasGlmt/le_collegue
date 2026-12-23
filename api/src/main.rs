@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use api::{AgentFactory, Config, LlmFactory, Supervisor};
 use engine::BoxError;
+use skills::files::Workspace;
+use skills::web::Web;
 use store::Store;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -25,14 +27,15 @@ async fn main() -> Result<(), BoxError> {
     tracing_subscriber::fmt().init();
 
     let config = Config::from_env()?;
+    let factory = LlmFactory {
+        workspace: Workspace::open(&config.workspace)?,
+        web: Web::new(&config.web_sites)?,
+    };
     // Fails now rather than at the first mission if the LLM is not set up.
-    LlmFactory.brain()?;
+    factory.brain()?;
     let _lock = lock(&config.database)?;
     let listener = TcpListener::bind(config.address).await?;
-    let supervisor = Arc::new(Supervisor::start(
-        Store::open(&config.database)?,
-        LlmFactory,
-    )?);
+    let supervisor = Arc::new(Supervisor::start(Store::open(&config.database)?, factory)?);
 
     tracing::info!("documentation: http://{}/docs", config.address);
     let server = axum::serve(listener, api::router(Arc::clone(&supervisor)));
