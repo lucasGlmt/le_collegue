@@ -12,12 +12,12 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ::plugins::{
     Answer, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem, Signal, Tool,
 };
-use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill};
+use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
 use protocol::{PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
 use store::Store;
@@ -31,6 +31,10 @@ const MIN_PAUSE: Duration = Duration::from_secs(5);
 const MAX_PAUSE: Duration = Duration::from_secs(60);
 /// How often a pause checks whether the plugin is stopped.
 const PAUSE_STEP: Duration = Duration::from_millis(200);
+/// How often it is checked whether a colleague prepares a reply.
+const WRITING_CHECK: Duration = Duration::from_millis(500);
+/// How long before showing it again: a bit less than what plugins show it for.
+const WRITING_PAUSE: Duration = Duration::from_secs(4);
 /// How many messages are looked at to find the new ones.
 const LAST_MESSAGES: usize = 200;
 /// How many entries of a conversation are read at once.
@@ -266,6 +270,12 @@ impl Supervisor {
                 receiver.receive(messenger);
             }
         });
+        let writer = Arc::clone(&runner);
+        thread::spawn(move || {
+            if let Some(messenger) = writer.plugin.messenger() {
+                writer.show_writing(messenger);
+            }
+        });
         let started = SystemTime::now();
         thread::spawn(move || {
             if let Some(messenger) = runner.plugin.messenger() {
@@ -295,8 +305,8 @@ fn check(manifest: &Manifest, settings: &Settings) -> Result<(), SupervisorError
     Ok(())
 }
 
-/// A plugin at work. A messenger has two threads: one waits for messages, the other
-/// sends them.
+/// A plugin at work. A messenger has three threads: one waits for messages, another
+/// sends them, and the last one shows that some are coming.
 struct Runner {
     supervisor: Weak<Supervisor>,
     plugin: Arc<dyn Plugin>,
@@ -317,6 +327,8 @@ struct Followed {
     written: VecDeque<String>,
     /// The missions that were asked something since then, and did not answer yet.
     asked: HashSet<Uuid>,
+    /// Whether the last message that the human wrote has no reply yet.
+    is_unanswered: bool,
 }
 
 /// Something to send from a conversation.
@@ -439,6 +451,7 @@ impl Runner {
                 seen: overview.journal_len,
                 written: VecDeque::new(),
                 asked: HashSet::new(),
+                is_unanswered: false,
             })
             .written
             .push_back(written.to_owned());
@@ -531,6 +544,13 @@ impl Runner {
 
         let mut news = Vec::new();
         for entry in entries {
+            if matches!(
+                entry.event,
+                Event::AgentSaid { .. } | Event::Idled | Event::Slept { .. }
+            ) {
+                // Resting without a word is an answer too.
+                known.is_unanswered = false;
+            }
             match entry.event {
                 Event::AgentSaid {
                     text,
@@ -566,11 +586,48 @@ impl Runner {
                         break;
                     }
                     known.written.pop_front();
+                    known.is_unanswered = true;
                 }
                 _ => {}
             }
         }
         Some((colleague, author, news))
+    }
+
+    /// Shows that a colleague is writing while it prepares a reply.
+    fn show_writing(&self, messenger: &dyn Messenger) {
+        let mut shown: Option<Instant> = None;
+        while !self.is_stopped() {
+            thread::sleep(WRITING_CHECK);
+            if shown.is_some_and(|shown| shown.elapsed() < WRITING_PAUSE) || !self.is_replying() {
+                continue;
+            }
+            if let Err(error) = messenger.show_writing(&self.host) {
+                tracing::debug!(%error, "can't show that a colleague is writing");
+            }
+            shown = Some(Instant::now());
+        }
+    }
+
+    /// Whether a colleague, or a mission that it asked, works on a reply to what the
+    /// human wrote with the plugin.
+    fn is_replying(&self) -> bool {
+        let mut concerned = Vec::new();
+        for (conversation, known) in &*lock(&self.followed) {
+            concerned.extend(known.is_unanswered.then_some(*conversation));
+            concerned.extend(&known.asked);
+        }
+        if concerned.is_empty() {
+            return false;
+        }
+        let Some(supervisor) = self.supervisor.upgrade() else {
+            return false;
+        };
+        concerned.into_iter().any(|id| {
+            supervisor
+                .mission(id)
+                .is_ok_and(|view| view.running && view.overview.state == State::Ready)
+        })
     }
 
     /// Sends what colleagues write from now on.

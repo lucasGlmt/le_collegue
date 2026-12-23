@@ -3,14 +3,16 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, EventEmitter, Task};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use protocol::{Action, Channel, Entry, Event, GeneralMessage, Mission, Report, State, Update};
 use uuid::Uuid;
 
-use super::{Live, ask, trust};
+use super::{Live, Missions, ask, trust};
 
 /// How much of a journal is read at once.
 const JOURNAL_LEN: usize = 200;
+/// How long a reply is expected in the general channel.
+const MAX_WAIT: SignedDuration = SignedDuration::from_mins(5);
 
 /// Where messages are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -161,6 +163,37 @@ impl Thread {
         match self.content.as_ref()? {
             Content::General(_) => None,
             Content::Private { mission, .. } => Some(mission),
+        }
+    }
+
+    /// The colleagues that are preparing a reply to the human.
+    pub fn replying(&self, missions: &Missions) -> Vec<Uuid> {
+        match (&self.content, self.place) {
+            (Some(Content::General(messages)), _) => {
+                let colleagues = missions.colleagues().iter();
+                let busy: Vec<_> = colleagues
+                    .filter(|colleague| is_thinking(&colleague.conversation))
+                    .map(|colleague| colleague.id)
+                    .collect();
+                let names: Vec<_> = missions
+                    .colleagues()
+                    .iter()
+                    .map(|colleague| (colleague.id, colleague.name.as_str()))
+                    .collect();
+                let mut expected = expected(messages, &names, Timestamp::now());
+                expected.retain(|id| busy.contains(id));
+                expected
+            }
+            (Some(Content::Private { mission, entries }), Place::Private { colleague, .. }) => {
+                let pending = pending(entries);
+                let is_replying = pending.is_unanswered && is_thinking(mission)
+                    || pending
+                        .asked
+                        .iter()
+                        .any(|id| missions.mission(*id).is_some_and(is_thinking));
+                is_replying.then_some(colleague).into_iter().collect()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -457,6 +490,72 @@ impl Thread {
     }
 }
 
+fn is_thinking(mission: &Mission) -> bool {
+    mission.running && mission.state == State::Ready
+}
+
+/// What the last message of the human in a conversation still waits for.
+#[derive(Debug, Default, PartialEq)]
+struct Pending {
+    is_unanswered: bool,
+    /// The missions that were asked about it, and said nothing since.
+    asked: Vec<Uuid>,
+}
+
+fn pending(entries: &[Entry]) -> Pending {
+    let mut pending = Pending::default();
+    for entry in entries {
+        match &entry.event {
+            Event::HumanSaid {
+                channel: Channel::Private,
+                ..
+            } => {
+                pending = Pending {
+                    is_unanswered: true,
+                    asked: Vec::new(),
+                };
+            }
+            // Resting without a word is an answer too.
+            Event::AgentSaid {
+                channel: Channel::Private,
+                ..
+            }
+            | Event::Idled
+            | Event::Slept { .. } => pending.is_unanswered = false,
+            Event::SkillSucceeded { skill, input, .. } if skill == "run_mission" => {
+                let id = input.lines().next().unwrap_or_default();
+                pending.asked.extend(id.trim().parse::<Uuid>());
+            }
+            Event::MissionReported { mission, .. } => pending.asked.retain(|id| id != mission),
+            _ => {}
+        }
+    }
+    pending
+}
+
+/// Those who should reply to the last message of the human in the general channel. They
+/// may also stay silent: nothing is expected from them after a while.
+fn expected(messages: &[GeneralMessage], colleagues: &[(Uuid, &str)], now: Timestamp) -> Vec<Uuid> {
+    let Some(last) = messages
+        .iter()
+        .rposition(|message| message.author.is_none())
+    else {
+        return Vec::new();
+    };
+    let (message, replies) = (&messages[last], &messages[last + 1..]);
+    if now.duration_since(message.at) > MAX_WAIT {
+        return Vec::new();
+    }
+    let is_named = |(_, name): &&(Uuid, &str)| protocol::mentions(&message.text, name);
+    let is_for_all = !colleagues.iter().any(|colleague| is_named(&colleague));
+    colleagues
+        .iter()
+        .filter(|colleague| is_for_all || is_named(colleague))
+        .map(|(id, _)| *id)
+        .filter(|id| replies.iter().all(|reply| reply.author != Some(*id)))
+        .collect()
+}
+
 /// Entries of a journal from `start` to `end`, excluded.
 fn read(api: &dyn Api, id: Uuid, start: usize, end: usize) -> Result<Vec<Entry>, Error> {
     let mut entries = Vec::new();
@@ -658,6 +757,74 @@ mod tests {
             assert!(notices.borrow().is_empty() && !thread.is_acting());
             assert_eq!(thread.mission().unwrap().state, State::Idle);
         });
+    }
+
+    #[test]
+    fn a_reply_is_expected_until_it_comes() {
+        let id = Uuid::from_u128(7);
+        let entries = |events: Vec<Event>| -> Vec<_> {
+            let entry = |(position, event)| Entry {
+                position,
+                at: Timestamp::UNIX_EPOCH,
+                event,
+            };
+            events.into_iter().enumerate().map(entry).collect()
+        };
+        let heard = |channel| Event::HumanSaid {
+            text: "?".into(),
+            channel,
+        };
+        let said = || Event::AgentSaid {
+            text: "!".into(),
+            channel: Channel::Private,
+        };
+        let ran = || Event::SkillSucceeded {
+            skill: "run_mission".into(),
+            input: format!("{id}\nAny mail?"),
+            output: String::new(),
+        };
+        let reported = || Event::MissionReported {
+            mission: id,
+            objective: String::new(),
+            report: Report::Said { text: "!".into() },
+        };
+        let check = |events, is_unanswered, asked: &[Uuid]| {
+            let asked = asked.to_vec();
+            let expected = Pending {
+                is_unanswered,
+                asked,
+            };
+            assert_eq!(pending(&entries(events)), expected);
+        };
+        check(vec![], false, &[]);
+        check(vec![heard(Channel::General)], false, &[]);
+        check(vec![said(), heard(Channel::Private)], true, &[]);
+        check(vec![heard(Channel::Private), said()], false, &[]);
+        check(vec![heard(Channel::Private), Event::Idled], false, &[]);
+        let run = || vec![heard(Channel::Private), ran(), said()];
+        check(run(), false, &[id]);
+        check([run(), vec![reported()]].concat(), false, &[]);
+    }
+
+    #[test]
+    fn those_who_got_a_message_are_expected_to_reply() {
+        let [ada, bob] = [1, 2].map(Uuid::from_u128);
+        let names = [(ada, "Ada"), (bob, "Bob")];
+        let message = |author, text: &str| GeneralMessage {
+            at: Timestamp::UNIX_EPOCH,
+            author,
+            text: text.into(),
+        };
+        let now = Timestamp::UNIX_EPOCH;
+        let hi = message(None, "Hi");
+        assert!(expected(&[], &names, now).is_empty());
+        assert_eq!(expected(std::slice::from_ref(&hi), &names, now), [ada, bob]);
+        let replied = [hi, message(Some(ada), "Hi")];
+        assert_eq!(expected(&replied, &names, now), [bob]);
+        let named = [message(None, "@ada?")];
+        assert_eq!(expected(&named, &names, now), [ada]);
+        let later = now + SignedDuration::from_hours(1);
+        assert!(expected(&named, &names, later).is_empty());
     }
 
     #[gpui::test]

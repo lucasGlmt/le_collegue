@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
 use crate::components::{
-    Arrival, Message, confirm, entrance, error_alert, message, presence, raw_text, toast,
+    Arrival, Message, confirm, entrance, error_alert, message, presence, raw_text, replying, toast,
     toast_error, toast_warning, top_bar,
 };
 use crate::i18n::tr;
@@ -608,6 +608,16 @@ impl Render for ChannelScreen {
             .mission()
             .is_some_and(|mission| mission.status == MissionStatus::Paused);
         let notice = is_paused.then(|| tr!("conversation-paused"));
+        let missions = self.missions.read(cx);
+        let authors = thread.replying(missions);
+        let replying = (!authors.is_empty()).then(|| {
+            let is_general = thread.place() == Place::General;
+            let names = is_general.then(|| {
+                let names = authors.iter().map(|id| missions.colleague_name(*id));
+                names.map(labels::name).collect::<Vec<_>>().join(", ")
+            });
+            replying(names.map(Into::into), cx)
+        });
 
         v_flex()
             .size_full()
@@ -621,6 +631,7 @@ impl Render for ChannelScreen {
                     .pt_2()
                     .pb_3()
                     .gap_3()
+                    .children(replying)
                     .children(thread.error().map(error_alert))
                     .children(notice.map(|notice| muted(notice, cx)))
                     .children(

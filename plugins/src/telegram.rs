@@ -333,6 +333,12 @@ impl Messenger for Telegram {
         let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
         tell(host, chat, text, thread)
     }
+
+    fn show_writing(&self, host: &dyn Host) -> Result<(), Problem> {
+        let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
+        let body = json!({ "chat_id": chat, "action": "typing" });
+        call(host, "sendChatAction", &body).map(|_| ())
+    }
 }
 
 #[cfg(test)]
@@ -395,6 +401,10 @@ mod tests {
                     let chat = body["chat_id"].as_i64().unwrap();
                     self.sent.borrow_mut().push((chat, text));
                     json!({ "message_id": self.next_message() })
+                }
+                "sendChatAction" => {
+                    assert_eq!(*body, json!({ "chat_id": 7, "action": "typing" }));
+                    json!(true)
                 }
                 _ => panic!("{method}"),
             };
@@ -573,6 +583,15 @@ mod tests {
         let error = Telegram.test(&host).unwrap_err();
         assert_eq!(error.to_string(), "Telegram rejected the bot token");
         assert_eq!(error.0.get("fr"), "clé du bot refusée par Telegram");
+    }
+
+    #[test]
+    fn writing_is_shown_once_linked() {
+        let host = Fake::default();
+        assert!(Telegram.show_writing(&host).is_err());
+        host.save(CHAT, "7").unwrap();
+        Telegram.show_writing(&host).unwrap();
+        assert!(host.sent.borrow().is_empty());
     }
 
     #[test]

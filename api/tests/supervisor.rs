@@ -1122,6 +1122,8 @@ struct Pipe {
     /// Those of the last private messages.
     threads: Arc<Mutex<Vec<String>>>,
     sent: Arc<Mutex<Vec<String>>>,
+    /// How many times it showed that someone writes.
+    writing: Arc<Mutex<usize>>,
     fails: Arc<Mutex<bool>>,
 }
 
@@ -1191,6 +1193,11 @@ impl plugins::Messenger for Pipe {
         self.sent.lock().unwrap().push(format!("-: {text}"));
         Ok(())
     }
+
+    fn show_writing(&self, _: &dyn plugins::Host) -> Result<(), plugins::Problem> {
+        *self.writing.lock().unwrap() += 1;
+        Ok(())
+    }
 }
 
 impl AgentFactory for Pipe {
@@ -1203,6 +1210,13 @@ impl AgentFactory for Pipe {
                         Decision::UseSkill {
                             skill: "notify_human".into(),
                             input: text.replace("notify ", ""),
+                        }
+                    }
+                    Some(Event::HumanSaid { text, channel }) if text == "think" => {
+                        std::thread::sleep(Duration::from_secs(2));
+                        Decision::Say {
+                            text: "thought".into(),
+                            channel: *channel,
                         }
                     }
                     // An answer in the wrong place.
@@ -1340,6 +1354,35 @@ fn plugins_are_linked_to_the_general_channel() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(sent(4).len(), 4);
     assert_eq!(*pipe.heard.lock().unwrap(), ["Too late"]);
+}
+
+#[test]
+fn replies_are_seen_coming() {
+    let database = Database::new();
+    let pipe = Pipe::default();
+    let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let settings = [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("telegram", settings).unwrap();
+    let sent = || pipe.sent.lock().unwrap().clone();
+
+    // Not when the human is in the app.
+    let say = Action::Say {
+        text: "think".into(),
+        channel: Channel::Private,
+    };
+    let id = ada.conversation.overview.mission.id();
+    supervisor.act(id, say).unwrap();
+    wait_for(&supervisor, id, is_sleeping);
+    assert_eq!(*pipe.writing.lock().unwrap(), 0);
+
+    pipe.heard.lock().unwrap().push("think".into());
+    eventually(|| (*pipe.writing.lock().unwrap() > 0).then_some(()));
+    assert!(sent().is_empty());
+    eventually(|| (sent() == ["Ada: thought"]).then_some(()));
+    // Once is enough for so short a time.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(*pipe.writing.lock().unwrap(), 1);
 }
 
 #[test]
