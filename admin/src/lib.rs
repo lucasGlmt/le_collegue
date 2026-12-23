@@ -12,7 +12,9 @@
 mod config;
 mod proxy;
 mod routes;
+mod serve;
 mod sessions;
 
 pub use config::{Config, ConfigError};
 pub use routes::router;
+pub use serve::serve;

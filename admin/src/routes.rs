@@ -5,13 +5,14 @@ use std::time::Instant;
 use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Request, State};
+use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::{Json, Router};
 use serde::Deserialize;
-use server::only_local_hosts;
+use server::{is_local_host, requested_host};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
@@ -74,7 +75,10 @@ pub fn router(config: &Config) -> io::Result<Router> {
         // Its pages have addresses that are not files.
         .fallback_service(ServeDir::new(&config.web).fallback(ServeFile::new(index)))
         .layer(middleware::from_fn(same_origin))
-        .layer(middleware::from_fn(only_local_hosts))
+        .layer(middleware::from_fn_with_state(
+            config.host.clone(),
+            only_known_hosts,
+        ))
         .layer(middleware::from_fn(protect_page))
         .layer(TraceLayer::new_for_http()))
 }
@@ -86,6 +90,7 @@ struct Login {
 
 async fn log_in(
     State(app): State<Arc<App>>,
+    headers: HeaderMap,
     login: Result<Json<Login>, JsonRejection>,
 ) -> Response {
     let Ok(Json(login)) = login else {
@@ -97,8 +102,13 @@ async fn log_in(
     };
     match app.sessions.open(&login.password, Instant::now()) {
         Ok(id) => {
-            // No `Secure`, which Safari refuses on local addresses.
-            let cookie = format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Strict");
+            // Safari refuses `Secure` on local addresses, which are not encrypted.
+            let secure = if scheme(&headers) == "https" {
+                "; Secure"
+            } else {
+                ""
+            };
+            let cookie = format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Strict{secure}");
             (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
         }
         Err(LoginError::WrongPassword) => {
@@ -160,6 +170,33 @@ fn session_ids(headers: &HeaderMap) -> impl Iterator<Item = &str> {
         .filter_map(|cookie| cookie.trim().strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
+/// Rejects requests made through another name than the one of the app or a local
+/// one, see [`server::only_local_hosts`].
+async fn only_known_hosts(
+    State(known): State<Option<String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match requested_host(&request) {
+        Some(host) if is_local_host(&host) || Some(&host) == known.as_ref() => {
+            next.run(request).await
+        }
+        _ => server::forbidden_host(),
+    }
+}
+
+/// How browsers reach this server: a domain must be encrypted, by a proxy.
+fn scheme(headers: &HeaderMap) -> &'static str {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let name = host.and_then(|host| host.parse::<Authority>().ok());
+    match name {
+        Some(name) if !is_local_host(name.host()) => "https",
+        _ => "http",
+    }
+}
+
 /// Rejects changes asked by the pages of other sites, to which browsers may add
 /// the cookie of the session: `SameSite` does not tell ports apart.
 async fn same_origin(request: Request, next: Next) -> Response {
@@ -169,7 +206,8 @@ async fn same_origin(request: Request, next: Next) -> Response {
         // Browsers always send the origin of such requests.
         (None, _) => true,
         (Some(origin), Some(host)) => {
-            origin.as_bytes().strip_prefix(b"http://") == Some(host.as_bytes())
+            let expected = [scheme(headers).as_bytes(), b"://", host.as_bytes()].concat();
+            origin.as_bytes() == expected
         }
         _ => false,
     };

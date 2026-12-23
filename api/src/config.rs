@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use server::{AddressError, Secret, SecretError, local_address};
+use server::{AddressError, Secret, SecretError, listen_address};
 use skills::mail::Account;
 use thiserror::Error;
 
@@ -44,6 +44,8 @@ impl Config {
     ///
     /// - `API_TOKEN`: required;
     /// - `API_ADDRESS`: `127.0.0.1:3000` by default;
+    /// - `ALLOW_PUBLIC_ADDRESS`: `true` to listen elsewhere than on this machine,
+    ///   see [`listen_address`];
     /// - `API_DATABASE`: `.le_collegue/api.db` by default;
     /// - `WORKSPACE_DIR`: `.le_collegue/workspace` by default;
     /// - `WEB_SITES`: domains separated by commas, none by default;
@@ -64,8 +66,10 @@ impl Config {
                 .unwrap_or_else(|| default.into())
         };
 
+        let allow_public = or_default("ALLOW_PUBLIC_ADDRESS", "") == "true";
+
         Ok(Self {
-            address: local_address(&or_default("API_ADDRESS", "127.0.0.1:3000"))?,
+            address: listen_address(&or_default("API_ADDRESS", "127.0.0.1:3000"), allow_public)?,
             token: Secret::new(&or_default("API_TOKEN", ""), MIN_TOKEN)?,
             database: or_default("API_DATABASE", ".le_collegue/api.db").into(),
             workspace: or_default("WORKSPACE_DIR", ".le_collegue/workspace").into(),

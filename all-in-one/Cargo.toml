@@ -1,0 +1,13 @@
+[package]
+name = "all-in-one"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+admin = { version = "0.1.0", path = "../admin" }
+api = { version = "0.1.0", path = "../api" }
+engine = { version = "0.1.0", path = "../engine" }
+server = { version = "0.1.0", path = "../server" }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
+tracing-subscriber = "0.3.24"

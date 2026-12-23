@@ -1,4 +1,4 @@
-use std::net::{AddrParseError, SocketAddr};
+use std::net::{AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use axum::extract::Request;
 use axum::http::{StatusCode, header, uri::Authority};
@@ -31,25 +31,73 @@ pub fn local_address(address: &str) -> Result<SocketAddr, AddressError> {
     Ok(address)
 }
 
+/// Reads the address where a server listens. Unless `allow_public`, it must be
+/// [local](local_address).
+///
+/// Allowing others only makes sense if something else protects the server, such
+/// as a container whose ports are published on this machine only, or behind a
+/// proxy that encrypts.
+///
+/// # Errors
+///
+/// Any [`AddressError`].
+pub fn listen_address(address: &str, allow_public: bool) -> Result<SocketAddr, AddressError> {
+    if allow_public {
+        Ok(address.parse()?)
+    } else {
+        local_address(address)
+    }
+}
+
+/// Reads the address where a server of this machine listens, to connect to it.
+/// If it listens everywhere, this is its local address.
+///
+/// # Errors
+///
+/// Any [`AddressError`].
+pub fn connect_address(address: &str) -> Result<SocketAddr, AddressError> {
+    let mut parsed: SocketAddr = address.parse()?;
+    match parsed.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => parsed.set_ip(Ipv4Addr::LOCALHOST.into()),
+        IpAddr::V6(ip) if ip.is_unspecified() => parsed.set_ip(Ipv6Addr::LOCALHOST.into()),
+        _ => return local_address(address),
+    }
+    Ok(parsed)
+}
+
+/// The name through which a request was made, without the port.
+pub fn requested_host(request: &Request) -> Option<String> {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok()?.parse::<Authority>().ok())
+        .or_else(|| request.uri().authority().cloned())?;
+    Some(host.host().to_ascii_lowercase())
+}
+
+/// Whether this name always means this machine.
+pub fn is_local_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 /// Middleware rejecting requests made through a domain name that is not local.
 ///
 /// Otherwise, a website could point its own domain to this machine and use the
 /// server from the browser of whoever visits it (DNS rebinding).
 pub async fn only_local_hosts(request: Request, next: Next) -> Response {
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok()?.parse::<Authority>().ok())
-        .or_else(|| request.uri().authority().cloned());
-
-    match host.as_ref().map(Authority::host) {
-        Some("localhost" | "127.0.0.1" | "[::1]") => next.run(request).await,
-        _ => crate::error(
-            StatusCode::FORBIDDEN,
-            "forbidden_host",
-            "this server can only be reached through a local address",
-        ),
+    match requested_host(&request) {
+        Some(host) if is_local_host(&host) => next.run(request).await,
+        _ => forbidden_host(),
     }
+}
+
+/// The answer to requests made through a name that is not expected.
+pub fn forbidden_host() -> Response {
+    crate::error(
+        StatusCode::FORBIDDEN,
+        "forbidden_host",
+        "this server can't be reached through this address",
+    )
 }
 
 #[cfg(test)]
@@ -75,6 +123,25 @@ mod tests {
             local_address("localhost"),
             Err(AddressError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn listening_elsewhere_must_be_allowed() {
+        assert!(listen_address("0.0.0.0:80", false).is_err());
+        assert!(listen_address("0.0.0.0:80", true).is_ok());
+        assert!(listen_address("nowhere", true).is_err());
+    }
+
+    #[test]
+    fn server_that_listens_everywhere_is_reached_locally() {
+        for (address, expected) in [
+            ("0.0.0.0:80", "127.0.0.1:80"),
+            ("[::]:80", "[::1]:80"),
+            ("127.0.0.1:80", "127.0.0.1:80"),
+        ] {
+            assert_eq!(connect_address(address).unwrap().to_string(), expected);
+        }
+        assert!(connect_address("192.168.1.2:80").is_err());
     }
 
     #[tokio::test]

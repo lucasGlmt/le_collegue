@@ -15,6 +15,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
   - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse. L'admin ne le relaie pas : son interface s'actualise toutes les 3 secondes
 - `admin` : l'app web d'administration, un petit serveur qui sert l'interface (`admin/web`, en React et MUI) et relaie ses requêtes vers l'API
 - `server` : ce que ces deux serveurs ont en commun
+- `all-in-one` : les deux dans un seul programme, pour le conteneur
 - `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients
 - `client` : de quoi appeler l'API en Rust, et une fausse API (`Demo`) aux données inventées
 - `app` : l'app de bureau, en gpui
@@ -140,9 +141,50 @@ cargo run -p admin
 |---|---|
 | `ADMIN_PASSWORD` | Mot de passe de l'app, obligatoire |
 | `ADMIN_ADDRESS` | Adresse d'écoute, `127.0.0.1:4000` par défaut |
+| `ADMIN_HOST` | Nom de domaine de l'app si elle en a un, servi en HTTPS par un proxy, sans `https://` |
 | `ADMIN_WEB_DIR` | Interface construite, `admin/web/dist` par défaut |
 | `API_TOKEN`, `API_ADDRESS` | Les mêmes que pour l'API |
 
 Le navigateur ne connaît jamais le jeton de l'API : il ouvre une session avec le mot de passe, et c'est `admin` qui ajoute le jeton aux requêtes. Une session dure 12 heures, ou jusqu'à l'arrêt d'`admin`.
 
 Pour développer l'interface avec rechargement automatique, laisse `admin` tourner et lance `npm --prefix admin/web run dev`. Après un changement des routes de l'API, `npm --prefix admin/web run types` met à jour les types TypeScript. Les tests se lancent avec `npm --prefix admin/web test`.
+
+## Conteneur
+
+Une seule image contient l'API et l'administration :
+
+```bash
+docker build -t le-collegue .
+```
+
+L'image est faite pour le type de processeur de la machine qui la construit : construis-la sur le serveur, ou ajoute `--platform linux/amd64` depuis un Mac récent pour un serveur classique (c'est plus long). S'il manque de la mémoire, ajoute `--build-arg JOBS=2`.
+
+Les réglages viennent de `.env`, qui n'est jamais copié dans l'image. Les `-e` remplacent les siens s'il contient ces variables :
+
+```bash
+docker run -d --name le-collegue --restart unless-stopped --stop-timeout 20 \
+  --env-file .env -e API_ADDRESS=0.0.0.0:3000 -e ADMIN_ADDRESS=0.0.0.0:4000 \
+  -e API_DATABASE=/data/api.db -e WORKSPACE_DIR=/data/workspace -e TZ=Europe/Paris \
+  -p 127.0.0.1:3000:3000 -p 127.0.0.1:4000:4000 -v le-collegue:/data \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  le-collegue
+```
+
+- Dans `.env`, n'entoure pas les valeurs de guillemets : Docker les garderait
+- Garde `127.0.0.1:` devant les ports : sans lui, Docker les ouvre à tout le réseau, sans chiffrement
+- La base et les fichiers des agents sont dans le volume `le-collegue`, à sauvegarder. Le programme tourne sans être root : si tu montes un dossier à la place, donne-le à l'utilisateur 65532
+- `TZ` est le fuseau horaire des agents, UTC par défaut
+
+Pour ouvrir l'administration sur un nom de domaine, mets devant un proxy qui chiffre et transmet le nom demandé, comme Caddy, et ajoute `-e ADMIN_HOST=admin.example.com` :
+
+```
+admin.example.com {
+    reverse_proxy 127.0.0.1:4000
+}
+```
+
+L'API, elle, ne répond qu'à travers une adresse locale. Pour l'app de bureau, passe par un tunnel SSH :
+
+```bash
+ssh -N -L 3000:127.0.0.1:3000 <serveur>
+```

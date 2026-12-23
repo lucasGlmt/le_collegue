@@ -61,6 +61,7 @@ impl Client {
 
         let router = admin::router(&Config {
             address: ([127, 0, 0, 1], 0).into(),
+            host: Some("admin.example.com".into()),
             password: Secret::new(PASSWORD, 1).unwrap(),
             web: web.clone(),
             api_address,
@@ -285,6 +286,7 @@ async fn failures_of_the_api_do_not_look_like_the_end_of_the_session() {
 fn web_app_must_be_built() {
     let error = admin::router(&Config {
         address: ([127, 0, 0, 1], 0).into(),
+        host: Some("admin.example.com".into()),
         password: Secret::new(PASSWORD, 1).unwrap(),
         web: "/nowhere".into(),
         api_address: ([127, 0, 0, 1], 0).into(),
@@ -292,4 +294,30 @@ fn web_app_must_be_built() {
     })
     .unwrap_err();
     assert!(error.to_string().contains("npm"), "{error}");
+}
+
+#[tokio::test]
+async fn domain_of_the_app_must_be_encrypted() {
+    let client = Client::new().await;
+    let log_in = async |origin| {
+        let headers = [
+            (header::HOST, "admin.example.com"),
+            (header::ORIGIN, origin),
+        ];
+        let body = json!({ "password": PASSWORD });
+        client.send(Method::POST, "/session", &headers, body).await
+    };
+
+    let response = log_in("https://admin.example.com").await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("; Secure"), "{cookie}");
+    for origin in ["http://admin.example.com", "https://localhost:4000"] {
+        assert_eq!(log_in(origin).await.status(), StatusCode::FORBIDDEN);
+    }
+
+    // Locally, it is not.
+    let response = client.log_in(PASSWORD).await;
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(!cookie.contains("Secure"), "{cookie}");
 }

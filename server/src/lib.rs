@@ -1,7 +1,7 @@
 //! What the servers of the project have in common.
 //!
-//! They are only meant to be reached from this machine, without encryption:
-//! see [`local_address`] and [`only_local_hosts`].
+//! They do not encrypt anything, so by default they can only be reached from this
+//! machine: see [`listen_address`] and [`only_local_hosts`].
 
 #![warn(missing_docs)]
 
@@ -13,7 +13,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-pub use local::{AddressError, local_address, only_local_hosts};
+pub use local::{
+    AddressError, connect_address, forbidden_host, is_local_host, listen_address, local_address,
+    only_local_hosts, requested_host,
+};
 pub use secret::{Secret, SecretError};
 
 /// Loads the `.env` file, if there is one. Variables that are already set win

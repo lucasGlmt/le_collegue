@@ -1,0 +1,23 @@
+# Only what the image needs, and above all no secret nor data.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENCE
+!admin
+!all-in-one
+!api
+!app
+!client
+!engine
+!llm
+!protocol
+!server
+!skills
+!store
+
+**/.env*
+**/.DS_Store
+**/.le_collegue
+**/node_modules
+**/target
+admin/web/dist

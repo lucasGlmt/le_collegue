@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["admin", "api", "app", "client", "engine", "llm", "protocol", "server", "skills", "store"]
+members = ["admin", "all-in-one", "api", "app", "client", "engine", "llm", "protocol", "server", "skills", "store"]
 
 [workspace.package]
 license = "Apache-2.0"
+
+# The program of the container: small rather than quick to build.
+[profile.container]
+inherits = "release"
+codegen-units = 1
+lto = "thin"
+strip = true
