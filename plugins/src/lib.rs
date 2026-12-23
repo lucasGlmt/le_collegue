@@ -72,6 +72,23 @@ pub trait Plugin: Send + Sync {
         Vec::new()
     }
 
+    /// What it can look for, for colleagues to react to it. This never changes.
+    fn signals(&self) -> Vec<Signal> {
+        Vec::new()
+    }
+
+    /// Finds what happened since the last time, for one of its signals. `since` is the
+    /// position returned then, `None` the first time.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is tried again later, from the same position.
+    fn look(&self, _host: &dyn Host, signal: &str, _since: Option<&str>) -> Result<News, Problem> {
+        Err(Problem(Text::untranslated(format!(
+            "unknown signal {signal}"
+        ))))
+    }
+
     /// Finds out whether the input of a tool makes sense, before the human is asked to
     /// approve it. This reaches nothing.
     ///
@@ -101,6 +118,24 @@ pub struct Tool {
     pub description: String,
     /// Whether the human must approve each use.
     pub requires_approval: bool,
+}
+
+/// Something that a plugin looks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signal {
+    /// Unique among all that colleagues can follow.
+    pub name: String,
+    /// What it tells and when, written for them.
+    pub description: String,
+}
+
+/// What a plugin finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct News {
+    /// Where to look from next time.
+    pub position: String,
+    /// What happened, for colleagues. `None` if nothing did.
+    pub text: Option<String>,
 }
 
 /// Carries conversations between the human and colleagues.

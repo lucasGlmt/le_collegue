@@ -3,18 +3,20 @@
 mod action;
 mod missions;
 mod plugins;
+mod signals;
 mod sites;
 mod spending;
 mod worker;
 
 use std::collections::HashMap;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::{
     BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
-    Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State,
+    Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State, Watch,
 };
 use protocol::{Setup, Update};
 use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
@@ -54,6 +56,16 @@ pub trait AgentFactory: Send + Sync {
     /// Lets all agents, including those already at work, read these sites without
     /// asking, and no longer the previous ones.
     fn trust(&self, _sites: Vec<String>) {}
+
+    /// What the server looks at, for agents to react to it.
+    fn watches(&self) -> Vec<Arc<dyn Watch>> {
+        Vec::new()
+    }
+
+    /// How long to wait before looking again.
+    fn watch_pause(&self) -> Duration {
+        Duration::from_secs(60)
+    }
 
     /// The plugins that the human can use.
     fn plugins(&self) -> Vec<Arc<dyn ::plugins::Plugin>> {
@@ -167,6 +179,8 @@ pub struct Supervisor {
     /// Held while missions are given to colleagues or these deleted, so that no
     /// mission is given to a deleted one.
     assigning: Mutex<()>,
+    /// Dropped to stop looking at what happens outside.
+    watching: Mutex<Option<Sender<()>>>,
     /// `None` once stopped, to end subscriptions.
     updates: Mutex<Option<broadcast::Sender<Update>>>,
 }
@@ -191,6 +205,7 @@ impl Supervisor {
             factory: Box::new(factory),
             workers: Arc::default(),
             assigning: Mutex::default(),
+            watching: Mutex::default(),
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
         });
 
@@ -223,6 +238,8 @@ impl Supervisor {
                 supervisor.start_conversation(&colleague)?;
             }
         }
+        let watching = supervisor.watch();
+        *lock(&supervisor.watching) = Some(watching);
         Ok(supervisor)
     }
 
@@ -607,6 +624,7 @@ impl Supervisor {
     /// Stops all agents, waiting up to `timeout` for the end of their current
     /// step. Returns whether they all stopped in time.
     pub fn stop(&self, timeout: Duration) -> bool {
+        lock(&self.watching).take();
         self.plugins.stop();
         // Agents have the other senders.
         lock(&self.updates).take();
@@ -649,7 +667,9 @@ impl Supervisor {
             None => None,
         };
         let store = Arc::clone(&self.store);
+        let itself = self.itself.clone();
         let mut engine = Engine::restore(snapshot, brain)
+            .with_signals(move || itself.upgrade().map_or_else(Vec::new, |s| s.signals()))
             .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
         if let Some(colleague) = colleague {
             engine.introduce(colleague);

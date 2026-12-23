@@ -310,6 +310,15 @@ event-brain-failed = Model failure
 event-step-limit = Too many actions in a row: forced pause
 event-slept = Asleep until { $time }
 event-idled = Waiting for a message
+event-followed = Will wake up for: { $signals }
+event-unfollowed = No longer follows anything
+event-signaled = Woken up: { $signal }
+signal = { $name ->
+    [new_mail] new mail
+    [event_soon] event coming up
+    [calendar_changed] calendar changed
+   *[other] { $name }
+}
 event-assigned = Assigned to { $name }
 event-unassigned = Left without a colleague
 event-redefined = New objective

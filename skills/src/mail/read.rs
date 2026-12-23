@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 
-use engine::{BoxError, Skill};
+use engine::{BoxError, News, Skill, Watch};
 use imap::types::{Fetch, Flag};
 use imap::{Client, Session};
 use mail_parser::{AddressList, MessageParser, MessageRef, PartKind};
@@ -23,6 +23,9 @@ const FOLDER: &str = "INBOX";
 const MAX_LISTED: usize = 12;
 /// What is read of a mail, in bytes. Its text usually comes before attachments.
 const MAX_SIZE: usize = 2 * 1024 * 1024;
+
+/// What summaries are made from.
+const SUMMARY: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])";
 
 /// Identifies a mail for as long as the server does not renumber them, which
 /// it tells by changing `validity`.
@@ -96,20 +99,37 @@ impl Access {
         result
     }
 
+    /// The mails received after this one, and the last of them. Without any, only
+    /// finds the last mail.
+    fn news(&self, after: Option<MailId>) -> Result<(MailId, Option<String>), BoxError> {
+        self.inbox(|inbox| {
+            // Mails that were renumbered can't be told from new ones.
+            let Some(after) = after.filter(|id| id.validity == inbox.validity) else {
+                // `*` is the last mail.
+                let found = match inbox.len {
+                    0 => None,
+                    _ => {
+                        let found = inbox.session.uid_search(format!("UID {}:*", u32::MAX))?;
+                        found.into_iter().max()
+                    }
+                };
+                return Ok((inbox.id(found.unwrap_or(0)), None));
+            };
+            let (uids, _) = inbox.newer(after)?;
+            let Some(last) = uids.last() else {
+                return Ok((after, None));
+            };
+            let lines = inbox.summaries(&uids)?;
+            Ok((inbox.id(*last), Some(lines.join("\n"))))
+        })
+    }
+
     fn list(&self, after: Option<MailId>) -> Result<String, BoxError> {
         self.inbox(|inbox| {
-            const QUERY: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])";
-
-            let (fetches, note) = match after {
+            let (mut lines, note) = match after {
                 Some(after) => {
                     inbox.check(after)?;
-                    let next = after.uid.saturating_add(1);
-                    let found = inbox.session.uid_search(format!("UID {next}:*"))?;
-                    // `*` is the last mail, even if it is before `next`.
-                    let mut uids: Vec<u32> = found.into_iter().filter(|uid| *uid >= next).collect();
-                    uids.sort_unstable();
-                    let more = uids.len() > MAX_LISTED;
-                    uids.truncate(MAX_LISTED);
+                    let (uids, more) = inbox.newer(after)?;
                     let Some(last) = uids.last() else {
                         return Ok("(no new mail)".into());
                     };
@@ -117,8 +137,7 @@ impl Access {
                         let last = inbox.id(*last);
                         format!("[there are more: list those after {last}]")
                     });
-                    let set: Vec<_> = uids.iter().map(u32::to_string).collect();
-                    (inbox.session.uid_fetch(set.join(","), QUERY)?, note)
+                    (inbox.summaries(&uids)?, note)
                 }
                 None if inbox.len == 0 => {
                     let start = inbox.id(0);
@@ -129,19 +148,11 @@ impl Access {
                 None => {
                     let first = inbox.len.saturating_sub(MAX_LISTED as u32) + 1;
                     let note = (first > 1).then(|| "[older mails are not listed]".into());
-                    (inbox.session.fetch(format!("{first}:*"), QUERY)?, note)
+                    let fetches = inbox.session.fetch(format!("{first}:*"), SUMMARY)?;
+                    (inbox.summarize(fetches.iter()), note)
                 }
             };
 
-            let mut mails: Vec<_> = fetches
-                .iter()
-                .filter_map(|fetch| Some((fetch.uid?, fetch.header()?, fetch)))
-                .collect();
-            mails.sort_unstable_by_key(|(uid, ..)| *uid);
-            let mut lines: Vec<String> = mails
-                .into_iter()
-                .map(|(uid, header, fetch)| summary(inbox.id(uid), header, fetch))
-                .collect();
             lines.extend(note);
             Ok(lines.join("\n"))
         })
@@ -202,6 +213,36 @@ impl Inbox {
             return Ok(());
         }
         Err("ids have changed since this one was given: list the latest mails again".into())
+    }
+
+    /// The oldest mails received after this one, and whether there are more.
+    fn newer(&mut self, after: MailId) -> Result<(Vec<u32>, bool), BoxError> {
+        let next = after.uid.saturating_add(1);
+        let found = self.session.uid_search(format!("UID {next}:*"))?;
+        // `*` is the last mail, even if it is before `next`.
+        let mut uids: Vec<u32> = found.into_iter().filter(|uid| *uid >= next).collect();
+        uids.sort_unstable();
+        let more = uids.len() > MAX_LISTED;
+        uids.truncate(MAX_LISTED);
+        Ok((uids, more))
+    }
+
+    fn summaries(&mut self, uids: &[u32]) -> Result<Vec<String>, BoxError> {
+        let set: Vec<_> = uids.iter().map(u32::to_string).collect();
+        let fetches = self.session.uid_fetch(set.join(","), SUMMARY)?;
+        Ok(self.summarize(fetches.iter()))
+    }
+
+    /// Describes mails on a line each, oldest first.
+    fn summarize<'a>(&self, fetches: impl Iterator<Item = &'a Fetch<'a>>) -> Vec<String> {
+        let mut mails: Vec<_> = fetches
+            .filter_map(|fetch| Some((fetch.uid?, fetch.header()?, fetch)))
+            .collect();
+        mails.sort_unstable_by_key(|(uid, ..)| *uid);
+        mails
+            .into_iter()
+            .map(|(uid, header, fetch)| summary(self.id(uid), header, fetch))
+            .collect()
     }
 
     /// Fetches a single mail and reads it with `read`.
@@ -360,6 +401,28 @@ fn cut(text: &str, max: usize) -> String {
     }
 }
 
+pub(super) struct NewMail(pub(super) Mail);
+
+impl Watch for NewMail {
+    fn name(&self) -> &str {
+        "new_mail"
+    }
+
+    fn description(&self) -> &str {
+        "A mail has just been received, whoever sent it. It is given as list_mails does, without \
+         its text."
+    }
+
+    fn look(&self, since: Option<&str>) -> Result<News, BoxError> {
+        let since = since.map(MailId::parse).transpose()?;
+        let (last, text) = self.0.0.news(since)?;
+        Ok(News {
+            position: last.to_string(),
+            text,
+        })
+    }
+}
+
 pub(super) struct ListMails(pub(super) Mail);
 
 impl Skill for ListMails {
@@ -484,6 +547,26 @@ mod tests {
         for id in ["17-60", "17-4294967295"] {
             assert_eq!(fake.run("list_mails", id).unwrap(), "(no new mail)");
         }
+    }
+
+    #[test]
+    fn new_mails_are_told_once() {
+        let look = |mails: &[u32], since: Option<&str>| {
+            let fake = Fake::new(mails.iter().map(|uid| simple(*uid)).collect());
+            let news = fake.mail.unwrap().watch().look(since).unwrap();
+            let count = news.text.map_or(0, |text| text.lines().count());
+            (news.position, count)
+        };
+        assert_eq!(look(&[], None), ("17-0".into(), 0));
+        assert_eq!(look(&[3], Some("17-0")), ("17-3".into(), 1));
+        // Those received before are not new.
+        assert_eq!(look(&[3, 5], None), ("17-5".into(), 0));
+        assert_eq!(look(&[3, 5], Some("17-5")), ("17-5".into(), 0));
+        assert_eq!(look(&[3, 5, 8, 9], Some("17-5")), ("17-9".into(), 2));
+        assert_eq!(look(&[3, 5], Some("16-1")), ("17-5".into(), 0));
+        let many: Vec<u32> = (1..=20).collect();
+        assert_eq!(look(&many, Some("17-0")), ("17-12".into(), 12));
+        assert_eq!(look(&many, Some("17-12")), ("17-20".into(), 8));
     }
 
     #[test]

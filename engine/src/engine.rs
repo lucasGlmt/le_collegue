@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory, MemoryError,
-    Mission, MissionBrief, MissionError, MissionStatus, Report, Skill, SkillInfo, Snapshot,
+    Mission, MissionBrief, MissionError, MissionStatus, Report, SignalInfo, Skill, SkillInfo,
+    Snapshot,
 };
 
 /// Longest message that a human can write, in characters.
@@ -133,6 +134,8 @@ pub struct Engine {
     missions: Box<dyn Fn() -> Vec<MissionBrief> + Send>,
     /// Reads what a colleague knows, whatever the mission.
     shared: Box<dyn Fn(Uuid) -> Memory + Send>,
+    /// Lists what can be followed.
+    signals: Box<dyn Fn() -> Vec<SignalInfo> + Send>,
     /// Tells until when a colleague can't spend anything more, if so.
     budget: Box<dyn Fn(Uuid, SystemTime) -> Option<SystemTime> + Send>,
     brain: Box<dyn Brain>,
@@ -183,6 +186,7 @@ impl Engine {
             colleague: None,
             missions: Box::new(Vec::new),
             shared: Box::new(|_| Memory::default()),
+            signals: Box::new(Vec::new),
             budget: Box::new(|_, _| None),
             brain: Box::new(brain),
             skills: Vec::new(),
@@ -237,6 +241,52 @@ impl Engine {
     pub fn with_shared_memory(mut self, shared: impl Fn(Uuid) -> Memory + Send + 'static) -> Self {
         self.shared = Box::new(shared);
         self
+    }
+
+    /// Lets the agent follow what happens outside: `signals` lists what it can, before
+    /// each decision. The caller must then [tell](Self::signal) it when they happen.
+    pub fn with_signals(mut self, signals: impl Fn() -> Vec<SignalInfo> + Send + 'static) -> Self {
+        self.signals = Box::new(signals);
+        self
+    }
+
+    /// The names of the signals that the agent follows.
+    pub fn followed(&self) -> &[String] {
+        let mut events = self.journal.iter().rev().map(|entry| &entry.event);
+        events
+            .find_map(|event| match event {
+                Event::Followed { signals } => Some(signals.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Tells the agent that something happened. If it follows this signal, it reads it
+    /// at the next tick, even if it was sleeping. Otherwise, or if the mission is not
+    /// active, this does nothing.
+    ///
+    /// An agent waiting for a human, or that reached its [budget](Self::with_budget),
+    /// reads it once it can act again.
+    pub fn signal(&mut self, now: SystemTime, signal: &str, text: impl Into<String>) {
+        let is_followed = self.followed().iter().any(|name| name == signal);
+        if !is_followed || self.mission.status() != MissionStatus::Active {
+            return;
+        }
+        let can_act = match self.state {
+            State::Sleeping { .. } => !self.is_out_of_budget(),
+            State::Idle => true,
+            _ => false,
+        };
+        self.log(
+            now,
+            Event::Signaled {
+                signal: signal.into(),
+                text: text.into(),
+            },
+        );
+        if can_act {
+            self.state = State::Ready;
+        }
     }
 
     /// Limits what the agent spends. Before each decision, `budget` is given the
@@ -679,6 +729,8 @@ impl Engine {
             .filter(|(skill, _)| skill.is_available())
             .map(|(_, info)| info.clone())
             .collect();
+        let signals = (self.signals)();
+        let followed = self.followed().to_vec();
         let decision = self.brain.decide(&Context {
             now,
             colleague: self.colleague.as_ref(),
@@ -688,8 +740,11 @@ impl Engine {
             memory: &self.memory,
             shared: &shared.unwrap_or_default(),
             skills: &skills,
+            signals: &signals,
+            followed: &followed,
             min_sleep: self.limits.min_sleep,
         });
+        let known: Vec<_> = signals.into_iter().map(|signal| signal.name).collect();
 
         match decision {
             Ok(Decision::UseSkill { skill, input }) => {
@@ -739,6 +794,10 @@ impl Engine {
             Ok(Decision::Wait) => {
                 self.log(now, Event::Idled);
                 self.state = State::Idle;
+            }
+            Ok(Decision::Follow { mut signals }) => {
+                signals.retain(|name| known.contains(name));
+                self.log(now, Event::Followed { signals });
             }
             Ok(Decision::SaveNote { title, text }) => {
                 let event = match self.memory.save(now, Author::Agent, &title, &text) {

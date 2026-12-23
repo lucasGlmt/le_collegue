@@ -111,6 +111,10 @@ pub enum Event {
     Slept { until: SystemTime },
     /// The agent has nothing to do until a human writes.
     Idled,
+    /// The agent chose what wakes it up, instead of what it followed before.
+    Followed { signals: Vec<String> },
+    /// Something that the agent follows happened.
+    Signaled { signal: String, text: String },
     /// The mission was given to a colleague, who goes on with what others did.
     Assigned { colleague: String },
     /// The mission was taken away from its colleague.

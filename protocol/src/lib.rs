@@ -362,6 +362,16 @@ pub enum Event {
     },
     /// The agent has nothing to do until a human writes.
     Idled,
+    /// The agent chose what wakes it up, instead of what it followed before.
+    Followed {
+        /// Such as `new_mail`.
+        signals: Vec<String>,
+    },
+    /// Something that the agent follows happened.
+    Signaled {
+        signal: String,
+        text: String,
+    },
     /// The mission was given to a colleague.
     Assigned {
         /// Its name.

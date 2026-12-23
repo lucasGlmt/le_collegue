@@ -313,6 +313,15 @@ event-brain-failed = Échec du modèle
 event-step-limit = Trop d'actions consécutives : pause forcée
 event-slept = En veille jusqu'au { $time }
 event-idled = En attente d'un message
+event-followed = Se réveillera pour : { $signals }
+event-unfollowed = Ne suit plus rien
+event-signaled = Réveil : { $signal }
+signal = { $name ->
+    [new_mail] nouveau mail
+    [event_soon] rendez-vous proche
+    [calendar_changed] agenda modifié
+   *[other] { $name }
+}
 event-assigned = Confiée à { $name }
 event-unassigned = Retirée à son collègue
 event-redefined = Nouvel objectif

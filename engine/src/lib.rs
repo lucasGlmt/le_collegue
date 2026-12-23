@@ -6,6 +6,7 @@
 //! - a [`Mission`] is an objective given to it, with a guarded lifecycle;
 //! - a [`Skill`] is something it can do;
 //! - a [`Brain`] decides what to do next;
+//! - a [`Watch`] looks for what it can react to;
 //! - an [`Engine`] ties them together: it wakes up, asks the brain, runs skills,
 //!   logs everything in a journal and goes back to sleep;
 //! - a [`Memory`] holds the notes it always keeps in mind;
@@ -43,6 +44,7 @@ pub mod memory;
 pub mod mission;
 pub mod skill;
 pub mod snapshot;
+pub mod watch;
 
 pub use brain::{Brain, Context, Decision, MissionBrief};
 pub use colleague::{Colleague, ColleagueError, MAX_INSTRUCTIONS};
@@ -52,6 +54,7 @@ pub use memory::{Author, Memory, MemoryError, Note};
 pub use mission::{Mission, MissionError, MissionStatus};
 pub use skill::{Skill, SkillInfo};
 pub use snapshot::Snapshot;
+pub use watch::{News, SignalInfo, Watch};
 
 /// Any error, as returned by skills and brains.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

@@ -503,7 +503,9 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
         | Event::NoteDeleted { .. }
         | Event::NoteRejected { .. }
         | Event::Slept { .. }
-        | Event::Idled => None,
+        | Event::Idled
+        | Event::Followed { .. }
+        | Event::Signaled { .. } => None,
         Event::SkillSucceeded { .. }
         | Event::SkillFailed { .. }
         | Event::ApprovalRequested { .. }

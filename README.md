@@ -224,6 +224,18 @@ Tes collègues peuvent consulter ton agenda (« je suis libre quand jeudi ? ») 
 
 Supprime ensuite le fichier : il donne accès à l'agenda. La clé est enregistrée dans la base du serveur. Le titre, le lieu et l'heure des événements consultés sont envoyés au fournisseur du modèle. Les collègues n'invitent personne, et ne modifient ni ne suppriment rien. Les heures sont celles du serveur (`TZ`).
 
+### Réveils
+
+Un agent choisit quand il se réveille. Il peut aussi suivre des signaux : le serveur regarde chaque minute s'il y a du nouveau, sans rien demander au LLM, et ne réveille que les agents concernés. Il suffit de le demander à un collègue : « préviens-moi quand Paul m'écrit », « prépare-moi un point avant chaque rendez-vous ».
+
+| Signal | Quand |
+|---|---|
+| `new_mail` | un mail arrive dans la boîte de réception, si un compte mail est configuré |
+| `event_soon` | un événement de l'agenda commence dans moins de 30 minutes |
+| `calendar_changed` | un événement des 3 prochains mois est ajouté, modifié ou supprimé par quelqu'un d'autre qu'un collègue |
+
+Ce qui arrive pendant que le serveur est arrêté est signalé à son redémarrage. Chaque signal suivi coûte au moins une demande au LLM : un agent qui suit les mails se réveille à chaque arrivée, même pour une publicité.
+
 ### Dépenses
 
 L'API note ce que consomme chaque demande au LLM, et l'estime en dollars d'après les prix publiés du modèle. L'app l'affiche dans « Administration » : par jour, par collègue et par mission.

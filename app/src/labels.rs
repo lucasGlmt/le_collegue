@@ -168,6 +168,16 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         Event::OutOfBudget { until } => (out_of_budget(*until), vec![]),
         Event::Slept { until } => (tr!("event-slept", time = time(*until)), vec![]),
         Event::Idled => (tr!("event-idled"), vec![]),
+        Event::Followed { signals } if signals.is_empty() => (tr!("event-unfollowed"), vec![]),
+        Event::Followed { signals } => {
+            let names: Vec<_> = signals.iter().map(|name| signal(name)).collect();
+            let title = tr!("event-followed", signals = names.join(", "));
+            (title, vec![])
+        }
+        Event::Signaled { signal, text } => {
+            let title = tr!("event-signaled", signal = self::signal(signal));
+            (title, vec![text])
+        }
         Event::Assigned { colleague } => (tr!("event-assigned", name = colleague.as_str()), vec![]),
         Event::Unassigned => (tr!("event-unassigned"), vec![]),
         Event::Redefined { objective } => (tr!("event-redefined"), vec![objective]),
@@ -188,6 +198,10 @@ pub fn activity(event: &Event) -> String {
 /// Those that are not known here keep their name.
 fn skill(name: &str) -> String {
     tr!("skill", name = name)
+}
+
+fn signal(name: &str) -> String {
+    tr!("signal", name = name)
 }
 
 /// Names a mission in a few words.

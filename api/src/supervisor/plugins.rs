@@ -14,9 +14,9 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use ::plugins::{
-    Answer, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem, Tool,
+    Answer, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem, Signal, Tool,
 };
-use engine::{BoxError, Channel, Event, MissionStatus, Skill};
+use engine::{BoxError, Channel, Event, MissionStatus, SignalInfo, Skill};
 use protocol::{PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
 use store::Store;
@@ -90,6 +90,22 @@ impl Plugins {
         for (_, runner) in lock(&self.running).drain() {
             runner.is_stopped.store(true, Ordering::Release);
         }
+    }
+
+    /// What the plugins that are set up look at.
+    pub(super) fn watches(&self) -> Vec<PluginWatch> {
+        let running = lock(&self.running);
+        let mut watches = Vec::new();
+        // Always in the same order.
+        for plugin in &self.all {
+            if let Some(runner) = running.get(&plugin.manifest().id) {
+                watches.extend(plugin.signals().into_iter().map(|signal| PluginWatch {
+                    runner: Arc::clone(runner),
+                    signal,
+                }));
+            }
+        }
+        watches
     }
 
     /// Describes all plugins.
@@ -715,6 +731,48 @@ impl Supervisor {
             }
         }
         skills
+    }
+}
+
+/// Looks for a signal of a plugin.
+pub(super) struct PluginWatch {
+    runner: Arc<Runner>,
+    signal: Signal,
+}
+
+impl PluginWatch {
+    pub(super) fn info(&self) -> SignalInfo {
+        SignalInfo {
+            name: self.signal.name.clone(),
+            description: self.signal.description.clone(),
+        }
+    }
+
+    /// Finds what happened since this position.
+    pub(super) fn find(&self, since: Option<&str>) -> Result<engine::News, BoxError> {
+        let Runner { plugin, host, .. } = &*self.runner;
+        let news = plugin.look(host, &self.signal.name, since);
+        let news = news.map_err(|error| error.to_string())?;
+        Ok(engine::News {
+            position: news.position,
+            text: news.text,
+        })
+    }
+
+    /// Where it stopped last time.
+    pub(super) fn position(&self) -> Result<Option<String>, BoxError> {
+        let position = self.runner.host.load(&self.key());
+        Ok(position.map_err(|error| error.to_string())?)
+    }
+
+    /// Fails if the plugin was stopped in the meantime.
+    pub(super) fn remember(&self, position: &str) -> Result<(), BoxError> {
+        let saved = self.runner.host.save(&self.key(), position);
+        Ok(saved.map_err(|error| error.to_string())?)
+    }
+
+    fn key(&self) -> String {
+        format!("signal-{}", self.signal.name)
     }
 }
 

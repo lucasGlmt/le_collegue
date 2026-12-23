@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::i18n::{problem, text};
-use crate::{Answer, Google, Host, Manifest, Plugin, Problem, Setting, Tool};
+use crate::{Answer, Google, Host, Manifest, News, Plugin, Problem, Setting, Signal, Tool};
 
 const EVENTS: &str = "https://www.googleapis.com/calendar/v3/calendars/{calendar}/events";
 /// How many events are listed at once.
@@ -17,6 +17,15 @@ const MAX_EVENTS: usize = 250;
 /// The longest period that is listed, in days.
 const MAX_DAYS: i32 = 92;
 
+/// How long before events colleagues are told, in minutes.
+const SOON: i64 = 30;
+/// How many changes are told at once.
+const MAX_CHANGES: usize = 20;
+/// How far Google can look for changes is limited, to less than a month.
+const MAX_LOOK_BACK: i64 = 7 * 24;
+
+const EVENT_SOON: &str = "event_soon";
+const CHANGED: &str = "calendar_changed";
 const LIST: &str = "list_events";
 const ADD: &str = "add_event";
 
@@ -39,14 +48,30 @@ struct Events {
 
 #[derive(Deserialize)]
 struct Event {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    status: String,
     summary: Option<String>,
     location: Option<String>,
+    /// Missing from some deleted events, as the end.
+    #[serde(default)]
     start: Moment,
+    #[serde(default)]
     end: Moment,
+    created: Option<Timestamp>,
+    updated: Option<Timestamp>,
+    creator: Option<Person>,
+}
+
+#[derive(Deserialize)]
+struct Person {
+    #[serde(default)]
+    email: String,
 }
 
 /// A day, or a time.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Moment {
     date: Option<Date>,
@@ -78,8 +103,19 @@ fn read(host: &dyn Host, answer: Answer) -> Result<Value, Problem> {
 }
 
 fn list(host: &dyn Host, from: Timestamp, to: Timestamp, max: usize) -> Result<Events, Problem> {
+    find(host, from, to, max, "")
+}
+
+/// Same as [`list`], with more conditions.
+fn find(
+    host: &dyn Host,
+    from: Timestamp,
+    to: Timestamp,
+    max: usize,
+    more: &str,
+) -> Result<Events, Problem> {
     let url = format!(
-        "{EVENTS}?singleEvents=true&orderBy=startTime&maxResults={max}&timeMin={from}&timeMax={to}"
+        "{EVENTS}?singleEvents=true&orderBy=startTime&maxResults={max}&timeMin={from}&timeMax={to}{more}"
     );
     let answer = host.get(&url)?;
     Ok(serde_json::from_value(read(host, answer)?)?)
@@ -191,6 +227,83 @@ fn list_events(host: &dyn Host, input: &str, now: &ZonedDateTime) -> Result<Stri
         lines.push("There are more: ask for fewer days.".into());
     }
     Ok(lines.join("\n"))
+}
+
+/// The events that are about to start. The position lists those already told.
+fn soon(host: &dyn Host, since: Option<&str>, now: &ZonedDateTime) -> Result<News, Problem> {
+    let from = now.timestamp();
+    let events = list(host, from, from + Span::new().minutes(SOON), MAX_EVENTS)?;
+    let known: Vec<String> = match since {
+        Some(since) => serde_json::from_str(since)?,
+        None => Vec::new(),
+    };
+    let mut told = Vec::new();
+    let mut lines = Vec::new();
+    for event in &events.items {
+        // Neither whole days nor what has already started.
+        let Some(start) = event.start.date_time.filter(|start| *start > from) else {
+            continue;
+        };
+        // Told again if it moves.
+        let key = format!("{} {start}", event.id);
+        if !known.contains(&key) {
+            lines.push(describe(event, now.time_zone()));
+        }
+        told.push(key);
+    }
+    Ok(News {
+        position: serde_json::to_string(&told)?,
+        text: (!lines.is_empty()).then(|| lines.join("\n")),
+    })
+}
+
+/// The events added, changed or deleted by someone else than colleagues. The position
+/// is the time of the last change.
+fn changes(host: &dyn Host, since: Option<&str>, now: &ZonedDateTime) -> Result<News, Problem> {
+    let from = now.timestamp();
+    let Some(since) = since else {
+        return Ok(News {
+            position: from.to_string(),
+            text: None,
+        });
+    };
+    let since: Timestamp = since.parse()?;
+    let since = since.max(from - Span::new().hours(MAX_LOOK_BACK));
+    let to = from + Span::new().hours(i64::from(MAX_DAYS) * 24);
+    let more = format!("&showDeleted=true&updatedMin={since}");
+    let events = find(host, from, to, MAX_EVENTS, &more)?;
+
+    let account = host.account()?;
+    let mut last = since;
+    let mut lines = Vec::new();
+    for event in &events.items {
+        let Some(updated) = event.updated.filter(|updated| *updated > since) else {
+            continue;
+        };
+        last = last.max(updated);
+        // Added by a colleague, and not changed since.
+        let is_own = event.creator.as_ref().is_some_and(|by| by.email == account)
+            && event.status != "cancelled"
+            && event
+                .created
+                .is_some_and(|created| updated.duration_since(created).as_secs() < 5);
+        if is_own {
+            continue;
+        }
+        let what = match event.status.as_str() {
+            "cancelled" => "deleted",
+            _ => "added or changed",
+        };
+        lines.push(format!("{what} {}", describe(event, now.time_zone())));
+    }
+    if lines.len() > MAX_CHANGES {
+        lines.truncate(MAX_CHANGES);
+        lines.push("There are more: list the events to see them.".into());
+    }
+    Ok(News {
+        position: last.to_string(),
+        text: (!lines.is_empty()).then(|| lines.join("\n")),
+    })
 }
 
 /// The event described by the agent, as Google wants it.
@@ -336,6 +449,32 @@ impl Plugin for Calendar {
         ]
     }
 
+    fn signals(&self) -> Vec<Signal> {
+        vec![
+            Signal {
+                name: EVENT_SOON.into(),
+                description: format!(
+                    "An event of the calendar of the human starts in less than {SOON} minutes."
+                ),
+            },
+            Signal {
+                name: CHANGED.into(),
+                description: "Events of the next 3 months were just added, changed or deleted in \
+                              the calendar of the human, by them or by those who invite them."
+                    .into(),
+            },
+        ]
+    }
+
+    fn look(&self, host: &dyn Host, signal: &str, since: Option<&str>) -> Result<News, Problem> {
+        let now = ZonedDateTime::now();
+        match signal {
+            EVENT_SOON => soon(host, since, &now),
+            CHANGED => changes(host, since, &now),
+            _ => Err(invalid("unknown signal")),
+        }
+    }
+
     fn check(&self, tool: &str, input: &str) -> Result<(), Problem> {
         match tool {
             ADD => new_event(input, &TimeZone::system()).map(drop),
@@ -461,6 +600,93 @@ mod tests {
         ] {
             assert!(list_events(&host, wrong, &now()).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn events_about_to_start_are_told_once() {
+        let event = |id: &str, start: &str| {
+            json!({
+                "id": id,
+                "summary": id,
+                "start": { "dateTime": start },
+                "end": { "dateTime": "2026-12-23T22:00:00Z" },
+            })
+        };
+        let look = |items: &[Value], since: Option<&str>| {
+            let host = Fake::new(200, json!({ "items": items }));
+            let news = soon(&host, since, &now()).unwrap();
+            let asked = host.asked.borrow()[0].0.clone();
+            assert!(asked.contains("timeMin=2026-12-23T20:00:00Z&timeMax=2026-12-23T20:30:00Z"));
+            news
+        };
+        let started = event("started", "2026-12-23T19:50:00Z");
+        let day = json!({ "start": { "date": "2026-12-23" }, "end": { "date": "2026-12-24" } });
+        let first = event("a", "2026-12-23T20:20:00Z");
+        let news = look(&[started, day, first.clone()], None);
+        let text = news.text.unwrap();
+        assert_eq!(text, "- Wed 2026-12-23 21:20 to 23:00: a");
+
+        let again = look(std::slice::from_ref(&first), Some(&news.position));
+        assert_eq!((again.text, &again.position), (None, &news.position));
+        let second = look(
+            &[first, event("b", "2026-12-23T20:25:00Z")],
+            Some(&news.position),
+        );
+        assert!(second.text.unwrap().ends_with("23:00: b"));
+        // It is told again once moved.
+        let moved = look(
+            &[event("a", "2026-12-23T20:25:00Z")],
+            Some(&second.position),
+        );
+        assert!(moved.text.is_some());
+    }
+
+    #[test]
+    fn changes_made_by_others_are_told_once() {
+        let event = |name: &str, creator: &str, updated: &str, status: &str| {
+            json!({
+                "id": name,
+                "summary": name,
+                "status": status,
+                "created": "2026-12-23T19:00:00Z",
+                "updated": updated,
+                "creator": { "email": creator },
+                "start": { "date": "2026-12-25" },
+                "end": { "date": "2026-12-26" },
+            })
+        };
+        let items = json!({ "items": [
+            event("known", "bob@example.com", "2026-12-23T18:00:00Z", "confirmed"),
+            event("own", "ada@example.com", "2026-12-23T19:00:00.5Z", "confirmed"),
+            event("own moved", "ada@example.com", "2026-12-23T19:10:00Z", "confirmed"),
+            event("new", "bob@example.com", "2026-12-23T19:00:00Z", "confirmed"),
+            event("gone", "bob@example.com", "2026-12-23T19:30:00Z", "cancelled"),
+            { "id": "bare", "status": "cancelled", "updated": "2026-12-23T19:20:00Z" },
+        ]});
+        let host = Fake::new(200, items);
+        let start = changes(&host, None, &now()).unwrap();
+        assert_eq!(start.text, None);
+        assert_eq!(start.position, "2026-12-23T20:00:00Z");
+        assert!(host.asked.borrow().is_empty());
+
+        let news = changes(&host, Some("2026-12-23T18:00:00Z"), &now()).unwrap();
+        assert_eq!(
+            news.text.unwrap(),
+            "added or changed - Fri 2026-12-25 all day: own moved\n\
+             added or changed - Fri 2026-12-25 all day: new\n\
+             deleted - Fri 2026-12-25 all day: gone\n\
+             deleted - unknown time: (no title)"
+        );
+        assert_eq!(news.position, "2026-12-23T19:30:00Z");
+        let again = changes(&host, Some(&news.position), &now()).unwrap();
+        assert_eq!((again.text, again.position), (None, news.position));
+
+        changes(&host, Some("2026-01-01T00:00:00Z"), &now()).unwrap();
+        let asked = host.asked.borrow().last().unwrap().0.clone();
+        assert!(
+            asked.ends_with("&showDeleted=true&updatedMin=2026-12-16T20:00:00Z"),
+            "{asked}"
+        );
     }
 
     #[test]
