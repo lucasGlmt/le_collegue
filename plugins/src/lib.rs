@@ -15,6 +15,7 @@ mod calendar;
 mod google;
 mod i18n;
 mod network;
+mod rich;
 mod telegram;
 
 use std::error::Error;
@@ -171,6 +172,16 @@ pub trait Messenger: Send + Sync {
     ///
     /// Any failure. This is tried again later.
     fn tell(&self, host: &dyn Host, text: &Text, thread: Option<&str>) -> Result<(), Problem>;
+
+    /// Shows for about 5 seconds, or until the next message, that a colleague is
+    /// writing. By default, this does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is ignored, as nothing is lost.
+    fn show_writing(&self, _host: &dyn Host) -> Result<(), Problem> {
+        Ok(())
+    }
 }
 
 /// What a colleague writes to the human.

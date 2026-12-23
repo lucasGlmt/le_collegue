@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::i18n::{problem, text};
-use crate::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Setting};
+use crate::rich::Rich;
+use crate::{Answer, Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Setting};
 
 /// How long Telegram waits for messages before answering, in seconds.
 const WAIT: u64 = 25;
@@ -77,8 +78,18 @@ struct Chat {
 
 /// Calls a method of the API.
 fn call(host: &dyn Host, method: &str, body: &Value) -> Result<Value, Problem> {
-    let url = format!("https://api.telegram.org/bot{{token}}/{method}");
-    let mut answer = host.post(&url, body)?;
+    read(ask(host, method, body)?)
+}
+
+fn ask(host: &dyn Host, method: &str, body: &Value) -> Result<Answer, Problem> {
+    host.post(
+        &format!("https://api.telegram.org/bot{{token}}/{method}"),
+        body,
+    )
+}
+
+/// The result of a call.
+fn read(mut answer: Answer) -> Result<Value, Problem> {
     if answer.body["ok"] == true {
         return Ok(answer.body["result"].take());
     }
@@ -99,13 +110,21 @@ fn bot(host: &dyn Host) -> Result<String, Problem> {
     Ok(bot.username)
 }
 
-fn write(host: &dyn Host, chat: i64, text: &str, thread: Option<&str>) -> Result<(), Problem> {
-    for part in parts(text) {
-        let sent = call(
-            host,
-            "sendMessage",
-            &json!({ "chat_id": chat, "text": part }),
-        )?;
+fn write(host: &dyn Host, chat: i64, text: &Rich, thread: Option<&str>) -> Result<(), Problem> {
+    for part in text.parts(MAX_LEN) {
+        let plain = json!({ "chat_id": chat, "text": part.text });
+        let mut answer = if part.entities.is_empty() {
+            ask(host, "sendMessage", &plain)?
+        } else {
+            let mut styled = plain.clone();
+            styled["entities"] = serde_json::to_value(&part.entities)?;
+            ask(host, "sendMessage", &styled)?
+        };
+        // Its style must not prevent a message from being read.
+        if answer.status == 400 && !part.entities.is_empty() {
+            answer = ask(host, "sendMessage", &plain)?;
+        }
+        let sent = read(answer)?;
         if let Some(thread) = thread {
             let sent: Replied = serde_json::from_value(sent)?;
             let id = sent.message_id;
@@ -145,8 +164,11 @@ fn thread(host: &dyn Host, message: i64) -> Result<Thread, Problem> {
 
 /// Writes a text of the program, in the language of the human.
 fn tell(host: &dyn Host, chat: i64, text: &Text, thread: Option<&str>) -> Result<(), Problem> {
-    let language = host.load(LANGUAGE)?.unwrap_or_default();
-    write(host, chat, text.get(&language), thread)
+    write(host, chat, &Rich::plain(text.get(&language(host)?)), thread)
+}
+
+fn language(host: &dyn Host) -> Result<String, Problem> {
+    Ok(host.load(LANGUAGE)?.unwrap_or_default())
 }
 
 /// Remembers the language of the human, if it changed.
@@ -167,23 +189,6 @@ fn learn_language(host: &dyn Host, message: &Message) -> Result<(), Problem> {
 
 fn linked_chat(host: &dyn Host) -> Result<Option<i64>, Problem> {
     Ok(host.load(CHAT)?.map(|chat| chat.parse()).transpose()?)
-}
-
-/// Cuts what is too long for a message.
-fn parts(text: &str) -> Vec<String> {
-    let mut parts = vec![String::new()];
-    let mut len = 0;
-    for c in text.chars() {
-        if len + c.len_utf16() > MAX_LEN {
-            parts.push(String::new());
-            len = 0;
-        }
-        len += c.len_utf16();
-        parts.last_mut().expect("never empty").push(c);
-    }
-    // Telegram refuses blank messages.
-    parts.retain(|part| !part.trim().is_empty());
-    parts
 }
 
 impl Plugin for Telegram {
@@ -314,16 +319,25 @@ impl Messenger for Telegram {
             thread,
         } = *message;
         let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
-        let text = match thread {
+        let rich = Rich::markdown(text);
+        let text = rich.text.as_str();
+        let whole = match thread {
             Some(_) => text!("telegram-from-private", author = author, text = text),
             None => text!("telegram-from", author = author, text = text),
         };
-        tell(host, chat, &text, thread)
+        let rich = rich.within(whole.get(&language(host)?));
+        write(host, chat, &rich, thread)
     }
 
     fn tell(&self, host: &dyn Host, text: &Text, thread: Option<&str>) -> Result<(), Problem> {
         let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
         tell(host, chat, text, thread)
+    }
+
+    fn show_writing(&self, host: &dyn Host) -> Result<(), Problem> {
+        let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
+        let body = json!({ "chat_id": chat, "action": "typing" });
+        call(host, "sendChatAction", &body).map(|_| ())
     }
 }
 
@@ -333,7 +347,6 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
 
     use super::*;
-    use crate::Answer;
 
     /// Answers with what was planned, and remembers what it was asked.
     #[derive(Default)]
@@ -343,7 +356,10 @@ mod tests {
         sent: RefCell<Vec<(i64, String)>>,
         last: Cell<i64>,
         last_message: Cell<i64>,
+        /// Those of the messages.
+        entities: RefCell<Vec<Value>>,
         refuses: bool,
+        refuses_style: bool,
     }
 
     impl Host for Fake {
@@ -373,11 +389,22 @@ mod tests {
                         .retain(|update| update["update_id"].as_i64() >= body["offset"].as_i64());
                     updates.iter().cloned().collect()
                 }
+                "sendMessage" if self.refuses_style && !body["entities"].is_null() => {
+                    return Ok(Answer {
+                        status: 400,
+                        body: json!({ "ok": false, "description": "Bad Request" }),
+                    });
+                }
                 "sendMessage" => {
+                    self.entities.borrow_mut().push(body["entities"].clone());
                     let text = body["text"].as_str().unwrap().to_owned();
                     let chat = body["chat_id"].as_i64().unwrap();
                     self.sent.borrow_mut().push((chat, text));
                     json!({ "message_id": self.next_message() })
+                }
+                "sendChatAction" => {
+                    assert_eq!(*body, json!({ "chat_id": 7, "action": "typing" }));
+                    json!(true)
                 }
                 _ => panic!("{method}"),
             };
@@ -559,17 +586,35 @@ mod tests {
     }
 
     #[test]
-    fn long_messages_are_cut() {
-        assert_eq!(parts("court"), ["court"]);
-        assert!(parts("  ").is_empty());
-        let long = "é🦀".repeat(3000);
-        let parts = parts(&long);
-        assert_eq!(parts.len(), 3);
-        assert!(
-            parts
-                .iter()
-                .all(|part| part.encode_utf16().count() <= MAX_LEN)
-        );
-        assert_eq!(parts.concat(), long);
+    fn writing_is_shown_once_linked() {
+        let host = Fake::default();
+        assert!(Telegram.show_writing(&host).is_err());
+        host.save(CHAT, "7").unwrap();
+        Telegram.show_writing(&host).unwrap();
+        assert!(host.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn messages_of_colleagues_are_formatted() {
+        let host = Fake::default();
+        host.save(CHAT, "7").unwrap();
+        let text = "**Devis** : [voir](https://a.fr)";
+        Telegram.send(&host, &from_ada(text, Some("ada"))).unwrap();
+        assert_eq!(host.sent.borrow()[0].1, "Ada, in private: Devis : voir");
+        let entities = json!([
+            { "type": "bold", "offset": 17, "length": 5 },
+            { "type": "text_link", "offset": 25, "length": 4, "url": "https://a.fr" },
+        ]);
+        assert_eq!(*host.entities.borrow(), [entities]);
+
+        // Better without its style than not at all.
+        let host = Fake {
+            refuses_style: true,
+            ..Fake::default()
+        };
+        host.save(CHAT, "7").unwrap();
+        Telegram.send(&host, &from_ada(text, None)).unwrap();
+        assert_eq!(host.sent.borrow()[0].1, "Ada: Devis : voir");
+        assert_eq!(*host.entities.borrow(), [Value::Null]);
     }
 }

@@ -625,6 +625,19 @@ mod tests {
     }
 
     #[gpui::test]
+    fn replies_are_seen_coming(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        let mut is_replying = |channel| {
+            click(cx, channel);
+            cx.debug_bounds("replying").is_some()
+        };
+        assert!(!is_replying("channel-1"));
+        assert!(is_replying("channel-2"));
+        // It waits for an approval.
+        assert!(!is_replying("channel-0"));
+    }
+
+    #[gpui::test]
     fn a_mission_is_opened_from_what_it_reports(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         click(cx, "channel-2");

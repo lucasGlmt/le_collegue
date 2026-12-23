@@ -166,6 +166,9 @@ impl OwnMissions {
     }
 }
 
+/// The name of [`RunMission`]. The first line of its input is the id of the mission.
+pub(super) const RUN: &str = "run_mission";
+
 /// Lets a colleague carry out one of its missions when the human asks for it.
 struct RunMission {
     missions: OwnMissions,
@@ -175,7 +178,7 @@ struct RunMission {
 
 impl Skill for RunMission {
     fn name(&self) -> &str {
-        "run_mission"
+        RUN
     }
 
     fn description(&self) -> &str {

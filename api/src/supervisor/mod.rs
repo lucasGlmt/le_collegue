@@ -395,6 +395,18 @@ impl Supervisor {
         Ok(views.collect())
     }
 
+    /// Those who should get a message of the general channel.
+    fn recipients(&self, text: &str) -> Result<Vec<ColleagueView>, SupervisorError> {
+        let mut colleagues = self.colleagues()?;
+        let is_named = |view: &ColleagueView| protocol::mentions(text, view.colleague.name());
+        if colleagues.iter().any(is_named) {
+            colleagues.retain(is_named);
+        }
+        colleagues
+            .retain(|view| view.conversation.overview.mission.status() == MissionStatus::Active);
+        Ok(colleagues)
+    }
+
     /// Writes to all colleagues, or only to those that are named, such as
     /// `@Ada`. Returns the message and the ids of those who got it: neither the
     /// paused ones, nor those stopped by an error.
@@ -407,13 +419,7 @@ impl Supervisor {
     /// [`SupervisorError::Store`].
     pub fn announce(&self, text: &str) -> Result<(GeneralMessage, Vec<Uuid>), SupervisorError> {
         engine::check_message(text)?;
-        let mut colleagues = self.colleagues()?;
-        let is_named = |view: &ColleagueView| protocol::mentions(text, view.colleague.name());
-        if colleagues.iter().any(is_named) {
-            colleagues.retain(is_named);
-        }
-        colleagues
-            .retain(|view| view.conversation.overview.mission.status() == MissionStatus::Active);
+        let colleagues = self.recipients(text)?;
 
         let at = SystemTime::now();
         self.store().save_announcement(at, text)?;

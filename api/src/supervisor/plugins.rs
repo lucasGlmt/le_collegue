@@ -3,7 +3,8 @@
 //!
 //! A colleague can also notify the human in private. A reply goes to the conversation
 //! with this colleague, whose answers are then sent back too, until the human writes
-//! there from the app.
+//! from the app. The same goes for those who got what the human wrote in the general
+//! channel with a plugin: they may answer in private.
 //!
 //! Other plugins give tools to colleagues, who only see them once they are set up.
 
@@ -11,12 +12,12 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ::plugins::{
     Answer, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem, Signal, Tool,
 };
-use engine::{BoxError, Channel, Event, MissionStatus, SignalInfo, Skill};
+use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
 use protocol::{PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
 use store::Store;
@@ -24,12 +25,16 @@ use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
-use super::{Action, Supervisor, SupervisorError, lock};
+use super::{Action, ColleagueView, Supervisor, SupervisorError, lock, missions};
 
 const MIN_PAUSE: Duration = Duration::from_secs(5);
 const MAX_PAUSE: Duration = Duration::from_secs(60);
 /// How often a pause checks whether the plugin is stopped.
 const PAUSE_STEP: Duration = Duration::from_millis(200);
+/// How often it is checked whether a colleague prepares a reply.
+const WRITING_CHECK: Duration = Duration::from_millis(500);
+/// How long before showing it again: a bit less than what plugins show it for.
+const WRITING_PAUSE: Duration = Duration::from_secs(4);
 /// How many messages are looked at to find the new ones.
 const LAST_MESSAGES: usize = 200;
 /// How many entries of a conversation are read at once.
@@ -265,6 +270,12 @@ impl Supervisor {
                 receiver.receive(messenger);
             }
         });
+        let writer = Arc::clone(&runner);
+        thread::spawn(move || {
+            if let Some(messenger) = writer.plugin.messenger() {
+                writer.show_writing(messenger);
+            }
+        });
         let started = SystemTime::now();
         thread::spawn(move || {
             if let Some(messenger) = runner.plugin.messenger() {
@@ -294,8 +305,8 @@ fn check(manifest: &Manifest, settings: &Settings) -> Result<(), SupervisorError
     Ok(())
 }
 
-/// A plugin at work. A messenger has two threads: one waits for messages, the other
-/// sends them.
+/// A plugin at work. A messenger has three threads: one waits for messages, another
+/// sends them, and the last one shows that some are coming.
 struct Runner {
     supervisor: Weak<Supervisor>,
     plugin: Arc<dyn Plugin>,
@@ -314,6 +325,10 @@ struct Followed {
     seen: usize,
     /// What the human wrote with the plugin, and is not yet read in the journal.
     written: VecDeque<String>,
+    /// The missions that were asked something since then, and did not answer yet.
+    asked: HashSet<Uuid>,
+    /// Whether the last message that the human wrote has no reply yet.
+    is_unanswered: bool,
 }
 
 /// Something to send from a conversation.
@@ -389,9 +404,7 @@ impl Runner {
             }
             let is_heard = match &thread {
                 Some(thread) => self.hear_in_private(&supervisor, thread, &text),
-                None => supervisor
-                    .announce(&text)
-                    .map(|(_, recipients)| !recipients.is_empty()),
+                None => self.hear_in_general(&supervisor, &text),
             };
             let problem = match is_heard {
                 Ok(true) => continue,
@@ -402,6 +415,46 @@ impl Runner {
             messenger.tell(&self.host, &problem, thread.as_deref())?;
         }
         Ok(())
+    }
+
+    /// Writes to all colleagues, and follows the conversations of those who get it.
+    /// Returns whether there are some.
+    fn hear_in_general(
+        &self,
+        supervisor: &Supervisor,
+        text: &str,
+    ) -> Result<bool, SupervisorError> {
+        engine::check_message(text)?;
+        // Before writing: the answers may come at once.
+        let recipients = supervisor.recipients(text)?;
+        for view in &recipients {
+            self.follow(view, text);
+        }
+        let heard = supervisor.announce(text).map(|(_, heard)| heard);
+        for view in &recipients {
+            let id = view.colleague.id();
+            if !heard.as_ref().is_ok_and(|heard| heard.contains(&id)) {
+                lock(&self.followed).remove(&view.conversation.overview.mission.id());
+            }
+        }
+        Ok(!heard?.is_empty())
+    }
+
+    /// Follows a conversation, where the human is about to write this.
+    fn follow(&self, view: &ColleagueView, written: &str) {
+        let overview = &view.conversation.overview;
+        lock(&self.followed)
+            .entry(overview.mission.id())
+            .or_insert_with(|| Followed {
+                colleague: view.colleague.id(),
+                author: view.colleague.name().to_owned(),
+                seen: overview.journal_len,
+                written: VecDeque::new(),
+                asked: HashSet::new(),
+                is_unanswered: false,
+            })
+            .written
+            .push_back(written.to_owned());
     }
 
     /// Writes to a colleague in private, and follows the conversation from there.
@@ -421,23 +474,14 @@ impl Runner {
             Err(SupervisorError::UnknownColleague(_)) => return Ok(false),
             Err(error) => return Err(error),
         };
-        let overview = view.conversation.overview;
+        let overview = &view.conversation.overview;
         if overview.mission.status() != MissionStatus::Active || !view.conversation.running {
             return Ok(false);
         }
 
         // Before writing: the answer may come at once.
         let id = overview.mission.id();
-        lock(&self.followed)
-            .entry(id)
-            .or_insert_with(|| Followed {
-                colleague,
-                author: view.colleague.name().to_owned(),
-                seen: overview.journal_len,
-                written: VecDeque::new(),
-            })
-            .written
-            .push_back(text.clone());
+        self.follow(&view, &text);
         let say = Action::Say {
             text,
             channel: Channel::Private,
@@ -500,6 +544,13 @@ impl Runner {
 
         let mut news = Vec::new();
         for entry in entries {
+            if matches!(
+                entry.event,
+                Event::AgentSaid { .. } | Event::Idled | Event::Slept { .. }
+            ) {
+                // Resting without a word is an answer too.
+                known.is_unanswered = false;
+            }
             match entry.event {
                 Event::AgentSaid {
                     text,
@@ -507,21 +558,76 @@ impl Runner {
                 }
                 | Event::HumanAsked { question: text } => news.push(News::Said(text)),
                 Event::ApprovalRequested { .. } => news.push(News::NeedsApproval),
-                Event::HumanSaid {
-                    text,
-                    channel: Channel::Private,
-                } => {
+                Event::SkillSucceeded { skill, input, .. } if skill == missions::RUN => {
+                    let mission = input.lines().next().unwrap_or_default();
+                    known.asked.extend(mission.trim().parse::<Uuid>());
+                }
+                // What they say otherwise stays in the app: they can notify the human.
+                Event::MissionReported {
+                    mission, report, ..
+                } if known.asked.contains(&mission) => {
+                    let answer = match report {
+                        Report::Said { text }
+                        | Report::Asked { question: text }
+                        | Report::Completed { summary: text } => text,
+                        Report::NeedsApproval { .. } => {
+                            news.push(News::NeedsApproval);
+                            continue;
+                        }
+                        Report::OutOfBudget { .. } => continue,
+                    };
+                    known.asked.remove(&mission);
+                    news.push(News::Said(answer));
+                }
+                Event::HumanSaid { text, .. } => {
                     if known.written.front() != Some(&text) {
                         // The human is back in the app.
                         followed.remove(&conversation);
                         break;
                     }
                     known.written.pop_front();
+                    known.is_unanswered = true;
                 }
                 _ => {}
             }
         }
         Some((colleague, author, news))
+    }
+
+    /// Shows that a colleague is writing while it prepares a reply.
+    fn show_writing(&self, messenger: &dyn Messenger) {
+        let mut shown: Option<Instant> = None;
+        while !self.is_stopped() {
+            thread::sleep(WRITING_CHECK);
+            if shown.is_some_and(|shown| shown.elapsed() < WRITING_PAUSE) || !self.is_replying() {
+                continue;
+            }
+            if let Err(error) = messenger.show_writing(&self.host) {
+                tracing::debug!(%error, "can't show that a colleague is writing");
+            }
+            shown = Some(Instant::now());
+        }
+    }
+
+    /// Whether a colleague, or a mission that it asked, works on a reply to what the
+    /// human wrote with the plugin.
+    fn is_replying(&self) -> bool {
+        let mut concerned = Vec::new();
+        for (conversation, known) in &*lock(&self.followed) {
+            concerned.extend(known.is_unanswered.then_some(*conversation));
+            concerned.extend(&known.asked);
+        }
+        if concerned.is_empty() {
+            return false;
+        }
+        let Some(supervisor) = self.supervisor.upgrade() else {
+            return false;
+        };
+        concerned.into_iter().any(|id| {
+            supervisor
+                .mission(id)
+                .is_ok_and(|view| view.running && view.overview.state == State::Ready)
+        })
     }
 
     /// Sends what colleagues write from now on.
@@ -667,8 +773,8 @@ impl Supervisor {
             description: format!(
                 "Sends a message to the human on their phone, through {}. Use it when they ask to \
                  be notified or told there, or if something can't wait for them to open the app. \
-                 The input is the message, in plain text without Markdown: it must be clear on \
-                 its own. Your name is added to it. If they reply there, you get it in your \
+                 The input is the message, clear on its own. Simple Markdown is shown: bold, \
+                 lists, links, but no tables. Your name is added to it. If they reply there, you get it in your \
                  private conversation with them, and what you write in it is sent there too.",
                 names.join(" or ")
             ),

@@ -207,9 +207,9 @@ Le canal Général peut aussi vivre dans une conversation avec un bot Telegram :
 2. Dans l'app, Administration > Connecteurs > Telegram > « Configurer… » : colle la clé, « Tester », puis « Enregistrer »
 3. Clique sur « Relier », puis sur Démarrer dans Telegram
 
-Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répondent t'est envoyé. Ils peuvent aussi t'y prévenir directement, depuis une conversation privée ou une mission : « chaque matin, envoie-moi la météo sur Telegram ».
+Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répondent t'est envoyé, même s'ils le font en privé ou après avoir interrogé une mission. Ils peuvent aussi t'y prévenir directement, depuis une conversation privée ou une mission : « chaque matin, envoie-moi la météo sur Telegram ».
 
-Pour écrire à un seul collègue, réponds à l'un de ses messages marqués « en privé », avec le geste « Répondre » de Telegram. Ta réponse arrive dans votre conversation privée, et la suite t'est envoyée sur Telegram jusqu'à ce que tu lui écrives depuis l'app. Un message écrit sans répondre va dans Général, donc à tous.
+Pour écrire à un seul collègue, réponds à l'un de ses messages marqués « en privé », avec le geste « Répondre » de Telegram. Ta réponse arrive dans votre conversation privée, et la suite t'est envoyée sur Telegram jusqu'à ce que tu écrives depuis l'app. Un message écrit sans répondre va dans Général, donc à tous.
 
 Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
 

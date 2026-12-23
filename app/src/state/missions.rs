@@ -72,8 +72,12 @@ impl Missions {
 
     /// The objective of a mission, if it is known.
     pub fn objective(&self, id: Uuid) -> Option<&str> {
+        Some(&self.mission(id)?.objective)
+    }
+
+    pub fn mission(&self, id: Uuid) -> Option<&Mission> {
         let mut missions = self.missions.iter().flatten();
-        Some(&missions.find(|mission| mission.id == id)?.objective)
+        missions.find(|mission| mission.id == id)
     }
 
     /// Number of missions that wait for the human.

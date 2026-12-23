@@ -191,6 +191,14 @@ impl Demo {
         });
         world.members[2].conversation.log(event);
 
+        // She never ends replying.
+        let conversation = &mut world.members[2].conversation;
+        conversation.log(Event::HumanSaid {
+            text: "Et quoi de neuf côté compilateur ?".into(),
+            channel: Channel::Private,
+        });
+        conversation.mission.state = State::Ready;
+
         let mission = world.add(marcel, "Trie les factures du dossier");
         mission.start();
         mission.log(Event::BrainFailed {
