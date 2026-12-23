@@ -31,9 +31,16 @@ pub(super) struct Handle(Sender<Command>);
 impl Handle {
     /// Waits for the action to be done and saved. `None` if the worker stopped.
     pub(super) fn perform(&self, action: Action) -> Option<ActionResult> {
+        self.send(action).recv().ok()
+    }
+
+    /// Same as [`perform`](Self::perform), without waiting. The receiver fails if
+    /// the worker stopped.
+    pub(super) fn send(&self, action: Action) -> Receiver<ActionResult> {
         let (reply, result) = mpsc::channel();
-        self.0.send(Command { action, reply }).ok()?;
-        result.recv().ok()
+        // If this fails, so does the receiver: `reply` is dropped.
+        let _ = self.0.send(Command { action, reply });
+        result
     }
 }
 
@@ -121,7 +128,10 @@ fn wait(state: &State, commands: &Receiver<Command>) -> Result<Command, RecvTime
             .duration_since(SystemTime::now())
             .unwrap_or_default()
             .min(MAX_WAIT),
-        State::AwaitingApproval { .. } | State::AwaitingAnswer { .. } | State::Inactive(_) => {
+        State::Idle
+        | State::AwaitingApproval { .. }
+        | State::AwaitingAnswer { .. }
+        | State::Inactive(_) => {
             return commands.recv().map_err(|_| RecvTimeoutError::Disconnected);
         }
     };

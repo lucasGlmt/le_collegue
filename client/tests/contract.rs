@@ -6,7 +6,7 @@ use std::time::Duration;
 use ::api::{AgentFactory, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use protocol::{Action, Author, MissionStatus, State};
+use protocol::{Action, Author, Channel, Event, MissionStatus, State};
 use server::Secret;
 use store::Store;
 use uuid::Uuid;
@@ -85,6 +85,23 @@ fn check(api: &dyn Api) {
     assert_eq!((journal.entries.len(), journal.next), (1, None));
     assert!(api.journal(id, 1).unwrap().entries.is_empty());
 
+    // It wakes up the agent.
+    let say = |text: &str| Action::Say { text: text.into() };
+    api.act(id, &say("Bonjour")).unwrap();
+    while !matches!(api.mission(id).unwrap().state, State::Sleeping { .. }) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let journal = api.journal(id, 1).unwrap().entries;
+    let said = Event::HumanSaid {
+        text: "Bonjour".into(),
+        channel: Channel::Private,
+    };
+    assert_eq!(journal[0].event, said);
+    assert!(matches!(journal.last().unwrap().event, Event::Slept { .. }));
+    for text in [" ", &"é".repeat(4_001)] {
+        assert_eq!(code(api.act(id, &say(text))), "invalid_message");
+    }
+
     let note = |title: &str| Action::SaveNote {
         title: title.into(),
         text: "é".into(),
@@ -113,6 +130,42 @@ fn check(api: &dyn Api) {
     let cancelled = api.act(id, &Action::Cancel).unwrap();
     assert_eq!(cancelled.status, MissionStatus::Cancelled);
     assert_eq!(code(api.act(id, &Action::Cancel)), "mission_over");
+    assert_eq!(code(api.act(id, &say("Bonjour"))), "mission_over");
+}
+
+/// Its agents always wait for a message, and never reply.
+fn check_channels(api: &dyn Api) {
+    let ada = api.create_colleague("Ada").unwrap();
+    let bob = api.create_colleague("Bob").unwrap();
+    assert_eq!(ada.conversation.state, State::Idle);
+    assert_eq!(ada.conversation.status, MissionStatus::Active);
+    assert!(api.missions().unwrap().is_empty());
+    assert!(api.general().unwrap().is_empty());
+
+    let id = bob.conversation.id;
+    assert_eq!(code(api.act(id, &Action::Cancel)), "invalid_transition");
+    let delivery = api.announce("Bonjour").unwrap();
+    assert_eq!(delivery.recipients, [ada.id, bob.id]);
+    assert_eq!(api.general().unwrap()[0], delivery.message);
+    assert_eq!(delivery.message.author, None);
+    let said = Event::HumanSaid {
+        text: "Bonjour".into(),
+        channel: Channel::General,
+    };
+    assert_eq!(api.journal(id, 0).unwrap().entries[0].event, said);
+
+    api.act(id, &Action::Pause).unwrap();
+    assert_eq!(api.announce("Et ?").unwrap().recipients, [ada.id]);
+    assert_eq!(api.announce("@Ada ?").unwrap().recipients, [ada.id]);
+    // Named, but paused.
+    assert!(api.announce("@bob ?").unwrap().recipients.is_empty());
+    assert_eq!(code(api.announce(" ")), "invalid_message");
+}
+
+#[test]
+fn channels_behave_the_same() {
+    check_channels(&Demo::empty());
+    with_api(|address| check_channels(&Http::new(address, TOKEN).unwrap()));
 }
 
 #[test]

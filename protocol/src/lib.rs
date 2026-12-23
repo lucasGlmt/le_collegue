@@ -10,13 +10,16 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-/// An agent, to which missions are given.
+/// An agent, to which one writes and gives missions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct Colleague {
     pub id: Uuid,
     #[cfg_attr(feature = "openapi", schema(example = "Ada"))]
     pub name: String,
+    /// The private conversation with it: a mission that never ends. Messages are
+    /// in its journal. Write there with the action `say`.
+    pub conversation: Mission,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +87,8 @@ pub enum State {
         request: usize,
         question: String,
     },
+    /// Nothing to do until a human writes.
+    Idle,
     /// The mission is not active, see its status.
     Inactive,
 }
@@ -132,6 +137,12 @@ pub enum Action {
         /// `request` of the state being replied to.
         request: usize,
         answer: String,
+    },
+    /// Write to the agent, which is woken up to read it. It never approves
+    /// anything: if an approval is pending, the agent reads it afterwards.
+    Say {
+        /// At most 4000 characters. Can't be blank.
+        text: String,
     },
     /// Write an instruction that the agent always keeps in mind and can't
     /// change. It replaces the note with the same title, even if the agent wrote
@@ -220,6 +231,16 @@ pub enum Event {
         question: String,
         answer: String,
     },
+    /// A human wrote to the agent.
+    HumanSaid {
+        text: String,
+        channel: Channel,
+    },
+    /// The agent wrote to the human.
+    AgentSaid {
+        text: String,
+        channel: Channel,
+    },
     /// The agent wrote a note.
     NoteSaved {
         title: String,
@@ -244,9 +265,70 @@ pub enum Event {
         #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
         until: Timestamp,
     },
+    /// The agent has nothing to do until a human writes.
+    Idled,
     Completed {
         summary: String,
     },
+}
+
+/// Where a message is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    /// Between the human and this agent.
+    Private,
+    /// Shared by the human and all colleagues.
+    General,
+}
+
+/// A message of the general channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct GeneralMessage {
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub at: Timestamp,
+    /// Id of the colleague who wrote it. Null for the human.
+    pub author: Option<Uuid>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct NewMessage {
+    /// At most 4000 characters. Can't be blank.
+    #[cfg_attr(feature = "openapi", schema(example = "@Ada, any news?"))]
+    pub text: String,
+}
+
+/// A message that was sent to the general channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Delivery {
+    pub message: GeneralMessage,
+    /// Ids of the colleagues who got it. Paused ones don't.
+    pub recipients: Vec<Uuid>,
+}
+
+/// Whether a message names someone, as in `@Ada`, whatever the case.
+///
+/// ```
+/// assert!(protocol::mentions("Any news, @ada?", "Ada"));
+/// assert!(!protocol::mentions("@Adam", "Ada"));
+/// assert!(!protocol::mentions("me@ada", "Ada"));
+/// ```
+pub fn mentions(text: &str, name: &str) -> bool {
+    let text = text.to_lowercase();
+    let mention = format!("@{}", name.trim().to_lowercase());
+    text.match_indices(&mention).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + mention.len()..].chars().next();
+        [before, after]
+            .iter()
+            .flatten()
+            .all(|character| !character.is_alphanumeric())
+    })
 }
 
 /// Body of all errors.

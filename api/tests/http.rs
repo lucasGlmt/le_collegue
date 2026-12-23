@@ -314,11 +314,13 @@ async fn openapi_describes_all_routes() {
         [
             "get /health",
             "get /v1/colleagues",
+            "get /v1/general/messages",
             "get /v1/missions",
             "get /v1/missions/{id}",
             "get /v1/missions/{id}/journal",
             "get /v1/missions/{id}/notes",
             "post /v1/colleagues",
+            "post /v1/general/messages",
             "post /v1/missions",
             "post /v1/missions/{id}/actions",
         ]
@@ -378,4 +380,31 @@ async fn notes_are_written_read_and_deleted() {
 
     let unknown = format!("/v1/missions/{}/notes", uuid::Uuid::nil());
     assert_eq!(api.get(&unknown).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn general_channel_is_written_and_read() {
+    fn wait(_: &engine::Context<'_>) -> engine::Decision {
+        engine::Decision::Wait
+    }
+    let client = Client::new(wait);
+    let (_, ada) = client
+        .post("/v1/colleagues", json!({ "name": "Ada" }))
+        .await;
+    assert_eq!(ada["conversation"]["state"]["type"], "idle");
+
+    let path = "/v1/general/messages";
+    let (status, delivery) = client.post(path, json!({ "text": "Hi" })).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(delivery["recipients"], json!([ada["id"]]));
+    client.post(path, json!({ "text": "Bye" })).await;
+
+    let (_, messages) = client.get(path).await;
+    assert_eq!(messages[0], delivery["message"]);
+    let (_, last) = client.get("/v1/general/messages?limit=1").await;
+    assert_eq!(last, json!([messages[1]]));
+
+    let (status, error) = client.post(path, json!({ "text": " " })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error["code"], "invalid_message");
 }

@@ -10,6 +10,9 @@
 //!
 //! [`Mission::cancel`] leads to `Cancelled` from any status that is not
 //! [terminal](MissionStatus::is_terminal).
+//!
+//! A [conversation](Mission::conversation) starts `Active` and never ends: it can
+//! only be paused and resumed.
 
 use std::fmt;
 
@@ -31,6 +34,13 @@ pub enum MissionError {
         action: &'static str,
         /// Status of the mission, left unchanged.
         status: MissionStatus,
+    },
+
+    /// A conversation never ends.
+    #[error("can't {action} a conversation")]
+    Endless {
+        /// Name of the refused action.
+        action: &'static str,
     },
 }
 
@@ -93,6 +103,8 @@ pub struct Mission {
     colleague_id: Uuid,
     objective: String,
     status: MissionStatus,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_conversation: bool,
 }
 
 /// A deserialized [`Mission`] that is not validated yet.
@@ -102,6 +114,8 @@ struct MissionData {
     colleague_id: Uuid,
     objective: String,
     status: MissionStatus,
+    #[serde(default)]
+    is_conversation: bool,
 }
 
 impl TryFrom<MissionData> for Mission {
@@ -112,6 +126,7 @@ impl TryFrom<MissionData> for Mission {
         Ok(Self {
             id: data.id,
             status: data.status,
+            is_conversation: data.is_conversation,
             ..mission
         })
     }
@@ -138,6 +153,25 @@ impl Mission {
             colleague_id,
             objective,
             status: MissionStatus::Draft,
+            is_conversation: false,
+        })
+    }
+
+    /// Creates an [`Active`](MissionStatus::Active) mission that never ends,
+    /// where the human says over time what they need. The objective is how to
+    /// behave in general.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`new`](Self::new).
+    pub fn conversation(
+        colleague_id: Uuid,
+        objective: impl Into<String>,
+    ) -> Result<Self, MissionError> {
+        Ok(Self {
+            status: MissionStatus::Active,
+            is_conversation: true,
+            ..Self::new(colleague_id, objective)?
         })
     }
 
@@ -198,8 +232,12 @@ impl Mission {
     ///
     /// # Errors
     ///
-    /// Returns [`MissionError::InvalidTransition`] from any other status.
+    /// Returns [`MissionError::InvalidTransition`] from any other status, or
+    /// [`MissionError::Endless`] for a conversation.
     pub fn complete(&mut self) -> Result<(), MissionError> {
+        if self.is_conversation {
+            return Err(MissionError::Endless { action: "complete" });
+        }
         self.transition(
             "complete",
             self.status == MissionStatus::Active,
@@ -212,13 +250,21 @@ impl Mission {
     /// # Errors
     ///
     /// Returns [`MissionError::InvalidTransition`] if the mission is already
-    /// completed or cancelled.
+    /// completed or cancelled, or [`MissionError::Endless`] for a conversation.
     pub fn cancel(&mut self) -> Result<(), MissionError> {
+        if self.is_conversation {
+            return Err(MissionError::Endless { action: "cancel" });
+        }
         self.transition(
             "cancel",
             !self.status.is_terminal(),
             MissionStatus::Cancelled,
         )
+    }
+
+    /// Whether it is a [conversation](Self::conversation).
+    pub fn is_conversation(&self) -> bool {
+        self.is_conversation
     }
 
     /// The mission's unique id.

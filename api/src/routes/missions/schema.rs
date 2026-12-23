@@ -1,19 +1,19 @@
 //! Translates between the types of the engine and those of the protocol, and
 //! describes the parameters of the routes.
 
-use std::time::SystemTime;
-
-use jiff::Timestamp;
-use protocol::{Action, Author, Entry, Event, JournalPage, Mission, MissionStatus, Note, State};
+use protocol::{
+    Action, Author, Channel, Entry, Event, JournalPage, Mission, MissionStatus, Note, State,
+};
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::MissionView;
+use crate::routes::timestamp;
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
 
-pub(super) fn mission(view: &MissionView) -> Mission {
+pub(in crate::routes) fn mission(view: &MissionView) -> Mission {
     let mission = &view.overview.mission;
     let request = view.pending_request().unwrap_or_default();
 
@@ -35,6 +35,7 @@ pub(super) fn mission(view: &MissionView) -> Mission {
             engine::State::AwaitingAnswer { question } => {
                 State::AwaitingAnswer { request, question }
             }
+            engine::State::Idle => State::Idle,
             engine::State::Inactive(_) => State::Inactive,
         },
         running: view.running,
@@ -71,6 +72,7 @@ enum StateKind {
     Sleeping,
     AwaitingApproval,
     AwaitingAnswer,
+    Idle,
     Inactive,
 }
 
@@ -81,6 +83,7 @@ impl Filter {
             State::Sleeping { .. } => StateKind::Sleeping,
             State::AwaitingApproval { .. } => StateKind::AwaitingApproval,
             State::AwaitingAnswer { .. } => StateKind::AwaitingAnswer,
+            State::Idle => StateKind::Idle,
             State::Inactive => StateKind::Inactive,
         };
         self.status.is_none_or(|status| status == mission.status)
@@ -98,6 +101,10 @@ pub(super) fn action(action: Action) -> crate::Action {
         Action::Approve { request } => crate::Action::Approve { request },
         Action::Deny { request, reason } => crate::Action::Deny { request, reason },
         Action::Answer { request, answer } => crate::Action::Answer { request, answer },
+        Action::Say { text } => crate::Action::Say {
+            text,
+            channel: engine::Channel::Private,
+        },
         Action::SaveNote { title, text } => crate::Action::SaveNote { title, text },
         Action::DeleteNote { title } => crate::Action::DeleteNote { title },
     }
@@ -189,6 +196,20 @@ fn event(event: engine::Event) -> Event {
         },
         E::HumanAsked { question } => Event::HumanAsked { question },
         E::HumanAnswered { question, answer } => Event::HumanAnswered { question, answer },
+        E::HumanSaid {
+            text,
+            channel: from,
+        } => Event::HumanSaid {
+            text,
+            channel: channel(from),
+        },
+        E::AgentSaid {
+            text,
+            channel: from,
+        } => Event::AgentSaid {
+            text,
+            channel: channel(from),
+        },
         E::NoteSaved { title, text } => Event::NoteSaved { title, text },
         E::NoteDeleted { title } => Event::NoteDeleted { title },
         E::NoteRejected { title, error } => Event::NoteRejected { title, error },
@@ -197,11 +218,14 @@ fn event(event: engine::Event) -> Event {
         E::Slept { until } => Event::Slept {
             until: timestamp(until),
         },
+        E::Idled => Event::Idled,
         E::Completed { summary } => Event::Completed { summary },
     }
 }
 
-/// The store only accepts times that fit.
-fn timestamp(time: SystemTime) -> Timestamp {
-    Timestamp::try_from(time).unwrap_or(Timestamp::MAX)
+fn channel(channel: engine::Channel) -> Channel {
+    match channel {
+        engine::Channel::Private => Channel::Private,
+        engine::Channel::General => Channel::General,
+    }
 }

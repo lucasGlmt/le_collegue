@@ -1,8 +1,8 @@
 use std::time::SystemTime;
 
-use engine::{Engine, EngineError};
+use engine::{Channel, Engine, EngineError};
 
-use super::{SupervisorError, pending_request};
+use super::SupervisorError;
 
 /// What a human can do on a mission.
 ///
@@ -40,6 +40,14 @@ pub enum Action {
         /// The answer.
         answer: String,
     },
+    /// Writes to the agent, which is woken up to read it. It never approves
+    /// anything.
+    Say {
+        /// The message.
+        text: String,
+        /// Where it is written, which is where the agent should reply.
+        channel: Channel,
+    },
     /// Writes a note that the agent must follow and can't change.
     SaveNote {
         /// Its title. A note with the same one is replaced.
@@ -74,6 +82,7 @@ impl Action {
                 check(engine, request, EngineError::NoPendingQuestion)?;
                 engine.answer(now, answer)?;
             }
+            Self::Say { text, channel } => engine.say(now, channel, text)?,
             Self::SaveNote { title, text } => engine.save_note(now, &title, &text)?,
             Self::DeleteNote { title } => engine.delete_note(&title)?,
         }
@@ -84,7 +93,7 @@ impl Action {
 /// Checks that the engine waits for this request, or fails with `none` if it
 /// waits for nothing.
 fn check(engine: &Engine, request: usize, none: EngineError) -> Result<(), SupervisorError> {
-    match pending_request(&engine.state(), engine.journal().len()) {
+    match engine.pending_request() {
         None => Err(none.into()),
         Some(pending) if pending == request => Ok(()),
         Some(_) => Err(SupervisorError::OutdatedRequest(request)),

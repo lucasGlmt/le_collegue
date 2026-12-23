@@ -5,11 +5,13 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 ## Structure
 
-- `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort
+- `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort. On peut lui écrire à tout moment, ce qui le réveille
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
+  - Chaque collègue a une conversation privée qui ne se termine jamais. Il s'y réveille au plus toutes les 15 minutes, ou dès qu'on lui écrit
+  - Le canal Général (`/v1/general/messages`) écrit à tous les collègues actifs, ou seulement à ceux nommés, comme `@Ada`
 - `admin` : l'app web d'administration, un petit serveur qui sert l'interface (`admin/web`, en React et MUI) et relaie ses requêtes vers l'API
 - `server` : ce que ces deux serveurs ont en commun
 - `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients

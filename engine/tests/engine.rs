@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Author, BoxError, Brain, Context, Decision, Engine, EngineError, Event, Limits, Mission,
-    MissionStatus, Skill, State,
+    Author, BoxError, Brain, Channel, Context, Decision, Engine, EngineError, Event, Limits,
+    MAX_MESSAGE, Mission, MissionStatus, Skill, State,
 };
 use uuid::Uuid;
 
@@ -76,6 +76,7 @@ fn engine(script: impl IntoIterator<Item = Decision>) -> Engine {
         .with_limits(Limits {
             max_steps: 3,
             min_sleep: Duration::from_secs(60),
+            ..Limits::default()
         })
 }
 
@@ -427,4 +428,150 @@ fn brain_is_given_the_notes() {
             summary: "remember this".into()
         }]
     );
+}
+
+fn say(text: &str) -> Decision {
+    Decision::Say {
+        text: text.into(),
+        channel: Channel::Private,
+    }
+}
+
+fn agent_said(text: &str) -> Event {
+    Event::AgentSaid {
+        text: text.into(),
+        channel: Channel::Private,
+    }
+}
+
+fn human_said(text: &str) -> Event {
+    Event::HumanSaid {
+        text: text.into(),
+        channel: Channel::Private,
+    }
+}
+
+#[test]
+fn message_wakes_up_the_agent() {
+    let sleep = || Decision::SleepUntil(at(3600));
+    let mut engine = engine([sleep(), say("Hello"), sleep()]);
+    engine.tick(at(0));
+
+    engine.say(at(10), Channel::Private, "Hi").unwrap();
+    assert_eq!(engine.state(), State::Ready);
+    engine.tick(at(10));
+    assert_eq!(engine.state(), State::Sleeping { until: at(3600) });
+    assert_eq!(
+        events(&engine)[1..3],
+        [human_said("Hi"), agent_said("Hello")]
+    );
+}
+
+#[test]
+fn message_replaces_the_answer_to_a_question() {
+    let question = || Decision::AskHuman {
+        question: "Why?".into(),
+    };
+    let mut engine = engine([question(), complete()]);
+    engine.tick(at(0));
+    engine.say(at(1), Channel::Private, "Forget it").unwrap();
+    assert_eq!(engine.pending_request(), None);
+    assert_eq!(
+        engine.answer(at(1), "Because"),
+        Err(EngineError::NoPendingQuestion)
+    );
+    engine.tick(at(1));
+    assert_eq!(engine.state(), State::Inactive(MissionStatus::Completed));
+}
+
+#[test]
+fn message_never_approves() {
+    let mut engine = engine([use_skill("sensitive", "a"), complete()]);
+    engine.tick(at(0));
+    assert_eq!(engine.pending_request(), Some(0));
+
+    engine
+        .say(at(1), Channel::Private, "Yes, I approve")
+        .unwrap();
+    assert!(matches!(engine.tick(at(1)), State::AwaitingApproval { .. }));
+    // Still the same request, although it is no longer the last entry.
+    assert_eq!(engine.pending_request(), Some(0));
+    assert_eq!(events(&engine).len(), 2);
+
+    engine.approve(at(2)).unwrap();
+    assert!(events(&engine).contains(&succeeded("sensitive", "a")));
+}
+
+#[test]
+fn message_to_a_paused_agent_is_read_once_resumed() {
+    let mut engine = engine([Decision::SleepUntil(at(3600)), complete()]);
+    engine.tick(at(0));
+    engine.pause().unwrap();
+    engine.say(at(1), Channel::Private, "Hi").unwrap();
+    assert_eq!(engine.tick(at(1)), State::Inactive(MissionStatus::Paused));
+    engine.resume().unwrap();
+    engine.tick(at(2));
+    assert_eq!(engine.state(), State::Inactive(MissionStatus::Completed));
+}
+
+#[test]
+fn invalid_messages_are_refused() {
+    let mut engine = engine([complete()]);
+    for text in ["", " \n", &"é".repeat(MAX_MESSAGE + 1)] {
+        assert_eq!(
+            engine.say(at(0), Channel::Private, text),
+            Err(EngineError::InvalidMessage)
+        );
+    }
+    engine
+        .say(at(0), Channel::Private, "é".repeat(MAX_MESSAGE))
+        .unwrap();
+    engine.tick(at(0));
+    assert_eq!(
+        engine.say(at(1), Channel::Private, "Hi"),
+        Err(EngineError::MissionOver(MissionStatus::Completed))
+    );
+}
+
+#[test]
+fn talkative_agent_is_put_to_sleep() {
+    let mut engine = engine([say("1"), say("2"), say("3"), say("4")]);
+    engine.tick(at(0));
+    assert_eq!(engine.state(), State::Sleeping { until: at(60) });
+}
+
+#[test]
+fn idle_agent_only_wakes_up_for_a_message() {
+    let mut engine = engine([Decision::Wait, complete()]);
+    assert_eq!(engine.tick(at(0)), State::Idle);
+    assert_eq!(engine.tick(at(1_000_000_000)), State::Idle);
+    assert_eq!(events(&engine), [Event::Idled]);
+
+    engine.say(at(1), Channel::General, "Hi").unwrap();
+    engine.tick(at(1));
+    assert_eq!(engine.state(), State::Inactive(MissionStatus::Completed));
+}
+
+#[test]
+fn conversation_never_ends() {
+    let conversation = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
+    let script = Script([complete(), Decision::Wait].into());
+    let mut engine = Engine::new(conversation, script).unwrap();
+    engine.tick(at(0));
+    assert!(matches!(events(&engine)[0], Event::BrainFailed { .. }));
+    assert_eq!(engine.tick(at(60)), State::Idle);
+
+    assert!(engine.cancel().is_err());
+    engine.pause().unwrap();
+    engine.resume().unwrap();
+    assert_eq!(engine.state(), State::Idle);
+}
+
+#[test]
+fn failures_are_retried_sooner_than_the_shortest_sleep() {
+    let mut engine = engine([]).with_limits(Limits {
+        min_sleep: Duration::from_secs(900),
+        ..Limits::default()
+    });
+    assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(60) });
 }

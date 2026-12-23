@@ -7,9 +7,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    Author, Brain, Context, Decision, Entry, Event, Memory, MemoryError, Mission, MissionError,
-    MissionStatus, Skill, SkillInfo, Snapshot,
+    Author, Brain, Channel, Context, Decision, Entry, Event, Memory, MemoryError, Mission,
+    MissionError, MissionStatus, Skill, SkillInfo, Snapshot,
 };
+
+/// Longest message that a human can write, in characters.
+pub const MAX_MESSAGE: usize = 4_000;
 
 /// Errors returned by an [`Engine`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -26,6 +29,12 @@ pub enum EngineError {
     /// No question is waiting for an answer.
     #[error("no question is pending")]
     NoPendingQuestion,
+    /// A message is blank or longer than [`MAX_MESSAGE`].
+    #[error("a message must have between 1 and {MAX_MESSAGE} characters")]
+    InvalidMessage,
+    /// Nobody reads messages once the mission is over.
+    #[error("the mission is {0}")]
+    MissionOver(MissionStatus),
 }
 
 /// Safeguards applied to the brain's decisions.
@@ -34,17 +43,19 @@ pub struct Limits {
     /// Maximum number of decisions per call to [`Engine::tick`]. Once reached,
     /// the agent is put to sleep for [`min_sleep`](Self::min_sleep).
     pub max_steps: u32,
-    /// Shortest sleep allowed. Also the delay before retrying after a brain
-    /// failure.
+    /// Shortest sleep allowed.
     pub min_sleep: Duration,
+    /// Delay before retrying after a brain failure.
+    pub retry_delay: Duration,
 }
 
 impl Default for Limits {
-    /// 10 steps per wake-up, and at least one minute of sleep.
+    /// 10 steps per wake-up, and at least one minute of sleep or before retrying.
     fn default() -> Self {
         Self {
             max_steps: 10,
             min_sleep: Duration::from_secs(60),
+            retry_delay: Duration::from_secs(60),
         }
     }
 }
@@ -72,6 +83,8 @@ pub enum State {
         /// The question asked.
         question: String,
     },
+    /// Nothing to do until a human [writes](Engine::say).
+    Idle,
     /// The mission is paused or over.
     Inactive(MissionStatus),
 }
@@ -329,6 +342,37 @@ impl Engine {
         Ok(())
     }
 
+    /// Writes to the agent, which reads it at the next tick even if it was
+    /// sleeping. If it was waiting for an answer, it no longer does: the brain
+    /// sees the question and the message, and may ask again.
+    ///
+    /// A message never replies to a request for approval: the agent reads it
+    /// after [`approve`](Self::approve) or [`deny`](Self::deny). Likewise, it is
+    /// read once the mission is active.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::InvalidMessage`] or [`EngineError::MissionOver`].
+    pub fn say(
+        &mut self,
+        now: SystemTime,
+        channel: Channel,
+        text: impl Into<String>,
+    ) -> Result<(), EngineError> {
+        let status = self.mission.status();
+        if status.is_terminal() {
+            return Err(EngineError::MissionOver(status));
+        }
+        let text = text.into();
+        check_message(&text)?;
+
+        self.log(now, Event::HumanSaid { text, channel });
+        if !matches!(self.state, State::AwaitingApproval { .. }) {
+            self.state = State::Ready;
+        }
+        Ok(())
+    }
+
     /// Writes a note as a human: an instruction that the agent keeps in mind and
     /// can't change. It takes it into account at its next decision, without
     /// being woken up.
@@ -407,6 +451,22 @@ impl Engine {
         }
     }
 
+    /// Position in the journal of the approval or the answer being waited for.
+    /// It identifies the request, to be sure to reply to the right one.
+    pub fn pending_request(&self) -> Option<usize> {
+        match self.state() {
+            State::AwaitingApproval { .. } | State::AwaitingAnswer { .. } => {
+                self.journal.iter().rposition(|entry| {
+                    matches!(
+                        entry.event,
+                        Event::ApprovalRequested { .. } | Event::HumanAsked { .. }
+                    )
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// The mission being run.
     pub fn mission(&self) -> &Mission {
         &self.mission
@@ -430,6 +490,7 @@ impl Engine {
             journal: &self.journal,
             memory: &self.memory,
             skills: &self.infos,
+            min_sleep: self.limits.min_sleep,
         });
 
         match decision {
@@ -461,6 +522,13 @@ impl Engine {
                 );
                 self.state = State::AwaitingAnswer { question };
             }
+            Ok(Decision::Say { text, channel }) => {
+                self.log(now, Event::AgentSaid { text, channel });
+            }
+            Ok(Decision::Wait) => {
+                self.log(now, Event::Idled);
+                self.state = State::Idle;
+            }
             Ok(Decision::SaveNote { title, text }) => {
                 let event = match self.memory.save(now, Author::Agent, &title, &text) {
                     Ok(()) => Event::NoteSaved { title, text },
@@ -475,21 +543,11 @@ impl Engine {
                 };
                 self.log(now, event);
             }
-            Ok(Decision::Complete { summary }) => {
-                self.mission
-                    .complete()
-                    .expect("steps only run while the mission is active");
-                self.log(now, Event::Completed { summary });
-            }
-            Err(error) => {
-                self.log(
-                    now,
-                    Event::BrainFailed {
-                        error: error.to_string(),
-                    },
-                );
-                self.sleep(now, now);
-            }
+            Ok(Decision::Complete { summary }) => match self.mission.complete() {
+                Ok(()) => self.log(now, Event::Completed { summary }),
+                Err(error) => self.brain_failed(now, &error),
+            },
+            Err(error) => self.brain_failed(now, &*error),
         }
     }
 
@@ -514,9 +572,19 @@ impl Engine {
         self.log(now, event);
     }
 
+    /// Retries later.
+    fn brain_failed(&mut self, now: SystemTime, error: &dyn std::error::Error) {
+        let error = error.to_string();
+        self.log(now, Event::BrainFailed { error });
+        self.sleep_exactly(now, now + self.limits.retry_delay);
+    }
+
     /// Sleeps until the given time, or longer to respect `min_sleep`.
     fn sleep(&mut self, now: SystemTime, until: SystemTime) {
-        let until = until.max(now + self.limits.min_sleep);
+        self.sleep_exactly(now, until.max(now + self.limits.min_sleep));
+    }
+
+    fn sleep_exactly(&mut self, now: SystemTime, until: SystemTime) {
         self.log(now, Event::Slept { until });
         self.state = State::Sleeping { until };
     }
@@ -524,6 +592,18 @@ impl Engine {
     fn log(&mut self, at: SystemTime, event: Event) {
         self.journal.push(Entry { at, event });
     }
+}
+
+/// Checks that a human can write this message.
+///
+/// # Errors
+///
+/// Returns [`EngineError::InvalidMessage`].
+pub fn check_message(text: &str) -> Result<(), EngineError> {
+    if text.trim().is_empty() || text.chars().count() > MAX_MESSAGE {
+        return Err(EngineError::InvalidMessage);
+    }
+    Ok(())
 }
 
 fn rejected(title: String, error: &MemoryError) -> Event {

@@ -234,3 +234,12 @@ fn snapshot_without_notes_can_be_read() {
     json.as_object_mut().unwrap().remove("memory").unwrap();
     assert_eq!(serde_json::from_value::<Snapshot>(json).unwrap(), snapshot);
 }
+
+#[test]
+fn conversation_survives_a_restart() {
+    let conversation = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
+    let snapshot = Snapshot::new(conversation, State::Idle, vec![]);
+    let json = serde_json::to_value(&snapshot).unwrap();
+    assert_eq!(json["mission"]["is_conversation"], true);
+    assert_eq!(serde_json::from_value::<Snapshot>(json).unwrap(), snapshot);
+}

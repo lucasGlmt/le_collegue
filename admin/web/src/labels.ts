@@ -26,6 +26,8 @@ export function describeState({ state, status, running }: Mission): string | nul
       return 'Attend ton accord'
     case 'awaiting_answer':
       return 'Attend ta réponse'
+    case 'idle':
+      return 'Attend un message'
     case 'inactive':
       return null
   }
@@ -70,6 +72,10 @@ export function describeEvent(event: Entry['event']): { title: string; details: 
       return { title: 'Question posée', details: [event.question] }
     case 'human_answered':
       return { title: 'Réponse reçue', details: [event.answer] }
+    case 'human_said':
+      return { title: 'Ton message', details: [event.text] }
+    case 'agent_said':
+      return { title: "Message de l'agent", details: [event.text] }
     case 'note_saved':
       return { title: `Note écrite : ${event.title}`, details: [event.text] }
     case 'note_deleted':
@@ -82,6 +88,8 @@ export function describeEvent(event: Entry['event']): { title: string; details: 
       return { title: "Trop d'actions d'affilée : pause forcée", details: [] }
     case 'slept':
       return { title: `S'endort jusqu'au ${formatTime(event.until)}`, details: [] }
+    case 'idled':
+      return { title: 'Attend un message', details: [] }
     case 'completed':
       return { title: 'Mission terminée', details: [event.summary] }
   }

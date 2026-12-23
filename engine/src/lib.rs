@@ -46,8 +46,8 @@ pub mod snapshot;
 
 pub use brain::{Brain, Context, Decision};
 pub use colleague::{Colleague, ColleagueError};
-pub use engine::{Engine, EngineError, Limits, State};
-pub use journal::{Entry, Event};
+pub use engine::{Engine, EngineError, Limits, MAX_MESSAGE, State, check_message};
+pub use journal::{Channel, Entry, Event};
 pub use memory::{Author, Memory, MemoryError, Note};
 pub use mission::{Mission, MissionError, MissionStatus};
 pub use skill::{Skill, SkillInfo};

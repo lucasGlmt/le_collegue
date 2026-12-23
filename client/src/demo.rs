@@ -2,13 +2,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use jiff::{SignedDuration, Timestamp};
 use protocol::{
-    Action, Author, Colleague, Entry, Event, JournalPage, Mission, MissionStatus, Note, State,
+    Action, Author, Channel, Colleague, Delivery, Entry, Event, GeneralMessage, JournalPage,
+    Mission, MissionStatus, Note, State,
 };
 use uuid::Uuid;
 
 use crate::{Api, Error};
 
 const PAGE: usize = 50;
+const MAX_MESSAGE: usize = 4_000;
 
 /// An API with made-up missions, one in each situation that an interface has to
 /// show. They are kept in memory, and change only when acted upon.
@@ -17,13 +19,32 @@ pub struct Demo(Mutex<World>);
 
 #[derive(Debug, Default)]
 struct World {
-    colleagues: Vec<Colleague>,
+    members: Vec<Member>,
     missions: Vec<Simulated>,
+    general: Vec<GeneralMessage>,
+}
+
+#[derive(Debug)]
+struct Member {
+    id: Uuid,
+    name: String,
+    conversation: Simulated,
+}
+
+impl Member {
+    fn describe(&self) -> Colleague {
+        Colleague {
+            id: self.id,
+            name: self.name.clone(),
+            conversation: self.conversation.mission.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]
 struct Simulated {
     mission: Mission,
+    is_conversation: bool,
     journal: Vec<Entry>,
     notes: Vec<Note>,
 }
@@ -39,6 +60,27 @@ impl Demo {
         let mut world = World::default();
         let ada = world.add_colleague("Ada").id;
         let marcel = world.add_colleague("Marcel").id;
+        world.add_colleague("Zoé");
+
+        world.announce("Bonjour à tous ! Qui peut préparer la réunion de jeudi ?");
+        world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
+
+        let conversation = &mut world.members[0].conversation;
+        conversation.hear(
+            "Salut Ada, surveille mes mails et réponds pour jeudi",
+            Channel::Private,
+        );
+        conversation.log(succeeded("list_mails", "", "1 nouveau mail"));
+        conversation.say("Zoé Martin demande si tu es libre jeudi. Je te prépare une réponse.");
+        conversation.request_approval(
+            "send_mail",
+            "To: zoe@example.com\nSubject: Re: Jeudi\n\nBonjour Zoé,\n\nJeudi à 10 h me convient.",
+        );
+
+        let conversation = &mut world.members[1].conversation;
+        conversation.hear("Tu as fini le bilan des ventes ?", Channel::Private);
+        conversation.say("Presque : il me manque les chiffres de décembre. Tu les as ?");
+        conversation.idle();
 
         let mission = world.add(ada, "Surveille ma boîte mail et prépare des réponses");
         mission.start();
@@ -102,16 +144,70 @@ impl Demo {
 
 impl World {
     fn add_colleague(&mut self, name: &str) -> Colleague {
-        let colleague = Colleague {
-            id: Uuid::new_v4(),
+        let id = Uuid::new_v4();
+        let objective = format!("Tu es {name}, un collègue de l'humain.");
+        let mut conversation = Simulated::new(id, &objective);
+        conversation.is_conversation = true;
+        conversation.set(MissionStatus::Active, State::Idle);
+        let member = Member {
+            id,
             name: name.into(),
+            conversation,
         };
-        self.colleagues.push(colleague.clone());
+        let colleague = member.describe();
+        self.members.push(member);
         colleague
     }
 
+    fn announce(&mut self, text: &str) -> Delivery {
+        let message = GeneralMessage {
+            at: Timestamp::now(),
+            author: None,
+            text: text.into(),
+        };
+        self.general.push(message.clone());
+
+        let is_named = |member: &Member| protocol::mentions(text, &member.name);
+        let is_for_all = !self.members.iter().any(is_named);
+        let mut recipients = Vec::new();
+        for member in &mut self.members {
+            if member.conversation.mission.status != MissionStatus::Active
+                || !(is_for_all || is_named(member))
+            {
+                continue;
+            }
+            let reply = member.conversation.hear(text, Channel::General);
+            recipients.push(member.id);
+            self.general.extend(reply.map(|text| GeneralMessage {
+                at: Timestamp::now(),
+                author: Some(member.id),
+                text,
+            }));
+        }
+        Delivery {
+            message,
+            recipients,
+        }
+    }
+
     fn add(&mut self, colleague_id: Uuid, objective: &str) -> &mut Simulated {
-        self.missions.push(Simulated {
+        self.missions.push(Simulated::new(colleague_id, objective));
+        self.missions.last_mut().expect("it was just added")
+    }
+
+    fn find(&mut self, id: Uuid) -> Result<&mut Simulated, Error> {
+        let conversations = self.members.iter_mut().map(|m| &mut m.conversation);
+        self.missions
+            .iter_mut()
+            .chain(conversations)
+            .find(|simulated| simulated.mission.id == id)
+            .ok_or_else(|| refused("unknown_mission", "this mission does not exist"))
+    }
+}
+
+impl Simulated {
+    fn new(colleague_id: Uuid, objective: &str) -> Self {
+        Self {
             mission: Mission {
                 id: Uuid::new_v4(),
                 colleague_id,
@@ -121,21 +217,54 @@ impl World {
                 running: true,
                 journal_len: 0,
             },
+            is_conversation: false,
             journal: Vec::new(),
             notes: Vec::new(),
+        }
+    }
+
+    /// Gets a message, and replies unless the agent can't now: like real ones,
+    /// it reads it later if an approval is pending or the mission not active.
+    fn hear(&mut self, text: &str, channel: Channel) -> Option<String> {
+        self.log(Event::HumanSaid {
+            text: text.into(),
+            channel,
         });
-        self.missions.last_mut().expect("it was just added")
+        if self.mission.status != MissionStatus::Active
+            || matches!(self.mission.state, State::AwaitingApproval { .. })
+        {
+            return None;
+        }
+
+        let reply = "Bien reçu, je m'en occupe.".to_owned();
+        self.log(Event::AgentSaid {
+            text: reply.clone(),
+            channel,
+        });
+        self.rest();
+        Some(reply)
     }
 
-    fn find(&mut self, id: Uuid) -> Result<&mut Simulated, Error> {
-        self.missions
-            .iter_mut()
-            .find(|simulated| simulated.mission.id == id)
-            .ok_or_else(|| refused("unknown_mission", "this mission does not exist"))
+    fn say(&mut self, text: &str) {
+        self.log(Event::AgentSaid {
+            text: text.into(),
+            channel: Channel::Private,
+        });
     }
-}
 
-impl Simulated {
+    fn idle(&mut self) {
+        self.log(Event::Idled);
+        self.mission.state = State::Idle;
+    }
+
+    fn rest(&mut self) {
+        if self.is_conversation {
+            self.idle();
+        } else {
+            self.sleep();
+        }
+    }
+
     fn log(&mut self, event: Event) {
         self.journal.push(Entry {
             position: self.journal.len(),
@@ -195,10 +324,13 @@ impl Simulated {
         use MissionStatus as S;
 
         match (action, self.mission.status, self.mission.state.clone()) {
+            (Action::Cancel, ..) if self.is_conversation => {
+                return Err(refused("invalid_transition", "can't cancel a conversation"));
+            }
             (Action::Submit, S::Draft, state) => self.set(S::Pending, state),
             (Action::Activate, S::Pending, _) | (Action::Resume, S::Paused, _) => {
                 self.start();
-                self.sleep();
+                self.rest();
             }
             (Action::Pause, S::Active, _) => self.set(S::Paused, State::Inactive),
             (Action::Cancel, S::Completed | S::Cancelled, _) => {
@@ -222,7 +354,7 @@ impl Simulated {
                     input: input.clone(),
                 });
                 self.log(succeeded(&skill, &input, "fait"));
-                self.sleep();
+                self.rest();
             }
             (
                 Action::Deny { request, reason },
@@ -238,7 +370,7 @@ impl Simulated {
                     input,
                     reason,
                 });
-                self.sleep();
+                self.rest();
             }
             (
                 Action::Answer { request, answer },
@@ -249,10 +381,17 @@ impl Simulated {
                 },
             ) if request == pending => {
                 self.log(Event::HumanAnswered { question, answer });
-                self.sleep();
+                self.rest();
             }
             (Action::Approve { .. } | Action::Deny { .. } | Action::Answer { .. }, ..) => {
                 return Err(refused("nothing_pending", "the agent waits for nothing"));
+            }
+            (Action::Say { text }, status, _) => {
+                if matches!(status, S::Completed | S::Cancelled) {
+                    return Err(refused("mission_over", "the mission is over"));
+                }
+                check_message(&text)?;
+                self.hear(&text, Channel::Private);
             }
             (Action::SaveNote { title, text }, ..) => {
                 if title.trim().is_empty() || text.trim().is_empty() {
@@ -276,6 +415,14 @@ impl Simulated {
     }
 }
 
+fn check_message(text: &str) -> Result<(), Error> {
+    if text.trim().is_empty() || text.chars().count() > MAX_MESSAGE {
+        let message = "a message must have between 1 and 4000 characters";
+        return Err(refused("invalid_message", message));
+    }
+    Ok(())
+}
+
 fn succeeded(skill: &str, input: &str, output: &str) -> Event {
     Event::SkillSucceeded {
         skill: skill.into(),
@@ -293,7 +440,7 @@ fn refused(code: &str, message: &str) -> Error {
 
 impl Api for Demo {
     fn colleagues(&self) -> Result<Vec<Colleague>, Error> {
-        Ok(self.world().colleagues.clone())
+        Ok(self.world().members.iter().map(Member::describe).collect())
     }
 
     fn create_colleague(&self, name: &str) -> Result<Colleague, Error> {
@@ -314,7 +461,7 @@ impl Api for Demo {
 
     fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error> {
         let mut world = self.world();
-        if !world.colleagues.iter().any(|c| c.id == colleague) {
+        if !world.members.iter().any(|c| c.id == colleague) {
             return Err(refused(
                 "unknown_colleague",
                 "this colleague does not exist",
@@ -339,6 +486,17 @@ impl Api for Demo {
 
     fn notes(&self, id: Uuid) -> Result<Vec<Note>, Error> {
         Ok(self.world().find(id)?.notes.clone())
+    }
+
+    fn general(&self) -> Result<Vec<GeneralMessage>, Error> {
+        let world = self.world();
+        let start = world.general.len().saturating_sub(PAGE);
+        Ok(world.general[start..].to_vec())
+    }
+
+    fn announce(&self, text: &str) -> Result<Delivery, Error> {
+        check_message(text)?;
+        Ok(self.world().announce(text))
     }
 
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {

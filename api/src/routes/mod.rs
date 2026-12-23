@@ -6,16 +6,19 @@
 mod colleagues;
 mod error;
 mod extract;
+mod general;
 mod health;
 mod missions;
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::header;
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use jiff::Timestamp;
 use server::{Secret, only_local_hosts};
 use tower_http::trace::TraceLayer;
 use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
@@ -41,6 +44,7 @@ type Shared = Arc<Supervisor>;
     security(("token" = [])),
     tags(
         (name = "colleagues", description = "The agents themselves"),
+        (name = "general", description = "The channel shared with all colleagues"),
         (name = "missions", description = "What agents are working on"),
         (name = "health", description = "State of the server"),
     )
@@ -69,6 +73,7 @@ fn public_routes() -> OpenApiRouter<Shared> {
 fn private_routes() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .nest("/v1/colleagues", colleagues::router())
+        .nest("/v1/general", general::router())
         .nest("/v1/missions", missions::router())
 }
 
@@ -109,6 +114,11 @@ async fn authenticated(
         Some(sent) if token.matches(sent) => Ok(next.run(request).await),
         _ => Err(ApiError::unauthorized()),
     }
+}
+
+/// The store only accepts times that fit.
+fn timestamp(time: SystemTime) -> Timestamp {
+    Timestamp::try_from(time).unwrap_or(Timestamp::MAX)
 }
 
 /// Runs a blocking call to the supervisor without blocking the server.

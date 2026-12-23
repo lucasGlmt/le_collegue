@@ -20,6 +20,7 @@ use crate::StoreError;
 pub(crate) const ALL: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_notes.sql"),
+    include_str!("../migrations/0003_conversations.sql"),
 ];
 
 /// Runs the missing migrations: all of them, or none if one fails.

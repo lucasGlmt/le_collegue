@@ -3,7 +3,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use protocol::{
-    Action, Colleague, ErrorBody, JournalPage, Mission, NewColleague, NewMission, Note,
+    Action, Colleague, Delivery, ErrorBody, GeneralMessage, JournalPage, Mission, NewColleague,
+    NewMessage, NewMission, Note,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -130,6 +131,15 @@ impl Api for Http {
 
     fn notes(&self, id: Uuid) -> Result<Vec<Note>, Error> {
         self.get(&format!("/missions/{id}/notes"))
+    }
+
+    fn general(&self) -> Result<Vec<GeneralMessage>, Error> {
+        self.get("/general/messages")
+    }
+
+    fn announce(&self, text: &str) -> Result<Delivery, Error> {
+        let text = text.into();
+        self.post("/general/messages", &NewMessage { text })
     }
 
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {

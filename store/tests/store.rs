@@ -4,9 +4,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{Author, Colleague, Entry, Event, Memory, Mission, MissionStatus, Snapshot, State};
+use engine::{
+    Author, Channel, Colleague, Entry, Event, Memory, Mission, MissionStatus, Snapshot, State,
+};
 use rusqlite::Connection;
-use store::{Store, StoreError};
+use store::{GeneralMessage, Store, StoreError};
 use uuid::Uuid;
 
 /// A database deleted at the end of the test.
@@ -213,7 +215,7 @@ fn databases_of_previous_versions_can_still_be_read() {
             error: text("no"),
         },
     ];
-    let v2 = check_fixture(include_str!("fixtures/v2.sql"), new_events);
+    let v2 = check_fixture(include_str!("fixtures/v2.sql"), new_events.clone());
     let mut expected = Memory::default();
     expected
         .save(at(11, 11), Author::Agent, "done", "monday")
@@ -222,6 +224,63 @@ fn databases_of_previous_versions_can_still_be_read() {
         .save(at(1, 1), Author::Human, "tone", "poli, s'il te plaît")
         .unwrap();
     assert_eq!(v2, expected);
+    let v3 = check_fixture(include_str!("fixtures/v3.sql"), new_events);
+    assert_eq!(v3, expected);
+}
+
+#[test]
+fn conversations_of_version_3_can_still_be_read() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v3.sql"));
+    let store = database.open();
+
+    let snapshot = store.load(Uuid::from_u128(5)).unwrap().unwrap();
+    assert!(snapshot.mission().is_conversation());
+    assert_eq!(snapshot.state(), &State::Idle);
+    let events: Vec<_> = snapshot.journal().iter().map(|e| e.event.clone()).collect();
+    assert_eq!(
+        events,
+        [
+            Event::HumanSaid {
+                text: "Hi".into(),
+                channel: Channel::Private,
+            },
+            Event::AgentSaid {
+                text: "Hello".into(),
+                channel: Channel::General,
+            },
+            Event::Idled,
+        ]
+    );
+    let general = store.general(10).unwrap();
+    assert_eq!(
+        general,
+        [
+            GeneralMessage {
+                at: at(0, 0),
+                author: None,
+                text: "Everyone?".into(),
+            },
+            GeneralMessage {
+                at: at(1, 1),
+                author: Some(Uuid::from_u128(12)),
+                text: "Hello".into(),
+            },
+        ]
+    );
+    // The latest ones.
+    assert_eq!(store.general(1).unwrap(), general[1..]);
+}
+
+#[test]
+fn colleague_has_a_single_conversation() {
+    let (_database, mut store, mission) = setup();
+    let mut save = || {
+        let mission = Mission::conversation(mission.colleague_id(), "Help").unwrap();
+        store.save(&Snapshot::new(mission, State::Idle, vec![]))
+    };
+    save().unwrap();
+    assert!(matches!(save(), Err(StoreError::Sqlite(_))));
 }
 
 /// Checks what all fixtures have in common, and returns the notes of mission 1.
@@ -287,6 +346,7 @@ fn check_fixture(sql: &str, new_events: Vec<Event>) -> Memory {
         .missions()
         .unwrap()
         .into_iter()
+        .filter(|overview| !overview.mission.is_conversation())
         .map(|overview| overview.state)
         .collect();
     assert_eq!(

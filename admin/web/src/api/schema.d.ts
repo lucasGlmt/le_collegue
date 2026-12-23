@@ -34,8 +34,37 @@ export interface paths {
          */
         get: operations["list_colleagues"];
         put?: never;
-        /** Create a colleague */
+        /**
+         * Create a colleague
+         * @description One can write to it at once, in its conversation.
+         */
         post: operations["create_colleague"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/general/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the general channel
+         * @description The latest messages, oldest first.
+         */
+        get: operations["list_general_messages"];
+        put?: never;
+        /**
+         * Write to all colleagues
+         * @description Or only to those named in the message, such as `@Ada`. They may reply here
+         *     later. This answers once they all got it: if one is busy, after its current
+         *     step.
+         */
+        post: operations["send_general_message"];
         delete?: never;
         options?: never;
         head?: never;
@@ -51,7 +80,7 @@ export interface paths {
         };
         /**
          * List missions
-         * @description Oldest first. For instance, `?state=awaiting_approval` lists the agents
+         * @description Oldest first, without the conversations: these are with colleagues. For instance, `?state=awaiting_approval` lists the agents
          *     waiting for an approval.
          */
         get: operations["list_missions"];
@@ -185,6 +214,11 @@ export interface components {
             /** @enum {string} */
             type: "answer";
         } | {
+            /** @description At most 4000 characters. Can't be blank. */
+            text: string;
+            /** @enum {string} */
+            type: "say";
+        } | {
             /** @description At most 1000 characters. */
             text: string;
             /** @description At most 80 characters. */
@@ -198,12 +232,28 @@ export interface components {
         };
         /** @enum {string} */
         Author: "agent" | "human";
-        /** @description An agent, to which missions are given. */
+        /**
+         * @description Where a message is written.
+         * @enum {string}
+         */
+        Channel: "private" | "general";
+        /** @description An agent, to which one writes and gives missions. */
         Colleague: {
+            /**
+             * @description The private conversation with it: a mission that never ends. Messages are
+             *     in its journal. Write there with the action `say`.
+             */
+            conversation: components["schemas"]["Mission"];
             /** Format: uuid */
             id: string;
             /** @example Ada */
             name: string;
+        };
+        /** @description A message that was sent to the general channel. */
+        Delivery: {
+            message: components["schemas"]["GeneralMessage"];
+            /** @description Ids of the colleagues who got it. Paused ones don't. */
+            recipients: string[];
         };
         Entry: {
             /** Format: date-time */
@@ -260,6 +310,16 @@ export interface components {
             /** @enum {string} */
             type: "human_answered";
         } | {
+            channel: components["schemas"]["Channel"];
+            text: string;
+            /** @enum {string} */
+            type: "human_said";
+        } | {
+            channel: components["schemas"]["Channel"];
+            text: string;
+            /** @enum {string} */
+            type: "agent_said";
+        } | {
             text: string;
             title: string;
             /** @enum {string} */
@@ -286,9 +346,23 @@ export interface components {
             /** Format: date-time */
             until: string;
         } | {
+            /** @enum {string} */
+            type: "idled";
+        } | {
             summary: string;
             /** @enum {string} */
             type: "completed";
+        };
+        /** @description A message of the general channel. */
+        GeneralMessage: {
+            /** Format: date-time */
+            at: string;
+            /**
+             * Format: uuid
+             * @description Id of the colleague who wrote it. Null for the human.
+             */
+            author?: string | null;
+            text: string;
         };
         JournalPage: {
             entries: components["schemas"]["Entry"][];
@@ -321,6 +395,13 @@ export interface components {
              * @example Ada
              */
             name: string;
+        };
+        NewMessage: {
+            /**
+             * @description At most 4000 characters. Can't be blank.
+             * @example @Ada, any news?
+             */
+            text: string;
         };
         NewMission: {
             /** Format: uuid */
@@ -362,6 +443,9 @@ export interface components {
             request: number;
             /** @enum {string} */
             type: "awaiting_answer";
+        } | {
+            /** @enum {string} */
+            type: "idle";
         } | {
             /** @enum {string} */
             type: "inactive";
@@ -444,13 +528,76 @@ export interface operations {
             };
         };
     };
+    list_general_messages: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of messages: 50 by default, 200 at most. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralMessage"][];
+                };
+            };
+            /** @description Invalid limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    send_general_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewMessage"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Delivery"];
+                };
+            };
+            /** @description Invalid message */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_missions: {
         parameters: {
             query?: {
                 /** @description Only missions with this status. */
                 status?: components["schemas"]["MissionStatus"];
                 /** @description Only missions whose agent is in this state. */
-                state?: "ready" | "sleeping" | "awaiting_approval" | "awaiting_answer" | "inactive";
+                state?: "ready" | "sleeping" | "awaiting_approval" | "awaiting_answer" | "idle" | "inactive";
             };
             header?: never;
             path?: never;

@@ -12,7 +12,7 @@
 mod demo;
 mod http;
 
-use protocol::{Action, Colleague, JournalPage, Mission, Note};
+use protocol::{Action, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -50,10 +50,10 @@ pub trait Api: Send + Sync {
     /// All colleagues, oldest first.
     fn colleagues(&self) -> Result<Vec<Colleague>, Error>;
 
-    /// Adds a colleague.
+    /// Adds a colleague, to which one can write in its conversation.
     fn create_colleague(&self, name: &str) -> Result<Colleague, Error>;
 
-    /// All missions, oldest first.
+    /// All missions, oldest first, without the conversations with colleagues.
     fn missions(&self) -> Result<Vec<Mission>, Error>;
 
     /// A single mission.
@@ -67,6 +67,12 @@ pub trait Api: Send + Sync {
 
     /// The notes of a mission, by title.
     fn notes(&self, id: Uuid) -> Result<Vec<Note>, Error>;
+
+    /// The latest messages of the general channel, oldest first.
+    fn general(&self) -> Result<Vec<GeneralMessage>, Error>;
+
+    /// Writes to all colleagues, or to those that are named, such as `@Ada`.
+    fn announce(&self, text: &str) -> Result<Delivery, Error>;
 
     /// Acts on a mission, and returns it once this is done.
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error>;

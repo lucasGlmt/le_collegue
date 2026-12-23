@@ -7,13 +7,15 @@ use std::time::Duration;
 
 use api::{Action, MissionView, Supervisor, SupervisorError};
 use common::{Database, eventually, send_ask_complete, sleep};
-use engine::{EngineError, Event, MissionError, MissionStatus, State};
+use engine::{Channel, Context, Decision, EngineError, Event, MissionError, MissionStatus, State};
 use uuid::Uuid;
 
 /// Creates a mission and activates it.
 fn activate(supervisor: &Supervisor) -> Uuid {
     let ada = supervisor.create_colleague("Ada").unwrap();
-    let mission = supervisor.create_mission(ada.id(), "Test").unwrap();
+    let mission = supervisor
+        .create_mission(ada.colleague.id(), "Test")
+        .unwrap();
     let id = mission.overview.mission.id();
     supervisor.act(id, Action::Submit).unwrap();
     supervisor.act(id, Action::Activate).unwrap();
@@ -50,7 +52,9 @@ fn mission_is_a_draft_until_it_is_activated() {
     let database = Database::new();
     let supervisor = database.start(sleep);
     let ada = supervisor.create_colleague("Ada").unwrap();
-    let mission = supervisor.create_mission(ada.id(), "Test").unwrap();
+    let mission = supervisor
+        .create_mission(ada.colleague.id(), "Test")
+        .unwrap();
     assert_eq!(
         mission.overview.state,
         State::Inactive(MissionStatus::Draft)
@@ -228,7 +232,7 @@ fn invalid_missions_are_not_created() {
         Err(SupervisorError::UnknownColleague(_))
     ));
     assert!(matches!(
-        supervisor.create_mission(ada.id(), " "),
+        supervisor.create_mission(ada.colleague.id(), " "),
         Err(SupervisorError::Mission(MissionError::BlankObjective))
     ));
     assert!(supervisor.missions().unwrap().is_empty());
@@ -289,4 +293,110 @@ fn notes_are_kept_after_a_restart() {
     // Saved again from what was restored.
     supervisor.act(id, Action::Pause).unwrap();
     assert_eq!(supervisor.notes(id).unwrap(), notes);
+}
+
+#[test]
+fn request_can_be_approved_after_a_message() {
+    let database = Database::new();
+    let supervisor = database.start(send_ask_complete);
+    let id = activate(&supervisor);
+    let request = wait_for(&supervisor, id, is_awaiting_approval).pending_request();
+
+    let say = Action::Say {
+        text: "Hi".into(),
+        channel: Channel::Private,
+    };
+    let mission = supervisor.act(id, say).unwrap();
+    assert!(is_awaiting_approval(&mission.overview.state));
+    assert_eq!(mission.pending_request(), request);
+
+    let request = request.unwrap();
+    supervisor.act(id, Action::Approve { request }).unwrap();
+    wait_for(&supervisor, id, is_awaiting_answer);
+}
+
+/// Repeats in the same channel the last message it got, then waits.
+fn echo(context: &Context<'_>) -> Decision {
+    match context.journal.last().map(|entry| &entry.event) {
+        Some(Event::HumanSaid { text, channel }) => Decision::Say {
+            text: text.clone(),
+            channel: *channel,
+        },
+        _ => Decision::Wait,
+    }
+}
+
+fn is_idle(state: &State) -> bool {
+    matches!(state, State::Idle)
+}
+
+#[test]
+fn colleague_has_a_conversation_that_survives_a_restart() {
+    let database = Database::new();
+    let supervisor = database.start(echo);
+    let ada = supervisor.create_colleague("Ada").unwrap();
+    let id = ada.conversation.overview.mission.id();
+    // It costs nothing until one writes.
+    assert!(is_idle(&ada.conversation.overview.state));
+    assert_eq!(ada.conversation.overview.journal_len, 0);
+    assert!(supervisor.missions().unwrap().is_empty());
+
+    let say = Action::Say {
+        text: "Hi".into(),
+        channel: Channel::Private,
+    };
+    supervisor.act(id, say).unwrap();
+    wait_for(&supervisor, id, is_idle);
+    assert!(supervisor.act(id, Action::Cancel).is_err());
+    assert!(supervisor.general(10).unwrap().is_empty());
+    assert!(supervisor.stop(Duration::from_secs(5)));
+    drop(supervisor);
+
+    let colleagues = database.start(echo).colleagues().unwrap();
+    assert_eq!(colleagues.len(), 1);
+    assert_eq!(colleagues[0].conversation.overview.mission.id(), id);
+    assert_eq!(colleagues[0].conversation.overview.journal_len, 3);
+}
+
+#[test]
+fn colleague_of_a_previous_version_gets_a_conversation() {
+    let database = Database::new();
+    let ada = engine::Colleague::new("Ada").unwrap();
+    database.store().save_colleague(&ada).unwrap();
+    let colleagues = database.start(echo).colleagues().unwrap();
+    assert_eq!(colleagues[0].colleague, ada);
+    assert!(colleagues[0].conversation.running);
+}
+
+#[test]
+fn announcement_reaches_all_active_colleagues_or_those_named() {
+    let database = Database::new();
+    let supervisor = database.start(echo);
+    let [ada, bob, eve] =
+        ["Ada", "Bob", "Eve"].map(|name| supervisor.create_colleague(name).unwrap());
+    let id = |view: &api::ColleagueView| view.colleague.id();
+    let conversation = eve.conversation.overview.mission.id();
+    supervisor.act(conversation, Action::Pause).unwrap();
+
+    let (message, recipients) = supervisor.announce("Hello").unwrap();
+    assert_eq!(message.author, None);
+    assert_eq!(recipients, [id(&ada), id(&bob)]);
+    eventually(|| (supervisor.general(10).unwrap().len() == 3).then_some(()));
+
+    let (_, recipients) = supervisor.announce("News, @bob?").unwrap();
+    assert_eq!(recipients, [id(&bob)]);
+    let messages = eventually(|| {
+        let messages = supervisor.general(10).unwrap();
+        (messages.len() == 5).then_some(messages)
+    });
+    assert_eq!(messages[0], message);
+    let mut authors = [messages[1].author, messages[2].author];
+    authors.sort();
+    let mut expected = [Some(id(&ada)), Some(id(&bob))];
+    expected.sort();
+    assert_eq!(authors, expected);
+    assert_eq!(messages[4].author, Some(id(&bob)));
+
+    assert!(supervisor.announce(" ").is_err());
+    assert_eq!(supervisor.general(10).unwrap().len(), 5);
 }

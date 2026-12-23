@@ -30,6 +30,7 @@ pub fn state(mission: &Mission) -> Option<String> {
         State::Sleeping { until } => Some(format!("Dort jusqu'au {}", time(*until))),
         State::AwaitingApproval { .. } => Some("Attend ton accord".into()),
         State::AwaitingAnswer { .. } => Some("Attend ta réponse".into()),
+        State::Idle => Some("Attend un message".into()),
         State::Inactive => None,
     }
 }
@@ -67,12 +68,15 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         }
         Event::HumanAsked { question } => ("Question posée".into(), vec![question]),
         Event::HumanAnswered { answer, .. } => ("Réponse reçue".into(), vec![answer]),
+        Event::HumanSaid { text, .. } => ("Ton message".into(), vec![text]),
+        Event::AgentSaid { text, .. } => ("Message de l'agent".into(), vec![text]),
         Event::NoteSaved { title, text } => (format!("Note écrite : {title}"), vec![text]),
         Event::NoteDeleted { title } => (format!("Note supprimée : {title}"), vec![]),
         Event::NoteRejected { title, error } => (format!("Note refusée : {title}"), vec![error]),
         Event::BrainFailed { error } => ("Le LLM a échoué".into(), vec![error]),
         Event::StepLimitReached => ("Trop d'actions d'affilée : pause forcée".into(), vec![]),
         Event::Slept { until } => (format!("S'endort jusqu'au {}", time(*until)), vec![]),
+        Event::Idled => ("Attend un message".into(), vec![]),
         Event::Completed { summary } => ("Mission terminée".into(), vec![summary]),
     }
 }

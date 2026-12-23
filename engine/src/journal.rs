@@ -13,6 +13,17 @@ pub struct Entry {
     pub event: Event,
 }
 
+/// Where a message is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    /// Between the human and this agent.
+    #[default]
+    Private,
+    /// Shared by the human and all agents.
+    General,
+}
+
 /// Something that happened during a mission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +55,18 @@ pub enum Event {
     HumanAsked { question: String },
     /// A human answered the question.
     HumanAnswered { question: String, answer: String },
+    /// A human wrote to the agent.
+    HumanSaid {
+        text: String,
+        #[serde(default)]
+        channel: Channel,
+    },
+    /// The agent wrote to the human.
+    AgentSaid {
+        text: String,
+        #[serde(default)]
+        channel: Channel,
+    },
     /// The agent wrote a note. Those of humans are not logged.
     NoteSaved { title: String, text: String },
     /// The agent deleted a note.
@@ -56,6 +79,8 @@ pub enum Event {
     StepLimitReached,
     /// The agent went to sleep.
     Slept { until: SystemTime },
+    /// The agent has nothing to do until a human writes.
+    Idled,
     /// The mission was completed.
     Completed { summary: String },
 }

@@ -1,4 +1,4 @@
-mod schema;
+pub(super) mod schema;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -23,7 +23,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
 
 /// List missions
 ///
-/// Oldest first. For instance, `?state=awaiting_approval` lists the agents
+/// Oldest first, without the conversations: these are with colleagues. For instance, `?state=awaiting_approval` lists the agents
 /// waiting for an approval.
 #[utoipa::path(
     get,

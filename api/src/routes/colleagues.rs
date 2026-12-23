@@ -6,16 +6,19 @@ use utoipa_axum::routes;
 
 use super::error::ApiError;
 use super::extract::Json;
+use super::missions::schema::mission;
 use super::{Shared, blocking};
+use crate::ColleagueView;
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new().routes(routes!(list, create))
 }
 
-fn describe(colleague: engine::Colleague) -> Colleague {
+fn describe(view: ColleagueView) -> Colleague {
     Colleague {
-        id: colleague.id(),
-        name: colleague.name().into(),
+        id: view.colleague.id(),
+        name: view.colleague.name().into(),
+        conversation: mission(&view.conversation),
     }
 }
 
@@ -35,6 +38,8 @@ async fn list(State(supervisor): State<Shared>) -> Result<axum::Json<Vec<Colleag
 }
 
 /// Create a colleague
+///
+/// One can write to it at once, in its conversation.
 #[utoipa::path(
     post,
     path = "/",

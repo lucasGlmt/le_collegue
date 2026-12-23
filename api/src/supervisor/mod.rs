@@ -6,18 +6,25 @@ mod worker;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use engine::{
-    BoxError, Brain, Colleague, ColleagueError, Engine, EngineError, Entry, Memory, MemoryError,
-    Mission, MissionError, MissionStatus, Skill, Snapshot, State,
+    BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Limits,
+    Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State,
 };
-use store::{MissionOverview, Store, StoreError};
+use store::{GeneralMessage, MissionOverview, Store, StoreError};
 use thiserror::Error;
 use uuid::Uuid;
 
 pub use action::Action;
 use worker::Worker;
+
+/// How to behave in a conversation, given to colleagues instead of a mission.
+const CONVERSATION: &str = "un collègue de l'humain. Aide-le selon ce qu'il te demande";
+
+/// Shortest sleep in a conversation, as each wake-up is billed by the LLM's
+/// provider. Messages wake up the agent anyway.
+const MIN_SLEEP: Duration = Duration::from_secs(15 * 60);
 
 /// Gives agents what they need to work. Called once per mission.
 pub trait AgentFactory: Send + Sync {
@@ -85,16 +92,17 @@ impl MissionView {
     /// Identifies what the agent is waiting for, if it waits for a human: the
     /// position in the journal of the request.
     pub fn pending_request(&self) -> Option<usize> {
-        pending_request(&self.overview.state, self.overview.journal_len)
+        self.overview.pending_request
     }
 }
 
-/// A request is always the last entry, as nothing happens until it is replied to.
-fn pending_request(state: &State, journal_len: usize) -> Option<usize> {
-    match state {
-        State::AwaitingApproval { .. } | State::AwaitingAnswer { .. } => journal_len.checked_sub(1),
-        _ => None,
-    }
+/// A colleague, as seen from outside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColleagueView {
+    /// What is stored.
+    pub colleague: Colleague,
+    /// The mission that never ends where the human writes to it.
+    pub conversation: MissionView,
 }
 
 /// Runs an agent per mission, each in its own thread, and saves them.
@@ -108,7 +116,8 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    /// Resumes all the stored missions that are not over.
+    /// Resumes all the stored missions that are not over, and starts a
+    /// conversation with the colleagues that have none.
     ///
     /// The store must not be used by another supervisor.
     ///
@@ -140,18 +149,38 @@ impl Supervisor {
         for engine in engines {
             supervisor.spawn(engine);
         }
+
+        // Created by a version without conversations, or just before a crash.
+        let known: Vec<_> = supervisor.colleagues()?;
+        let colleagues = supervisor.store().colleagues()?;
+        for colleague in colleagues {
+            if !known.iter().any(|view| view.colleague == colleague) {
+                supervisor.start_conversation(&colleague)?;
+            }
+        }
         Ok(supervisor)
     }
 
-    /// Adds a colleague.
+    /// Adds a colleague and starts a conversation with it. It does nothing until
+    /// one writes to it.
     ///
     /// # Errors
     ///
-    /// [`SupervisorError::Colleague`] or [`SupervisorError::Store`].
-    pub fn create_colleague(&self, name: &str) -> Result<Colleague, SupervisorError> {
+    /// Any [`SupervisorError`].
+    pub fn create_colleague(&self, name: &str) -> Result<ColleagueView, SupervisorError> {
         let colleague = Colleague::new(name)?;
         self.store().save_colleague(&colleague)?;
-        Ok(colleague)
+        let conversation = self.start_conversation(&colleague)?;
+        Ok(ColleagueView {
+            colleague,
+            conversation,
+        })
+    }
+
+    fn start_conversation(&self, colleague: &Colleague) -> Result<MissionView, SupervisorError> {
+        let objective = format!("Tu es {}, {CONVERSATION}.", colleague.name());
+        let mission = Mission::conversation(colleague.id(), objective)?;
+        self.add(Snapshot::new(mission, State::Idle, Vec::new()))
     }
 
     /// All colleagues, oldest first.
@@ -159,8 +188,80 @@ impl Supervisor {
     /// # Errors
     ///
     /// [`SupervisorError::Store`].
-    pub fn colleagues(&self) -> Result<Vec<Colleague>, SupervisorError> {
-        Ok(self.store().colleagues()?)
+    pub fn colleagues(&self) -> Result<Vec<ColleagueView>, SupervisorError> {
+        let colleagues = self.store().colleagues()?;
+        let mut conversations = self.store().missions()?;
+        conversations.retain(|overview| overview.mission.is_conversation());
+
+        let views = colleagues.into_iter().filter_map(|colleague| {
+            let index = conversations
+                .iter()
+                // One that is being created may have none yet.
+                .position(|overview| overview.mission.colleague_id() == colleague.id())?;
+            Some(ColleagueView {
+                colleague,
+                conversation: self.view(conversations.swap_remove(index)),
+            })
+        });
+        Ok(views.collect())
+    }
+
+    /// Writes to all colleagues, or only to those that are named, such as
+    /// `@Ada`. Returns the message and the ids of those who got it: neither the
+    /// paused ones, nor those stopped by an error.
+    ///
+    /// If some are busy, this waits for the end of their current step.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Engine`] if the message is invalid, or
+    /// [`SupervisorError::Store`].
+    pub fn announce(&self, text: &str) -> Result<(GeneralMessage, Vec<Uuid>), SupervisorError> {
+        engine::check_message(text)?;
+        let mut colleagues = self.colleagues()?;
+        let is_named = |view: &ColleagueView| protocol::mentions(text, view.colleague.name());
+        if colleagues.iter().any(is_named) {
+            colleagues.retain(is_named);
+        }
+        colleagues
+            .retain(|view| view.conversation.overview.mission.status() == MissionStatus::Active);
+
+        let at = SystemTime::now();
+        self.store().save_announcement(at, text)?;
+
+        // Sent to all before waiting for any.
+        let sent: Vec<_> = colleagues
+            .iter()
+            .filter_map(|view| {
+                let id = view.conversation.overview.mission.id();
+                let result = self.workers().get(&id)?.handle().send(Action::Say {
+                    text: text.into(),
+                    channel: Channel::General,
+                });
+                Some((view.colleague.id(), result))
+            })
+            .collect();
+        let recipients = sent
+            .into_iter()
+            .filter(|(_, result)| matches!(result.recv(), Ok(Ok(()))))
+            .map(|(id, _)| id)
+            .collect();
+
+        let message = GeneralMessage {
+            at,
+            author: None,
+            text: text.into(),
+        };
+        Ok((message, recipients))
+    }
+
+    /// The last `limit` messages of the general channel, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Store`].
+    pub fn general(&self, limit: usize) -> Result<Vec<GeneralMessage>, SupervisorError> {
+        Ok(self.store().general(limit)?)
     }
 
     /// Adds a mission, as a draft: its agent does nothing until it is
@@ -174,26 +275,33 @@ impl Supervisor {
         colleague_id: Uuid,
         objective: &str,
     ) -> Result<MissionView, SupervisorError> {
-        if !self.colleagues()?.iter().any(|c| c.id() == colleague_id) {
+        let colleagues = self.store().colleagues()?;
+        if !colleagues.iter().any(|c| c.id() == colleague_id) {
             return Err(SupervisorError::UnknownColleague(colleague_id));
         }
 
         let mission = Mission::new(colleague_id, objective)?;
-        let id = mission.id();
-        let snapshot = Snapshot::new(mission, State::Ready, Vec::new());
+        self.add(Snapshot::new(mission, State::Ready, Vec::new()))
+    }
+
+    /// Saves a new mission and starts its agent.
+    fn add(&self, snapshot: Snapshot) -> Result<MissionView, SupervisorError> {
+        let id = snapshot.mission().id();
         let engine = self.engine(snapshot.clone())?;
         self.store().save(&snapshot)?;
         self.spawn(engine);
         self.mission(id)
     }
 
-    /// All missions, oldest first.
+    /// All missions, oldest first, without the conversations: see
+    /// [`colleagues`](Self::colleagues).
     ///
     /// # Errors
     ///
     /// [`SupervisorError::Store`].
     pub fn missions(&self) -> Result<Vec<MissionView>, SupervisorError> {
-        let missions = self.store().missions()?;
+        let mut missions = self.store().missions()?;
+        missions.retain(|overview| !overview.mission.is_conversation());
         Ok(missions.into_iter().map(|m| self.view(m)).collect())
     }
 
@@ -279,7 +387,14 @@ impl Supervisor {
     fn engine(&self, snapshot: Snapshot) -> Result<Engine, SupervisorError> {
         let brain = self.factory.brain().map_err(SupervisorError::Factory)?;
         let skills = self.factory.skills(snapshot.mission());
+        let is_conversation = snapshot.mission().is_conversation();
         let mut engine = Engine::restore(snapshot, brain);
+        if is_conversation {
+            engine = engine.with_limits(Limits {
+                min_sleep: MIN_SLEEP,
+                ..Limits::default()
+            });
+        }
         for skill in skills {
             engine = engine
                 .with_skill(skill)

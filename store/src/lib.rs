@@ -86,6 +86,20 @@ pub struct MissionOverview {
     pub state: State,
     /// Number of entries in its journal.
     pub journal_len: usize,
+    /// Position in the journal of the approval or the answer that the agent waits
+    /// for, see [`Engine::pending_request`](engine::Engine::pending_request).
+    pub pending_request: Option<usize>,
+}
+
+/// A message read by the human and all colleagues, see [`Store::general`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneralMessage {
+    /// When it was written.
+    pub at: SystemTime,
+    /// The colleague who wrote it, or `None` for the human.
+    pub author: Option<Uuid>,
+    /// What it says.
+    pub text: String,
 }
 
 /// A SQLite database.
@@ -167,8 +181,9 @@ impl Store {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute(
-            "INSERT INTO missions (id, colleague_id, objective, status, state, wake_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO missions
+                 (id, colleague_id, objective, status, state, wake_at, is_conversation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (id) DO UPDATE SET
                  status = excluded.status,
                  state = excluded.state,
@@ -180,6 +195,7 @@ impl Store {
                 mission.status().to_string(),
                 serde_json::to_string(snapshot.state())?,
                 wake_at,
+                mission.is_conversation(),
             ],
         )?;
 
@@ -290,6 +306,52 @@ impl Store {
         notes(&self.connection, &mission_id.to_string())
     }
 
+    /// Saves what the human wrote to all colleagues. This does not give it to
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::TimeOutOfRange`].
+    pub fn save_announcement(&mut self, at: SystemTime, text: &str) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO announcements (at, text) VALUES (?1, ?2)",
+            params![to_nanos(at)?, text],
+        )?;
+        Ok(())
+    }
+
+    /// The last `limit` messages of the general channel, oldest first: those of
+    /// the human, and those that agents wrote there according to their journal.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite.
+    pub fn general(&self, limit: usize) -> Result<Vec<GeneralMessage>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT at, NULL AS author, text, 0 AS source, id AS position FROM announcements
+             UNION ALL
+             SELECT at, colleague_id, json_extract(event, '$.agent_said.text'),
+                 missions.rowid, position
+             FROM journal JOIN missions ON missions.id = mission_id
+             WHERE kind = 'agent_said'
+                 AND json_extract(event, '$.agent_said.channel') = 'general'
+             ORDER BY at DESC, source DESC, position DESC LIMIT ?1",
+        )?;
+        let mut rows = statement.query([limit])?;
+
+        let mut messages = Vec::new();
+        while let Some(row) = rows.next()? {
+            let author: Option<String> = row.get(1)?;
+            messages.push(GeneralMessage {
+                at: from_nanos(row.get(0)?)?,
+                author: serde_json::from_value(author.into())?,
+                text: row.get(2)?,
+            });
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+
     /// A mission without its journal. `None` if it is not stored.
     ///
     /// # Errors
@@ -325,8 +387,13 @@ impl Store {
     }
 }
 
-const SELECT_MISSION: &str = "SELECT id, colleague_id, objective, status, state,
-    (SELECT count(*) FROM journal WHERE mission_id = missions.id) FROM missions";
+const SELECT_MISSION: &str = "SELECT id, colleague_id, objective, status, state, is_conversation,
+    (SELECT count(*) FROM journal WHERE mission_id = missions.id),
+    CASE WHEN state LIKE '{\"awaiting_%' THEN (
+        SELECT position FROM journal
+        WHERE mission_id = missions.id AND kind IN ('approval_requested', 'human_asked')
+        ORDER BY position DESC LIMIT 1
+    ) END FROM missions";
 
 fn journal(
     connection: &Connection,
@@ -371,10 +438,15 @@ fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
         MissionStatus::Active => state,
         status => State::Inactive(status),
     };
+    let pending_request = match state {
+        State::AwaitingApproval { .. } | State::AwaitingAnswer { .. } => row.get(7)?,
+        _ => None,
+    };
     Ok(MissionOverview {
         mission,
         state,
         journal_len,
+        pending_request,
     })
 }
 
@@ -386,9 +458,10 @@ fn mission(row: &Row<'_>) -> Result<(Mission, State, usize), StoreError> {
         "colleague_id": row.get::<_, String>(1)?,
         "objective": row.get::<_, String>(2)?,
         "status": row.get::<_, String>(3)?,
+        "is_conversation": row.get::<_, bool>(5)?,
     }))?;
     let state = serde_json::from_str(&row.get::<_, String>(4)?)?;
-    Ok((mission, state, row.get(5)?))
+    Ok((mission, state, row.get(6)?))
 }
 
 /// Reads the `at` and `event` columns, the first one being at `index`.

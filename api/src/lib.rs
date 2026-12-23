@@ -23,4 +23,6 @@ mod supervisor;
 pub use config::{Config, ConfigError};
 pub use factory::LlmFactory;
 pub use routes::{openapi, router};
-pub use supervisor::{Action, AgentFactory, MissionView, Supervisor, SupervisorError};
+pub use supervisor::{
+    Action, AgentFactory, ColleagueView, MissionView, Supervisor, SupervisorError,
+};

@@ -1,8 +1,8 @@
 //! What decides the agent's next move.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use crate::{BoxError, Entry, Memory, Mission, SkillInfo};
+use crate::{BoxError, Channel, Entry, Memory, Mission, SkillInfo};
 
 /// Chooses what an agent does next, typically by asking an LLM.
 ///
@@ -37,6 +37,8 @@ pub struct Context<'a> {
     pub memory: &'a Memory,
     /// The skills that can be used.
     pub skills: &'a [SkillInfo],
+    /// Shortest sleep allowed: a shorter one is extended.
+    pub min_sleep: Duration,
 }
 
 /// The next move proposed by a [`Brain`].
@@ -51,10 +53,19 @@ pub enum Decision {
     },
     /// Do nothing until the given time.
     SleepUntil(SystemTime),
+    /// Do nothing until a human writes.
+    Wait,
     /// Ask a question and wait for the answer.
     AskHuman {
         /// The question.
         question: String,
+    },
+    /// Write to the human, without waiting for a reply.
+    Say {
+        /// The message.
+        text: String,
+        /// Where to write it.
+        channel: Channel,
     },
     /// Write a note, replacing the one with the same title.
     SaveNote {
