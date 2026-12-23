@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -65,6 +66,8 @@ impl Member {
 struct Simulated {
     mission: Mission,
     is_conversation: bool,
+    /// What it was doing when its colleague was taken away.
+    suspended: Option<State>,
     journal: Vec<Entry>,
     notes: Vec<Note>,
 }
@@ -154,6 +157,12 @@ impl Demo {
         mission.set(MissionStatus::Completed, State::Inactive);
         mission.mission.running = false;
 
+        let mission = world.add(marcel, "Compare les offres de trois hébergeurs");
+        mission.start();
+        mission.log(succeeded("read_page", "https://example.com", "Offres 2027"));
+        mission.sleep();
+        mission.assign(None);
+
         Self(Mutex::new(world))
     }
 
@@ -220,6 +229,13 @@ impl World {
         self.missions.last_mut().expect("it was just added")
     }
 
+    fn member(&mut self, id: Uuid) -> Result<&mut Member, Error> {
+        let mut members = self.members.iter_mut();
+        members
+            .find(|member| member.id == id)
+            .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))
+    }
+
     fn find(&mut self, id: Uuid) -> Result<&mut Simulated, Error> {
         let conversations = self.members.iter_mut().map(|m| &mut m.conversation);
         self.missions
@@ -235,7 +251,7 @@ impl Simulated {
         Self {
             mission: Mission {
                 id: Uuid::new_v4(),
-                colleague_id,
+                colleague_id: Some(colleague_id),
                 objective: objective.into(),
                 status: MissionStatus::Draft,
                 state: State::Inactive,
@@ -243,6 +259,7 @@ impl Simulated {
                 journal_len: 0,
             },
             is_conversation: false,
+            suspended: None,
             journal: Vec::new(),
             notes: Vec::new(),
         }
@@ -256,7 +273,10 @@ impl Simulated {
             channel,
         });
         if self.mission.status != MissionStatus::Active
-            || matches!(self.mission.state, State::AwaitingApproval { .. })
+            || matches!(
+                self.mission.state,
+                State::AwaitingApproval { .. } | State::Unassigned
+            )
         {
             return None;
         }
@@ -308,6 +328,48 @@ impl Simulated {
         self.set(MissionStatus::Active, State::Ready);
     }
 
+    fn is_over(&self) -> bool {
+        matches!(
+            self.mission.status,
+            MissionStatus::Completed | MissionStatus::Cancelled
+        )
+    }
+
+    /// Without a colleague, an active mission does nothing.
+    fn suspend(&mut self) {
+        if self.mission.colleague_id.is_none()
+            && self.mission.status == MissionStatus::Active
+            && self.mission.state != State::Unassigned
+        {
+            let state = mem::replace(&mut self.mission.state, State::Unassigned);
+            self.suspended = Some(state);
+        }
+    }
+
+    fn assign(&mut self, colleague: Option<(Uuid, String)>) {
+        let id = colleague.as_ref().map(|(id, _)| *id);
+        if id == self.mission.colleague_id {
+            return;
+        }
+        self.mission.colleague_id = id;
+        self.log(match colleague {
+            Some((_, colleague)) => Event::Assigned { colleague },
+            None => Event::Unassigned,
+        });
+
+        if self.mission.state == State::Unassigned {
+            self.mission.state = self.suspended.take().unwrap_or(State::Ready);
+        }
+        // It has to ask again.
+        if matches!(self.mission.state, State::AwaitingApproval { .. }) {
+            self.mission.state = State::Ready;
+        }
+        if id.is_some() && self.mission.state == State::Ready {
+            self.rest();
+        }
+        self.suspend();
+    }
+
     fn sleep(&mut self) {
         let until = Timestamp::now() + SignedDuration::from_hours(1);
         self.log(Event::Slept { until });
@@ -355,7 +417,9 @@ impl Simulated {
             (Action::Submit, S::Draft, state) => self.set(S::Pending, state),
             (Action::Activate, S::Pending, _) | (Action::Resume, S::Paused, _) => {
                 self.start();
-                self.rest();
+                if self.mission.colleague_id.is_some() {
+                    self.rest();
+                }
             }
             (Action::Pause, S::Active, _) => self.set(S::Paused, State::Inactive),
             (Action::Cancel, S::Completed | S::Cancelled, _) => {
@@ -436,6 +500,7 @@ impl Simulated {
                 return Err(refused("invalid_transition", message));
             }
         }
+        self.suspend();
         Ok(())
     }
 }
@@ -478,6 +543,25 @@ impl Api for Demo {
         Ok(colleague)
     }
 
+    fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {
+        let mut world = self.world();
+        world.member(id)?;
+        world.members.retain(|member| member.id != id);
+        world.general.retain(|message| message.author != Some(id));
+        for simulated in &mut world.missions {
+            if simulated.mission.colleague_id != Some(id) {
+                continue;
+            }
+            if simulated.is_over() {
+                simulated.mission.colleague_id = None;
+            } else {
+                simulated.assign(None);
+            }
+        }
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
     fn missions(&self) -> Result<Vec<Mission>, Error> {
         let world = self.world();
         Ok(world.missions.iter().map(|m| m.mission.clone()).collect())
@@ -489,17 +573,31 @@ impl Api for Demo {
 
     fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error> {
         let mut world = self.world();
-        if !world.members.iter().any(|c| c.id == colleague) {
-            return Err(refused(
-                "unknown_colleague",
-                "this colleague does not exist",
-            ));
-        }
+        world.member(colleague)?;
         if objective.trim().is_empty() {
             return Err(refused("invalid_mission", "a mission needs an objective"));
         }
         let mission = world.add(colleague, objective).mission.clone();
         world.publish(Update::Everything);
+        Ok(mission)
+    }
+
+    fn assign(&self, id: Uuid, colleague: Option<Uuid>) -> Result<Mission, Error> {
+        let mut world = self.world();
+        let colleague = colleague
+            .map(|id| world.member(id).map(|member| (id, member.name.clone())))
+            .transpose()?;
+        let simulated = world.find(id)?;
+        if simulated.is_conversation {
+            let message = "can't reassign a conversation";
+            return Err(refused("invalid_transition", message));
+        }
+        if simulated.is_over() {
+            return Err(refused("mission_over", "the mission is over"));
+        }
+        simulated.assign(colleague);
+        let mission = simulated.mission.clone();
+        world.publish(Update::Mission { id });
         Ok(mission)
     }
 
@@ -540,11 +638,7 @@ impl Api for Demo {
 
     fn mark_read(&self, colleague: Uuid, until: Timestamp) -> Result<(), Error> {
         let mut world = self.world();
-        let member = world
-            .members
-            .iter_mut()
-            .find(|member| member.id == colleague)
-            .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))?;
+        let member = world.member(colleague)?;
         member.read = member.read.max(until.min(Timestamp::now()));
         let id = member.conversation.mission.id;
         world.publish(Update::Mission { id });

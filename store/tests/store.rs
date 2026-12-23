@@ -226,8 +226,10 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v2, expected);
     let v3 = check_fixture(include_str!("fixtures/v3.sql"), new_events.clone());
     assert_eq!(v3, expected);
-    let v4 = check_fixture(include_str!("fixtures/v4.sql"), new_events);
+    let v4 = check_fixture(include_str!("fixtures/v4.sql"), new_events.clone());
     assert_eq!(v4, expected);
+    let v5 = check_fixture(include_str!("fixtures/v5.sql"), new_events);
+    assert_eq!(v5, expected);
 }
 
 #[test]
@@ -280,7 +282,7 @@ fn conversations_of_version_3_can_still_be_read() {
 fn colleague_has_a_single_conversation() {
     let (_database, mut store, mission) = setup();
     let mut save = || {
-        let mission = Mission::conversation(mission.colleague_id(), "Help").unwrap();
+        let mission = Mission::conversation(mission.colleague_id().unwrap(), "Help").unwrap();
         store.save(&Snapshot::new(mission, State::Idle, vec![]))
     };
     save().unwrap();
@@ -339,7 +341,7 @@ fn check_fixture(sql: &str, new_events: Vec<Event>) -> Memory {
     expected.extend(new_events);
     let snapshot = store.load(id(1)).unwrap().unwrap();
     assert_eq!(snapshot.mission().objective(), "Mission 1");
-    assert_eq!(snapshot.mission().colleague_id(), id(12));
+    assert_eq!(snapshot.mission().colleague_id(), Some(id(12)));
     assert_eq!(snapshot.journal().len(), expected.len());
     for (i, (entry, event)) in snapshot.journal().iter().zip(expected).enumerate() {
         assert_eq!(entry.at, at(i as u64, i as u32));
@@ -405,7 +407,7 @@ fn notes_are_saved_replaced_and_deleted() {
 #[test]
 fn messages_of_agents_are_unread_until_marked() {
     let (_database, mut store, other) = setup();
-    let ada = other.colleague_id();
+    let ada = other.colleague_id().unwrap();
     let said = |seconds, channel| Entry {
         at: at(seconds, 5),
         event: Event::AgentSaid {
@@ -447,4 +449,64 @@ fn messages_of_agents_are_unread_until_marked() {
     store.mark_read(Some(ada), at(1, 5)).unwrap();
     store.mark_read(None, future).unwrap();
     assert_eq!(store.unread().unwrap(), [(Some(ada), 1)].into());
+}
+
+#[test]
+fn missions_outlive_their_colleague_but_not_its_conversation() {
+    let (_database, mut store, mission) = setup();
+    let ada = mission.colleague_id().unwrap();
+    let bob = Colleague::new("Bob").unwrap();
+    store.save_colleague(&bob).unwrap();
+    let said = |text: &str| Entry {
+        at: at(1, 0),
+        event: Event::AgentSaid {
+            text: text.into(),
+            channel: Channel::General,
+        },
+    };
+    let mut memory = Memory::default();
+    memory.save(at(1, 2), Author::Agent, "a", "1").unwrap();
+    let mut talk = |colleague, text| {
+        let conversation = Mission::conversation(colleague, "Help").unwrap();
+        let id = conversation.id();
+        let snapshot = Snapshot::new(conversation, State::Idle, vec![said(text)]);
+        store.save(&snapshot.with_memory(memory.clone())).unwrap();
+        id
+    };
+    let (deleted, kept) = (talk(ada, "Ada"), talk(bob.id(), "Bob"));
+    let snapshot = Snapshot::new(mission.clone(), State::Ready, vec![slept(1), said("Hi")]);
+    store.save(&snapshot.with_memory(memory.clone())).unwrap();
+
+    assert!(store.delete_colleague(ada).unwrap());
+    assert!(!store.delete_colleague(ada).unwrap());
+    assert_eq!(store.colleagues().unwrap(), std::slice::from_ref(&bob));
+    assert_eq!(store.load(deleted).unwrap(), None);
+    assert!(store.journal(deleted, 0, 10).unwrap().is_empty());
+    assert_eq!(store.notes(deleted).unwrap(), Memory::default());
+    assert!(store.load(kept).unwrap().is_some());
+    // Nobody else seems to have written what it said.
+    let general = store.general(10).unwrap();
+    let authors: Vec<_> = general.iter().map(|message| message.author).collect();
+    assert_eq!(authors, [Some(bob.id())]);
+
+    let overview = store.mission(mission.id()).unwrap().unwrap();
+    assert_eq!(overview.mission.colleague_id(), None);
+    assert_eq!(overview.state, State::Unassigned);
+    let snapshot = store.load(mission.id()).unwrap().unwrap();
+    assert_eq!(snapshot.journal().len(), 2);
+    assert_eq!(snapshot.memory(), &memory);
+
+    // It can be given to someone else.
+    let mut mission = snapshot.mission().clone();
+    mission.assign(Some(bob.id())).unwrap();
+    store
+        .save(&Snapshot::new(
+            mission.clone(),
+            State::Ready,
+            snapshot.journal().to_vec(),
+        ))
+        .unwrap();
+    let overview = store.mission(mission.id()).unwrap().unwrap();
+    assert_eq!(overview.mission, mission);
+    assert_eq!(overview.state, State::Ready);
 }

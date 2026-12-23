@@ -6,7 +6,7 @@ use engine::{Colleague, Mission, MissionStatus};
 fn mission_goes_from_draft_to_completed() {
     let ada = Colleague::new("Ada").unwrap();
     let mut mission = Mission::new(ada.id(), "Sort the inbox").unwrap();
-    assert_eq!(mission.colleague_id(), ada.id());
+    assert_eq!(mission.colleague_id(), Some(ada.id()));
 
     mission.submit().unwrap();
     mission.activate().unwrap();

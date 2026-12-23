@@ -36,6 +36,7 @@ pub(in crate::routes) fn mission(view: &MissionView) -> Mission {
                 State::AwaitingAnswer { request, question }
             }
             engine::State::Idle => State::Idle,
+            engine::State::Unassigned => State::Unassigned,
             engine::State::Inactive(_) => State::Inactive,
         },
         running: view.running,
@@ -73,6 +74,7 @@ enum StateKind {
     AwaitingApproval,
     AwaitingAnswer,
     Idle,
+    Unassigned,
     Inactive,
 }
 
@@ -84,6 +86,7 @@ impl Filter {
             State::AwaitingApproval { .. } => StateKind::AwaitingApproval,
             State::AwaitingAnswer { .. } => StateKind::AwaitingAnswer,
             State::Idle => StateKind::Idle,
+            State::Unassigned => StateKind::Unassigned,
             State::Inactive => StateKind::Inactive,
         };
         self.status.is_none_or(|status| status == mission.status)
@@ -219,6 +222,8 @@ fn event(event: engine::Event) -> Event {
             until: timestamp(until),
         },
         E::Idled => Event::Idled,
+        E::Assigned { colleague } => Event::Assigned { colleague },
+        E::Unassigned => Event::Unassigned,
         E::Completed { summary } => Event::Completed { summary },
     }
 }

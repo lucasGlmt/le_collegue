@@ -5,7 +5,7 @@ use gpui::{Context, Entity, Task};
 use protocol::{Colleague, Mission};
 use uuid::Uuid;
 
-use super::{Live, ask, is_waiting};
+use super::{Live, ask, is_over, is_waiting};
 
 /// All missions, kept up to date.
 pub struct Missions {
@@ -15,6 +15,9 @@ pub struct Missions {
     /// `None` until they are known.
     missions: Option<Vec<Mission>>,
     error: Option<Error>,
+    /// Changes when a colleague is added or deleted: what was asked before that is
+    /// outdated.
+    revision: usize,
     /// Stops when dropped.
     _refresh: Task<()>,
 }
@@ -25,15 +28,24 @@ impl Missions {
     pub fn new(api: Arc<dyn Api>, live: &Entity<Live>, cx: &mut Context<Self>) -> Self {
         // Holds at most one wake-up: enough, as everything is asked again.
         let (wake, woken) = async_channel::bounded(1);
+        let outdated = wake.clone();
         cx.subscribe(live, move |_, _, _, _| {
             let _ = wake.try_send(());
         })
         .detach();
 
         let refresh = cx.spawn(async move |this, cx| {
-            while let Ok(snapshot) = this.update(cx, |this, cx| this.fetch(cx)) {
+            while let Ok((revision, snapshot)) =
+                this.update(cx, |this, cx| (this.revision, this.fetch(cx)))
+            {
                 let snapshot = snapshot.await;
-                let updated = this.update(cx, |this, cx| this.apply(snapshot, cx));
+                let updated = this.update(cx, |this, cx| {
+                    if this.revision == revision {
+                        this.apply(snapshot, cx);
+                    } else {
+                        let _ = outdated.try_send(());
+                    }
+                });
                 if updated.is_err() || woken.recv().await.is_err() {
                     break;
                 }
@@ -45,6 +57,7 @@ impl Missions {
             general_unread: 0,
             missions: None,
             error: None,
+            revision: 0,
             _refresh: refresh,
         }
     }
@@ -79,6 +92,61 @@ impl Missions {
             .iter()
             .find(|colleague| colleague.id == id)?;
         Some(&colleague.name)
+    }
+
+    /// Whatever the case, as in mentions.
+    pub fn is_name_taken(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        let mut colleagues = self.colleagues.iter();
+        colleagues.any(|colleague| colleague.name.to_lowercase() == name)
+    }
+
+    /// Adds a colleague. It is known here as soon as this ends.
+    pub fn create_colleague(
+        &self,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Colleague, Error>> {
+        let created = ask(&self.api, cx, move |api| api.create_colleague(&name));
+        cx.spawn(async move |this, cx| {
+            let colleague = created.await?;
+            // Fails if the app was closed.
+            let _ = this.update(cx, |this, cx| {
+                if !this.colleagues.iter().any(|known| known.id == colleague.id) {
+                    this.colleagues.push(colleague.clone());
+                }
+                this.revision += 1;
+                cx.notify();
+            });
+            Ok(colleague)
+        })
+    }
+
+    /// Deletes a colleague. It is forgotten here as soon as this ends.
+    pub fn delete_colleague(&self, id: Uuid, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
+        let deleted = ask(&self.api, cx, move |api| api.delete_colleague(id));
+        cx.spawn(async move |this, cx| {
+            deleted.await?;
+            // Fails if the app was closed.
+            let _ = this.update(cx, |this, cx| {
+                this.colleagues.retain(|colleague| colleague.id != id);
+                let missions = this.missions.iter_mut().flatten();
+                for mission in missions.filter(|m| m.colleague_id == Some(id)) {
+                    mission.colleague_id = None;
+                }
+                this.revision += 1;
+                cx.notify();
+            });
+            Ok(())
+        })
+    }
+
+    /// Number of missions of a colleague that are not over.
+    pub fn count_ongoing(&self, colleague: Uuid) -> usize {
+        let missions = self.missions.iter().flatten();
+        missions
+            .filter(|mission| mission.colleague_id == Some(colleague) && !is_over(mission))
+            .count()
     }
 
     /// Why missions may be outdated.
@@ -146,7 +214,10 @@ mod tests {
             assert_eq!(missions.waiting(), 2);
             let sorted = missions.sorted().unwrap();
             let waiting: Vec<_> = sorted.iter().map(|mission| is_waiting(mission)).collect();
-            assert_eq!(waiting, [true, true, false, false, false, false, false]);
+            assert_eq!(
+                waiting,
+                [true, true, false, false, false, false, false, false]
+            );
         });
     }
 

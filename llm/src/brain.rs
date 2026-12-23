@@ -207,6 +207,10 @@ fn describe(entry: &Entry, time_zone: &TimeZone) -> Result<Value, BoxError> {
             json!({ "event": "slept", "until": format_time(*until, time_zone)? })
         }
         Event::Idled => json!({ "event": "waited_for_a_message" }),
+        Event::Assigned { colleague } => {
+            json!({ "event": "mission_given_to_a_colleague", "colleague": colleague })
+        }
+        Event::Unassigned => json!({ "event": "mission_taken_away_from_its_colleague" }),
         Event::Completed { summary } => json!({ "event": "completed", "summary": summary }),
     };
 
@@ -587,7 +591,8 @@ mod tests {
             };
             tools(&context).into_iter().map(|tool| tool.name).collect()
         };
-        let conversation = Mission::conversation(mission().colleague_id(), "Help").unwrap();
+        let conversation =
+            Mission::conversation(mission().colleague_id().unwrap(), "Help").unwrap();
         assert_eq!(
             offered(&conversation),
             ["sleep", "save_note", "send_message", "wait_for_message"]

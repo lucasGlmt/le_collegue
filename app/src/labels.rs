@@ -31,8 +31,33 @@ pub fn state(mission: &Mission) -> Option<String> {
         State::AwaitingApproval { .. } => Some("Attend ton accord".into()),
         State::AwaitingAnswer { .. } => Some("Attend ta réponse".into()),
         State::Idle => Some("Attend un message".into()),
-        State::Inactive => None,
+        // Said where its colleague is named.
+        State::Unassigned | State::Inactive => None,
     }
+}
+
+/// Who is in charge of a mission, whose name is `None` if it is not known.
+pub fn colleague(mission: &Mission, name: Option<&str>) -> String {
+    match (mission.colleague_id, name) {
+        (None, _) => "Sans collègue".into(),
+        (Some(_), Some(name)) => name.into(),
+        (Some(_), None) => "Collègue inconnu".into(),
+    }
+}
+
+/// What is lost, and what is not, by deleting a colleague in charge of `missions`
+/// that are not over.
+pub fn deletion(name: &str, missions: usize) -> String {
+    let missions = match missions {
+        0 => String::new(),
+        1 => " Sa mission en cours est gardée, en attente d'un autre collègue.".into(),
+        _ => format!(
+            " Ses {missions} missions en cours sont gardées, en attente d'un autre collègue."
+        ),
+    };
+    format!(
+        "Supprimer {name} ? Votre conversation et ses messages dans Général seront effacés pour de bon.{missions}"
+    )
 }
 
 /// A button to change the status, with the actions that it runs.
@@ -77,6 +102,8 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         Event::StepLimitReached => ("Trop d'actions d'affilée : pause forcée".into(), vec![]),
         Event::Slept { until } => (format!("S'endort jusqu'au {}", time(*until)), vec![]),
         Event::Idled => ("Attend un message".into(), vec![]),
+        Event::Assigned { colleague } => (format!("Confiée à {colleague}"), vec![]),
+        Event::Unassigned => ("Retirée à son collègue".into(), vec![]),
         Event::Completed { summary } => ("Mission terminée".into(), vec![summary]),
     }
 }
@@ -108,6 +135,10 @@ pub fn missions_link(waiting: usize) -> String {
 }
 
 pub const WRITE: &str = "Écris un message (Maj + Entrée pour aller à la ligne)";
+
+pub fn name_taken(name: &str) -> String {
+    format!("{name} existe déjà.")
+}
 
 pub fn approval(skill: &str) -> String {
     format!("L'agent veut utiliser {skill} avec exactement ceci :")

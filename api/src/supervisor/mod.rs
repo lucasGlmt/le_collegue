@@ -19,7 +19,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub use action::Action;
-use worker::Worker;
+use worker::{Order, Worker};
 
 /// How to behave in a conversation, given to colleagues instead of a mission.
 const CONVERSATION: &str = "un collègue de l'humain. Aide-le selon ce qu'il te demande";
@@ -120,6 +120,9 @@ pub struct Supervisor {
     store: Arc<Mutex<Store>>,
     factory: Box<dyn AgentFactory>,
     workers: Mutex<HashMap<Uuid, Worker>>,
+    /// Held while missions are given to colleagues or these deleted, so that no
+    /// mission is given to a deleted one.
+    assigning: Mutex<()>,
     /// `None` once stopped, to end subscriptions.
     updates: Mutex<Option<broadcast::Sender<Update>>>,
 }
@@ -141,6 +144,7 @@ impl Supervisor {
             store: Arc::new(Mutex::new(store)),
             factory: Box::new(factory),
             workers: Mutex::default(),
+            assigning: Mutex::default(),
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
         };
 
@@ -203,6 +207,58 @@ impl Supervisor {
         })
     }
 
+    /// Deletes a colleague and its conversation, including what it wrote in the
+    /// general channel. Its missions are kept, without any colleague.
+    ///
+    /// If it is busy, this waits for the end of its current steps.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownColleague`] or [`SupervisorError::Store`].
+    pub fn delete_colleague(&self, id: Uuid) -> Result<(), SupervisorError> {
+        let _assigning = lock(&self.assigning);
+        self.find_colleague(id)?;
+        let mut missions = self.store().missions()?;
+        missions.retain(|overview| overview.mission.colleague_id() == Some(id));
+
+        // Agents must not save their mission with a colleague that is deleted.
+        // All are asked before waiting for any.
+        let mut unassigned = Vec::new();
+        let mut stopping = Vec::new();
+        for overview in &missions {
+            let mission_id = overview.mission.id();
+            if overview.mission.is_conversation() {
+                let worker = self.workers().remove(&mission_id);
+                stopping.extend(worker.map(Worker::stop));
+            } else if let Some(worker) = self.workers().get(&mission_id) {
+                unassigned.push(worker.handle().send(Order::Assign {
+                    colleague: None,
+                    skills: Vec::new(),
+                }));
+            }
+        }
+        for result in unassigned {
+            // Fails if the mission is over or its agent stopped: the store does
+            // what is left.
+            let _ = result.recv();
+        }
+        for thread in stopping {
+            // An agent that panicked doesn't save anything either.
+            let _ = thread.join();
+        }
+
+        self.store().delete_colleague(id)?;
+        self.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn find_colleague(&self, id: Uuid) -> Result<Colleague, SupervisorError> {
+        let mut colleagues = self.store().colleagues()?.into_iter();
+        colleagues
+            .find(|colleague| colleague.id() == id)
+            .ok_or(SupervisorError::UnknownColleague(id))
+    }
+
     fn start_conversation(&self, colleague: &Colleague) -> Result<MissionView, SupervisorError> {
         let objective = format!("Tu es {}, {CONVERSATION}.", colleague.name());
         let mission = Mission::conversation(colleague.id(), objective)?;
@@ -224,7 +280,7 @@ impl Supervisor {
             let index = conversations
                 .iter()
                 // One that is being created may have none yet.
-                .position(|overview| overview.mission.colleague_id() == colleague.id())?;
+                .position(|overview| overview.mission.colleague_id() == Some(colleague.id()))?;
             Some(ColleagueView {
                 unread: unread.get(&Some(colleague.id())).copied().unwrap_or(0),
                 colleague,
@@ -347,13 +403,34 @@ impl Supervisor {
         colleague_id: Uuid,
         objective: &str,
     ) -> Result<MissionView, SupervisorError> {
-        let colleagues = self.store().colleagues()?;
-        if !colleagues.iter().any(|c| c.id() == colleague_id) {
-            return Err(SupervisorError::UnknownColleague(colleague_id));
-        }
-
+        let _assigning = lock(&self.assigning);
+        self.find_colleague(colleague_id)?;
         let mission = Mission::new(colleague_id, objective)?;
         self.add(Snapshot::new(mission, State::Ready, Vec::new()))
+    }
+
+    /// Gives a mission to a colleague, or to nobody: it then waits for one. Its
+    /// journal and notes are kept, but not a request for approval.
+    ///
+    /// If the agent is busy, this waits for the end of its current step.
+    ///
+    /// # Errors
+    ///
+    /// Any [`SupervisorError`], notably if this is a conversation.
+    pub fn assign(
+        &self,
+        id: Uuid,
+        colleague: Option<Uuid>,
+    ) -> Result<MissionView, SupervisorError> {
+        let _assigning = lock(&self.assigning);
+        let colleague = colleague.map(|id| self.find_colleague(id)).transpose()?;
+        let mut mission = self.mission(id)?.overview.mission;
+        if mission.status().is_terminal() {
+            return Err(SupervisorError::MissionOver(mission.status()));
+        }
+        mission.assign(colleague.as_ref().map(Colleague::id))?;
+        let skills = self.factory.skills(&mission);
+        self.order(id, Order::Assign { colleague, skills })
     }
 
     /// Saves a new mission and starts its agent.
@@ -423,10 +500,14 @@ impl Supervisor {
     ///
     /// Any [`SupervisorError`].
     pub fn act(&self, id: Uuid, action: Action) -> Result<MissionView, SupervisorError> {
+        self.order(id, action)
+    }
+
+    fn order(&self, id: Uuid, order: impl Into<Order>) -> Result<MissionView, SupervisorError> {
         // The lock must not be held while waiting for the agent.
         let handle = self.workers().get(&id).map(Worker::handle);
 
-        match handle.and_then(|handle| handle.perform(action)) {
+        match handle.and_then(|handle| handle.perform(order)) {
             Some(result) => {
                 result?;
                 self.mission(id)

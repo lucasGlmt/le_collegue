@@ -100,7 +100,7 @@ impl fmt::Display for MissionStatus {
 #[serde(try_from = "MissionData")]
 pub struct Mission {
     id: Uuid,
-    colleague_id: Uuid,
+    colleague_id: Option<Uuid>,
     objective: String,
     status: MissionStatus,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -111,7 +111,7 @@ pub struct Mission {
 #[derive(Deserialize)]
 struct MissionData {
     id: Uuid,
-    colleague_id: Uuid,
+    colleague_id: Option<Uuid>,
     objective: String,
     status: MissionStatus,
     #[serde(default)]
@@ -122,9 +122,10 @@ impl TryFrom<MissionData> for Mission {
     type Error = MissionError;
 
     fn try_from(data: MissionData) -> Result<Self, MissionError> {
-        let mission = Self::new(data.colleague_id, data.objective)?;
+        let mission = Self::new(Uuid::nil(), data.objective)?;
         Ok(Self {
             id: data.id,
+            colleague_id: data.colleague_id,
             status: data.status,
             is_conversation: data.is_conversation,
             ..mission
@@ -150,7 +151,7 @@ impl Mission {
 
         Ok(Self {
             id: Uuid::new_v4(),
-            colleague_id,
+            colleague_id: Some(colleague_id),
             objective,
             status: MissionStatus::Draft,
             is_conversation: false,
@@ -228,6 +229,24 @@ impl Mission {
         )
     }
 
+    /// Gives the mission to a colleague, or to nobody. Its status is kept, but
+    /// nothing happens without a colleague.
+    ///
+    /// `colleague_id` is not checked: the caller must ensure it exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MissionError::InvalidTransition`] if the mission is already
+    /// completed or cancelled, or [`MissionError::Endless`] for a conversation.
+    pub fn assign(&mut self, colleague_id: Option<Uuid>) -> Result<(), MissionError> {
+        if self.is_conversation {
+            return Err(MissionError::Endless { action: "reassign" });
+        }
+        self.transition("reassign", !self.status.is_terminal(), self.status)?;
+        self.colleague_id = colleague_id;
+        Ok(())
+    }
+
     /// Finishes an active mission: `Active` to `Completed`.
     ///
     /// # Errors
@@ -272,8 +291,9 @@ impl Mission {
         self.id
     }
 
-    /// Id of the colleague in charge of the mission.
-    pub fn colleague_id(&self) -> Uuid {
+    /// Id of the colleague in charge of the mission, if any. A conversation always
+    /// has one.
+    pub fn colleague_id(&self) -> Option<Uuid> {
         self.colleague_id
     }
 
@@ -350,7 +370,7 @@ mod tests {
         let colleague_id = Uuid::new_v4();
         let mission = Mission::new(colleague_id, "Sort the inbox").unwrap();
 
-        assert_eq!(mission.colleague_id(), colleague_id);
+        assert_eq!(mission.colleague_id(), Some(colleague_id));
         assert_eq!(mission.objective(), "Sort the inbox");
         assert_eq!(mission.status(), Draft);
     }

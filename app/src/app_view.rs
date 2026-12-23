@@ -8,7 +8,9 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
+use protocol::Colleague;
 
+use crate::new_colleague::{Created, NewColleague};
 use crate::route::{Navigate, Route};
 use crate::screens::{ChannelScreen, MissionScreen, MissionsScreen};
 use crate::state::{Live, Missions, Place, is_waiting};
@@ -19,6 +21,7 @@ pub struct AppView {
     api: Arc<dyn Api>,
     live: Entity<Live>,
     missions: Entity<Missions>,
+    new_colleague: Entity<NewColleague>,
     route: Route,
     screen: AnyView,
     /// Listens to the screen.
@@ -35,7 +38,21 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let missions = cx.new(|cx| Missions::new(Arc::clone(&api), &live, cx));
-        cx.observe(&missions, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&missions, window, |this, _, window, cx| {
+            this.forget_deleted(window, cx);
+            cx.notify();
+        })
+        .detach();
+
+        let new_colleague = cx.new(|cx| NewColleague::new(missions.clone(), window, cx));
+        cx.subscribe_in(
+            &new_colleague,
+            window,
+            |this, _, Created(colleague), window, cx| {
+                this.navigate(Route::Channel(private(colleague)), window, cx);
+            },
+        )
+        .detach();
 
         let general = cx.new(|cx| {
             let api = Arc::clone(&api);
@@ -47,10 +64,32 @@ impl AppView {
             api,
             live,
             missions,
+            new_colleague,
             route: Route::Channel(Place::General),
             screen,
             _navigation: navigation,
             channels: HashMap::from([(Place::General, general)]),
+        }
+    }
+
+    /// Closes the channels of colleagues that no longer exist.
+    fn forget_deleted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let missions = self.missions.read(cx);
+        // Nothing is known yet.
+        if missions.sorted().is_none() {
+            return;
+        }
+        let exists = |place: Place| match place {
+            Place::General => true,
+            Place::Private { colleague, .. } => missions.colleague_name(colleague).is_some(),
+        };
+        self.channels.retain(|place, _| exists(*place));
+        let is_open = match self.route {
+            Route::Channel(place) | Route::Conversation { place, .. } => exists(place),
+            Route::Missions | Route::Mission(_) => true,
+        };
+        if !is_open {
+            self.navigate(Route::Channel(Place::General), window, cx);
         }
     }
 
@@ -76,8 +115,17 @@ impl AppView {
         let missions = self.missions.clone();
         let live = &self.live;
         let mission = |id, back, window: &mut Window, cx: &mut Context<Self>| {
-            let screen =
-                cx.new(|cx| MissionScreen::new(Arc::clone(&api), live, id, back, window, cx));
+            let screen = cx.new(|cx| {
+                MissionScreen::new(
+                    Arc::clone(&api),
+                    live,
+                    missions.clone(),
+                    id,
+                    back,
+                    window,
+                    cx,
+                )
+            });
             show(screen, window, cx)
         };
         match route {
@@ -110,10 +158,6 @@ impl AppView {
             .iter()
             .enumerate()
             .map(|(index, colleague)| {
-                let place = Place::Private {
-                    colleague: colleague.id,
-                    conversation: colleague.conversation.id,
-                };
                 let is_waiting = is_waiting(&colleague.conversation);
                 let name = format!("channel-{index}");
                 self.link(
@@ -121,7 +165,7 @@ impl AppView {
                     colleague.name.clone(),
                     colleague.unread,
                     is_waiting,
-                    Route::Channel(place),
+                    Route::Channel(private(colleague)),
                     cx,
                 )
             })
@@ -145,14 +189,7 @@ impl AppView {
                         .size_full()
                         .gap_1()
                         .child(general)
-                        .child(
-                            div()
-                                .px_2()
-                                .pt_3()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Collègues"),
-                        )
+                        .child(self.new_colleague.clone())
                         .children(colleagues)
                         .overflow_y_scrollbar(),
                 ),
@@ -210,6 +247,14 @@ impl AppView {
                     .bg(theme.warning)
             }));
         if is_open { link.bg(highlight) } else { link }
+    }
+}
+
+/// The channel of a colleague.
+fn private(colleague: &Colleague) -> Place {
+    Place::Private {
+        colleague: colleague.id,
+        conversation: colleague.conversation.id,
     }
 }
 
@@ -373,5 +418,105 @@ mod tests {
         assert_eq!(unread(), (2, 0));
         click(cx, "general");
         assert_eq!(unread(), (0, 0));
+    }
+
+    #[gpui::test]
+    fn a_new_colleague_can_be_written_to_at_once(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        click(cx, "add-colleague");
+        cx.simulate_input("ada");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        // There is already one with this name.
+        assert_eq!(demo.colleagues().unwrap().len(), 3);
+
+        click(cx, "add-colleague");
+        click(cx, "add-colleague");
+        cx.simulate_keystrokes("backspace backspace backspace");
+        cx.simulate_input("Léon");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let leon = demo.colleagues().unwrap()[3].clone();
+        assert_eq!(leon.name, "Léon");
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Channel(private(&leon)));
+
+        cx.simulate_input("Bienvenue");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let leon = demo.colleagues().unwrap()[3].clone();
+        assert_eq!(leon.conversation.journal_len, 3);
+    }
+
+    #[gpui::test]
+    fn a_colleague_is_deleted_once_confirmed(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let ada = demo.colleagues().unwrap()[0].id;
+        click(cx, "channel-0");
+        click(cx, "delete");
+        click(cx, "cancel-delete");
+        assert!(cx.debug_bounds("confirm-delete").is_none());
+        // Going elsewhere is not a confirmation either.
+        click(cx, "delete");
+        click(cx, "general");
+        click(cx, "channel-0");
+        assert!(cx.debug_bounds("confirm-delete").is_none());
+        assert_eq!(demo.colleagues().unwrap().len(), 3);
+
+        click(cx, "delete");
+        click(cx, "confirm-delete");
+        assert!(demo.colleagues().unwrap().iter().all(|c| c.id != ada));
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.route, Route::Channel(Place::General));
+            assert_eq!(view.channels.len(), 1);
+            assert_eq!(view.missions.read(cx).colleagues().len(), 2);
+        });
+        let missions = demo.missions().unwrap();
+        assert!(missions.iter().all(|m| m.colleague_id != Some(ada)));
+        assert!(cx.debug_bounds("delete").is_none());
+    }
+
+    #[gpui::test]
+    fn channel_of_a_colleague_deleted_elsewhere_is_closed(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        click(cx, "channel-1");
+        click(cx, "journal");
+        // There is nobody else to give a conversation to.
+        assert!(cx.debug_bounds("change-colleague").is_none());
+        let marcel = demo.colleagues().unwrap()[1].id;
+        demo.delete_colleague(marcel).unwrap();
+        let live = view.read_with(cx, |view, _| view.live.clone());
+        live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+        cx.run_until_parked();
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Channel(Place::General));
+    }
+
+    #[gpui::test]
+    fn a_mission_is_given_to_someone_else_or_nobody(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let zoe = demo.colleagues().unwrap()[2].id;
+        let id = demo.missions().unwrap()[0].id;
+        click(cx, "missions");
+        click(cx, "mission-1");
+
+        click(cx, "change-colleague");
+        // Already in charge of it.
+        assert!(cx.debug_bounds("assign-0").is_none());
+        click(cx, "assign-2");
+        let mission = demo.mission(id).unwrap();
+        assert_eq!(mission.colleague_id, Some(zoe));
+        assert!(cx.debug_bounds("approve").is_none());
+
+        click(cx, "change-colleague");
+        click(cx, "unassign");
+        let mission = demo.mission(id).unwrap();
+        assert_eq!(mission.colleague_id, None);
+        assert_eq!(mission.state, State::Unassigned);
+
+        click(cx, "change-colleague");
+        assert!(cx.debug_bounds("unassign").is_none());
+        click(cx, "assign-0");
+        assert!(demo.mission(id).unwrap().colleague_id.is_some());
     }
 }

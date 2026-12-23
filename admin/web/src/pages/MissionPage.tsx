@@ -29,7 +29,7 @@ export function MissionPage() {
           </Typography>
         </Stack>
         <Typography variant="h5" component="h1">
-          Mission confiée à {colleague?.name ?? '…'}
+          {mission.colleague_id ? `Mission confiée à ${colleague?.name ?? '…'}` : 'Mission sans collègue'}
         </Typography>
         <Typography sx={{ whiteSpace: 'pre-wrap' }}>{mission.objective}</Typography>
       </Stack>

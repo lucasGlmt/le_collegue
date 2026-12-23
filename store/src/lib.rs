@@ -163,6 +163,41 @@ impl Store {
         Ok(colleagues)
     }
 
+    /// Deletes a colleague and its conversation, including what it wrote in the
+    /// general channel. Its missions are kept, without any colleague. Returns
+    /// whether it was stored.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite. Nothing is then deleted.
+    pub fn delete_colleague(&mut self, id: Uuid) -> Result<bool, StoreError> {
+        let id = id.to_string();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for table in ["journal", "notes"] {
+            transaction.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE mission_id IN (
+                         SELECT id FROM missions WHERE colleague_id = ?1 AND is_conversation = 1
+                     )"
+                ),
+                [&id],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM missions WHERE colleague_id = ?1 AND is_conversation = 1",
+            [&id],
+        )?;
+        transaction.execute(
+            "UPDATE missions SET colleague_id = NULL WHERE colleague_id = ?1",
+            [&id],
+        )?;
+        let deleted = transaction.execute("DELETE FROM colleagues WHERE id = ?1", [&id])?;
+        transaction.commit()?;
+        Ok(deleted > 0)
+    }
+
     /// Adds a mission, or updates it: only new journal entries are written.
     ///
     /// Its colleague must have been [saved](Self::save_colleague) before.
@@ -186,12 +221,13 @@ impl Store {
                  (id, colleague_id, objective, status, state, wake_at, is_conversation)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (id) DO UPDATE SET
+                 colleague_id = excluded.colleague_id,
                  status = excluded.status,
                  state = excluded.state,
                  wake_at = excluded.wake_at",
             params![
                 id,
-                mission.colleague_id().to_string(),
+                mission.colleague_id().map(|id| id.to_string()),
                 mission.objective(),
                 mission.status().to_string(),
                 serde_json::to_string(snapshot.state())?,
@@ -334,7 +370,7 @@ impl Store {
              SELECT at, colleague_id, json_extract(event, '$.agent_said.text'),
                  missions.rowid, position
              FROM journal JOIN missions ON missions.id = mission_id
-             WHERE kind = 'agent_said'
+             WHERE kind = 'agent_said' AND colleague_id IS NOT NULL
                  AND json_extract(event, '$.agent_said.channel') = 'general'
              ORDER BY at DESC, source DESC, position DESC LIMIT ?1",
         )?;
@@ -365,7 +401,7 @@ impl Store {
                  SELECT colleague_id, at, is_conversation,
                      json_extract(event, '$.agent_said.channel') = 'general' AS is_general
                  FROM journal JOIN missions ON missions.id = mission_id
-                 WHERE kind = 'agent_said'
+                 WHERE kind = 'agent_said' AND colleague_id IS NOT NULL
              )
              SELECT colleague_id, COUNT(*)
              FROM said JOIN colleagues ON colleagues.id = colleague_id
@@ -495,6 +531,7 @@ fn notes(connection: &Connection, mission_id: &str) -> Result<Memory, StoreError
 fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
     let (mission, state, journal_len) = mission(row)?;
     let state = match mission.status() {
+        MissionStatus::Active if mission.colleague_id().is_none() => State::Unassigned,
         MissionStatus::Active => state,
         status => State::Inactive(status),
     };
@@ -515,7 +552,7 @@ fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
 fn mission(row: &Row<'_>) -> Result<(Mission, State, usize), StoreError> {
     let mission = serde_json::from_value(json!({
         "id": row.get::<_, String>(0)?,
-        "colleague_id": row.get::<_, String>(1)?,
+        "colleague_id": row.get::<_, Option<String>>(1)?,
         "objective": row.get::<_, String>(2)?,
         "status": row.get::<_, String>(3)?,
         "is_conversation": row.get::<_, bool>(5)?,

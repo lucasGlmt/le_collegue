@@ -24,7 +24,9 @@ export function MissionsPage() {
   const [creating, setCreating] = useState(false)
 
   const nameOf = (mission: Mission) =>
-    colleagues.data?.find(({ id }) => id === mission.colleague_id)?.name ?? '…'
+    mission.colleague_id
+      ? (colleagues.data?.find(({ id }) => id === mission.colleague_id)?.name ?? '…')
+      : 'Sans collègue'
   const newestFirst = [...(missions.data ?? [])].reverse()
   const waiting = newestFirst.filter(isWaiting)
 

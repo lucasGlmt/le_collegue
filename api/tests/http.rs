@@ -312,6 +312,7 @@ async fn openapi_describes_all_routes() {
     assert_eq!(
         routes,
         [
+            "delete /v1/colleagues/{id}",
             "get /health",
             "get /v1/colleagues",
             "get /v1/general",
@@ -327,6 +328,7 @@ async fn openapi_describes_all_routes() {
             "post /v1/general/read",
             "post /v1/missions",
             "post /v1/missions/{id}/actions",
+            "put /v1/missions/{id}/colleague",
         ]
     );
     assert_references_exist(&openapi, &openapi);
@@ -411,4 +413,18 @@ async fn general_channel_is_written_and_read() {
     let (status, error) = client.post(path, json!({ "text": " " })).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(error["code"], "invalid_message");
+}
+
+#[tokio::test]
+async fn colleague_is_named_or_explicitly_nobody() {
+    let client = Client::new(sleep);
+    let mission = client.create_mission().await;
+    let path = format!("{mission}/colleague");
+    // Forgetting it must not take the mission away.
+    let (status, _) = client.send(request(Method::PUT, &path, "{}")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let nobody = r#"{"colleague_id":null}"#;
+    let (status, updated) = client.send(request(Method::PUT, &path, nobody)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["colleague_id"], Value::Null);
 }

@@ -104,6 +104,23 @@ impl OpenMission {
     /// Runs `actions` in order, until one fails. They go on even if the mission
     /// is closed meanwhile.
     pub fn act(&mut self, actions: Vec<Action>, cx: &mut Context<Self>) {
+        self.change(cx, move |api, id| {
+            actions
+                .iter()
+                .try_for_each(|action| api.act(id, action).map(drop))
+        });
+    }
+
+    /// Gives the mission to a colleague, or to nobody.
+    pub fn assign(&mut self, colleague: Option<Uuid>, cx: &mut Context<Self>) {
+        self.change(cx, move |api, id| api.assign(id, colleague).map(drop));
+    }
+
+    fn change(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&dyn Api, Uuid) -> Result<(), Error> + Send + 'static,
+    ) {
         if self.is_acting {
             return;
         }
@@ -114,9 +131,7 @@ impl OpenMission {
 
         let id = self.id;
         let outcome = ask(&self.api, cx, move |api| {
-            let result = actions
-                .iter()
-                .try_for_each(|action| api.act(id, action).map(drop));
+            let result = change(api, id);
             Ok((result, fetch(api, id)))
         });
         cx.spawn(async move |this, cx| {

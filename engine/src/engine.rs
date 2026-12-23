@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    Author, Brain, Channel, Context, Decision, Entry, Event, Memory, MemoryError, Mission,
-    MissionError, MissionStatus, Skill, SkillInfo, Snapshot,
+    Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory, MemoryError,
+    Mission, MissionError, MissionStatus, Skill, SkillInfo, Snapshot,
 };
 
 /// Longest message that a human can write, in characters.
@@ -85,6 +85,8 @@ pub enum State {
     },
     /// Nothing to do until a human [writes](Engine::say).
     Idle,
+    /// The mission is active, but [given](Engine::assign) to nobody.
+    Unassigned,
     /// The mission is paused or over.
     Inactive(MissionStatus),
 }
@@ -132,7 +134,8 @@ pub struct Engine {
     limits: Limits,
     journal: Vec<Entry>,
     memory: Memory,
-    /// Never `Inactive`: that one is derived from the mission by `state()`.
+    /// Never `Inactive` nor `Unassigned`: these are derived from the mission by
+    /// `state()`.
     state: State,
 }
 
@@ -162,7 +165,7 @@ impl Engine {
         let (mission, state, journal, memory) = snapshot.into_parts();
         let state = match state {
             // Not produced by `snapshot`, and would block the engine forever.
-            State::Inactive(_) => State::Ready,
+            State::Inactive(_) | State::Unassigned => State::Ready,
             state => state,
         };
 
@@ -194,11 +197,7 @@ impl Engine {
     ///
     /// Returns [`EngineError::DuplicateSkill`] if the name is already taken.
     pub fn with_skill(mut self, skill: impl Skill + 'static) -> Result<Self, EngineError> {
-        let info = SkillInfo {
-            name: skill.name().to_owned(),
-            description: skill.description().to_owned(),
-            requires_approval: skill.requires_approval(),
-        };
+        let info = info(&skill);
         if self.infos.iter().any(|other| other.name == info.name) {
             return Err(EngineError::DuplicateSkill(info.name));
         }
@@ -206,6 +205,23 @@ impl Engine {
         self.infos.push(info);
         self.skills.push(Box::new(skill));
         Ok(self)
+    }
+
+    /// Replaces all skills, if none has the same name as another.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::DuplicateSkill`]. The previous skills are then kept.
+    pub fn replace_skills(&mut self, skills: Vec<Box<dyn Skill>>) -> Result<(), EngineError> {
+        let infos: Vec<_> = skills.iter().map(|skill| info(&**skill)).collect();
+        for (index, info) in infos.iter().enumerate() {
+            if infos[..index].iter().any(|other| other.name == info.name) {
+                return Err(EngineError::DuplicateSkill(info.name.clone()));
+            }
+        }
+        self.infos = infos;
+        self.skills = skills;
+        Ok(())
     }
 
     /// Replaces the default limits.
@@ -434,6 +450,40 @@ impl Engine {
         self.mission.resume()
     }
 
+    /// Gives the mission to a colleague, or to nobody. The journal and the notes
+    /// are kept, but not a request for approval: it was made by someone else, so
+    /// the next colleague has to ask again.
+    ///
+    /// Skills may depend on the colleague: see
+    /// [`replace_skills`](Self::replace_skills).
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::assign`].
+    pub fn assign(
+        &mut self,
+        now: SystemTime,
+        colleague: Option<&Colleague>,
+    ) -> Result<(), MissionError> {
+        let previous = self.mission.colleague_id();
+        self.mission.assign(colleague.map(Colleague::id))?;
+        if self.mission.colleague_id() == previous {
+            return Ok(());
+        }
+
+        if matches!(self.state, State::AwaitingApproval { .. }) {
+            self.state = State::Ready;
+        }
+        let event = match colleague {
+            Some(colleague) => Event::Assigned {
+                colleague: colleague.name().into(),
+            },
+            None => Event::Unassigned,
+        };
+        self.log(now, event);
+        Ok(())
+    }
+
     /// Cancels the mission for good.
     ///
     /// # Errors
@@ -446,6 +496,7 @@ impl Engine {
     /// What the engine is doing.
     pub fn state(&self) -> State {
         match self.mission.status() {
+            MissionStatus::Active if self.mission.colleague_id().is_none() => State::Unassigned,
             MissionStatus::Active => self.state.clone(),
             status => State::Inactive(status),
         }
@@ -604,6 +655,15 @@ pub fn check_message(text: &str) -> Result<(), EngineError> {
         return Err(EngineError::InvalidMessage);
     }
     Ok(())
+}
+
+/// Describes a skill.
+fn info(skill: &dyn Skill) -> SkillInfo {
+    SkillInfo {
+        name: skill.name().to_owned(),
+        description: skill.description().to_owned(),
+        requires_approval: skill.requires_approval(),
+    }
 }
 
 fn rejected(title: String, error: &MemoryError) -> Event {

@@ -28,6 +28,7 @@ export function describeState({ state, status, running }: Mission): string | nul
       return 'Attend ta réponse'
     case 'idle':
       return 'Attend un message'
+    case 'unassigned':
     case 'inactive':
       return null
   }
@@ -90,6 +91,10 @@ export function describeEvent(event: Entry['event']): { title: string; details: 
       return { title: `S'endort jusqu'au ${formatTime(event.until)}`, details: [] }
     case 'idled':
       return { title: 'Attend un message', details: [] }
+    case 'assigned':
+      return { title: `Confiée à ${event.colleague}`, details: [] }
+    case 'unassigned':
+      return { title: 'Retirée à son collègue', details: [] }
     case 'completed':
       return { title: 'Mission terminée', details: [event.summary] }
   }

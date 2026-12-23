@@ -22,6 +22,7 @@ pub(crate) const ALL: &[&str] = &[
     include_str!("../migrations/0002_notes.sql"),
     include_str!("../migrations/0003_conversations.sql"),
     include_str!("../migrations/0004_unread.sql"),
+    include_str!("../migrations/0005_unassigned.sql"),
 ];
 
 /// Runs the missing migrations: all of them, or none if one fails.

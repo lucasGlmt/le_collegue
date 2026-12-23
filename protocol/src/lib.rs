@@ -37,7 +37,8 @@ pub struct NewColleague {
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct Mission {
     pub id: Uuid,
-    pub colleague_id: Uuid,
+    /// Null if nobody is in charge of it. This never happens to a conversation.
+    pub colleague_id: Option<Uuid>,
     #[cfg_attr(
         feature = "openapi",
         schema(example = "Remind me to take a break every hour")
@@ -91,6 +92,8 @@ pub enum State {
     },
     /// Nothing to do until a human writes.
     Idle,
+    /// The mission is active, but has no colleague.
+    Unassigned,
     /// The mission is not active, see its status.
     Inactive,
 }
@@ -105,6 +108,16 @@ pub struct NewMission {
         schema(example = "Remind me to take a break every hour")
     )]
     pub objective: String,
+}
+
+/// Who is in charge of a mission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Assignment {
+    /// Null for nobody. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required))]
+    pub colleague_id: Option<Uuid>,
 }
 
 /// What to do on a mission.
@@ -269,6 +282,13 @@ pub enum Event {
     },
     /// The agent has nothing to do until a human writes.
     Idled,
+    /// The mission was given to a colleague.
+    Assigned {
+        /// Its name.
+        colleague: String,
+    },
+    /// The mission was taken away from its colleague.
+    Unassigned,
     Completed {
         summary: String,
     },

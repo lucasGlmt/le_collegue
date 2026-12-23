@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use protocol::{
-    Action, Colleague, Delivery, ErrorBody, GeneralChannel, GeneralMessage, JournalPage, Mission,
-    NewColleague, NewMessage, NewMission, Note, ReadMark, Update,
+    Action, Assignment, Colleague, Delivery, ErrorBody, GeneralChannel, GeneralMessage,
+    JournalPage, Mission, NewColleague, NewMessage, NewMission, Note, ReadMark, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -120,6 +120,14 @@ impl Api for Http {
         self.post("/colleagues", &NewColleague { name })
     }
 
+    fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(format!("{}/colleagues/{id}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
+    }
+
     fn missions(&self) -> Result<Vec<Mission>, Error> {
         self.get("/missions")
     }
@@ -134,6 +142,16 @@ impl Api for Http {
             objective: objective.into(),
         };
         self.post("/missions", &new)
+    }
+
+    fn assign(&self, id: Uuid, colleague: Option<Uuid>) -> Result<Mission, Error> {
+        let request = self
+            .agent
+            .put(format!("{}/missions/{id}/colleague", self.base))
+            .header("authorization", &self.authorization);
+        read(request.send_json(Assignment {
+            colleague_id: colleague,
+        }))
     }
 
     fn journal(&self, id: Uuid, from: usize) -> Result<JournalPage, Error> {

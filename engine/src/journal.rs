@@ -81,6 +81,10 @@ pub enum Event {
     Slept { until: SystemTime },
     /// The agent has nothing to do until a human writes.
     Idled,
+    /// The mission was given to a colleague, who goes on with what others did.
+    Assigned { colleague: String },
+    /// The mission was taken away from its colleague.
+    Unassigned,
     /// The mission was completed.
     Completed { summary: String },
 }

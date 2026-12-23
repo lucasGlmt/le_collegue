@@ -28,10 +28,11 @@ impl MissionsScreen {
         let theme = cx.theme();
         let hover = theme.list_hover;
         let id = mission.id;
-        let colleague = self.missions.read(cx).colleague_name(mission.colleague_id);
-        let details = colleague
-            .map(str::to_owned)
-            .into_iter()
+        let missions = self.missions.read(cx);
+        let name = mission
+            .colleague_id
+            .and_then(|id| missions.colleague_name(id));
+        let details = std::iter::once(labels::colleague(mission, name))
             .chain(labels::state(mission))
             .collect::<Vec<_>>()
             .join(" · ");

@@ -15,11 +15,15 @@ use uuid::Uuid;
 use crate::components::{error_alert, journal, notes, raw_text, status_tag};
 use crate::labels;
 use crate::route::{Navigate, Route};
-use crate::state::{Live, OpenMission};
+use crate::state::{Live, Missions, OpenMission, is_over};
 
 /// A mission, where the human replies to its agent.
 pub struct MissionScreen {
     state: Entity<OpenMission>,
+    /// Knows the colleagues.
+    missions: Entity<Missions>,
+    /// Whether the colleagues to choose from are shown.
+    is_choosing: bool,
     /// Where to go back.
     back: Route,
     /// The answer to a question, or why something is denied.
@@ -34,6 +38,7 @@ impl MissionScreen {
     pub fn new(
         api: Arc<dyn Api>,
         live: &Entity<Live>,
+        missions: Entity<Missions>,
         id: Uuid,
         back: Route,
         window: &mut Window,
@@ -60,8 +65,11 @@ impl MissionScreen {
 
         let reply = cx.new(|cx| InputState::new(window, cx));
         cx.observe(&reply, |_, _, cx| cx.notify()).detach();
+        cx.observe(&missions, |_, _, cx| cx.notify()).detach();
         Self {
             state,
+            missions,
+            is_choosing: false,
             back,
             reply,
             request: None,
@@ -100,6 +108,80 @@ impl MissionScreen {
                     .children(labels::state(mission))
                     .children(command),
             )
+            .children(self.colleague(mission, cx))
+    }
+
+    /// Who is in charge of the mission, and who could be. `None` for a
+    /// conversation.
+    fn colleague(&self, mission: &Mission, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let missions = self.missions.read(cx);
+        let colleagues = missions.colleagues();
+        if colleagues.iter().any(|c| c.conversation.id == mission.id) {
+            return None;
+        }
+        let is_acting = self.state.read(cx).is_acting();
+        let name = mission
+            .colleague_id
+            .and_then(|id| missions.colleague_name(id));
+        let change = (!is_over(mission)).then(|| {
+            let label = match (self.is_choosing, mission.colleague_id) {
+                (true, _) => "Annuler",
+                (false, Some(_)) => "Changer",
+                (false, None) => "Confier à…",
+            };
+            Button::new("change-colleague")
+                .debug_selector(|| "change-colleague".into())
+                .label(label)
+                .disabled(is_acting)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.is_choosing = !this.is_choosing;
+                    cx.notify();
+                }))
+        });
+
+        let choices = (self.is_choosing && !is_over(mission)).then(|| {
+            let choice = |name: String, label: String, colleague: Option<Uuid>| {
+                let selector = name.clone();
+                Button::new(gpui::SharedString::from(name))
+                    .debug_selector(move || selector)
+                    .label(label)
+                    .disabled(is_acting)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.is_choosing = false;
+                        this.state
+                            .update(cx, |state, cx| state.assign(colleague, cx));
+                        cx.notify();
+                    }))
+            };
+            let others = colleagues
+                .iter()
+                .enumerate()
+                .filter(|(_, colleague)| Some(colleague.id) != mission.colleague_id)
+                .map(|(index, colleague)| {
+                    let name = format!("assign-{index}");
+                    choice(name, colleague.name.clone(), Some(colleague.id))
+                });
+            let nobody = mission
+                .colleague_id
+                .map(|_| choice("unassign".into(), "Personne pour l'instant".into(), None).ghost());
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .children(others)
+                .children(nobody)
+        });
+
+        Some(
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(labels::colleague(mission, name))
+                        .children(change),
+                )
+                .children(choices),
+        )
     }
 
     /// What the agent asks to the human, if anything.

@@ -10,11 +10,20 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{App, AppContext, Task};
+use protocol::{Mission, MissionStatus};
 
 pub use live::Live;
 pub use missions::Missions;
 pub use open_mission::OpenMission;
 pub use thread::{Line, Place, Thread, Unsent, is_waiting};
+
+/// Whether nothing can change a mission anymore.
+pub fn is_over(mission: &Mission) -> bool {
+    matches!(
+        mission.status,
+        MissionStatus::Completed | MissionStatus::Cancelled
+    )
+}
 
 fn ask<T: Send + 'static>(
     api: &Arc<dyn Api>,

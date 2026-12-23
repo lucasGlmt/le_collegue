@@ -1,7 +1,7 @@
 //! Checks that the real API and the demo behave the same way for clients.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ::api::{AgentFactory, Supervisor, router};
 use client::{Api, Demo, Error, Http};
@@ -62,6 +62,15 @@ fn code<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
     }
 }
 
+#[track_caller]
+fn wait_until_asleep(api: &dyn Api, id: Uuid) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(api.mission(id).unwrap().state, State::Sleeping { .. }) {
+        assert!(Instant::now() < deadline, "it never sleeps");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn check(api: &dyn Api) {
     assert!(api.missions().unwrap().is_empty());
     let ada = api.create_colleague("Ada").unwrap();
@@ -78,9 +87,7 @@ fn check(api: &dyn Api) {
     assert_eq!(code(api.act(id, &Action::Activate)), "invalid_transition");
     api.act(id, &Action::Submit).unwrap();
     api.act(id, &Action::Activate).unwrap();
-    while !matches!(api.mission(id).unwrap().state, State::Sleeping { .. }) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until_asleep(api, id);
     let journal = api.journal(id, 0).unwrap();
     assert_eq!((journal.entries.len(), journal.next), (1, None));
     assert!(api.journal(id, 1).unwrap().entries.is_empty());
@@ -88,9 +95,7 @@ fn check(api: &dyn Api) {
     // It wakes up the agent.
     let say = |text: &str| Action::Say { text: text.into() };
     api.act(id, &say("Bonjour")).unwrap();
-    while !matches!(api.mission(id).unwrap().state, State::Sleeping { .. }) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until_asleep(api, id);
     let journal = api.journal(id, 1).unwrap().entries;
     let said = Event::HumanSaid {
         text: "Bonjour".into(),
@@ -131,6 +136,53 @@ fn check(api: &dyn Api) {
     assert_eq!(cancelled.status, MissionStatus::Cancelled);
     assert_eq!(code(api.act(id, &Action::Cancel)), "mission_over");
     assert_eq!(code(api.act(id, &say("Bonjour"))), "mission_over");
+}
+
+fn check_assignments(api: &dyn Api) {
+    let ada = api.create_colleague("Ada").unwrap();
+    let bob = api.create_colleague("Bob").unwrap();
+    let id = api.create_mission(ada.id, "Test").unwrap().id;
+    api.act(id, &Action::Submit).unwrap();
+
+    let mission = api.assign(id, None).unwrap();
+    assert_eq!(mission.colleague_id, None);
+    assert_eq!(mission.state, State::Inactive);
+    let mission = api.act(id, &Action::Activate).unwrap();
+    assert_eq!(mission.state, State::Unassigned);
+    assert!(mission.running);
+    api.act(id, &Action::Pause).unwrap();
+    let resumed = api.act(id, &Action::Resume).unwrap();
+    assert_eq!(resumed.state, State::Unassigned);
+
+    api.assign(id, Some(ada.id)).unwrap();
+    wait_until_asleep(api, id);
+    let journal = api.journal(id, 0).unwrap().entries;
+    assert_eq!(journal[0].event, Event::Unassigned);
+    let colleague = "Ada".to_owned();
+    assert_eq!(journal[1].event, Event::Assigned { colleague });
+
+    let nobody = Uuid::new_v4();
+    assert_eq!(code(api.assign(id, Some(nobody))), "unknown_colleague");
+    assert_eq!(code(api.assign(nobody, None)), "unknown_mission");
+    let conversation = api.assign(bob.conversation.id, None);
+    assert_eq!(code(conversation), "invalid_transition");
+
+    api.delete_colleague(ada.id).unwrap();
+    assert_eq!(code(api.delete_colleague(ada.id)), "unknown_colleague");
+    assert_eq!(api.colleagues().unwrap(), std::slice::from_ref(&bob));
+    assert_eq!(code(api.mission(ada.conversation.id)), "unknown_mission");
+    let mission = api.mission(id).unwrap();
+    assert_eq!(mission.colleague_id, None);
+    assert_eq!(mission.state, State::Unassigned);
+
+    api.act(id, &Action::Cancel).unwrap();
+    assert_eq!(code(api.assign(id, Some(bob.id))), "mission_over");
+}
+
+#[test]
+fn assignments_behave_the_same() {
+    check_assignments(&Demo::empty());
+    with_api(|address| check_assignments(&Http::new(address, TOKEN).unwrap()));
 }
 
 /// Its agents always wait for a message, and never reply.

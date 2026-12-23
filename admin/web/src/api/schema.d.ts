@@ -45,6 +45,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/colleagues/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a colleague
+         * @description For good, with its conversation and what it wrote in the general channel.
+         *     Its missions are kept, but wait for another colleague. The files it created
+         *     are kept too. If it is busy, this answers after its current step.
+         */
+        delete: operations["delete_colleague"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/colleagues/{id}/read": {
         parameters: {
             query?: never;
@@ -191,6 +213,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/missions/{id}/colleague": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Give a mission to a colleague
+         * @description Or take it away, with `null`: the mission then waits for another one. Its
+         *     journal and notes are kept, but an approval being asked is cancelled. This
+         *     answers once done and saved: if the agent is busy, after its current step.
+         */
+        put: operations["assign_mission"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/missions/{id}/journal": {
         parameters: {
             query?: never;
@@ -307,6 +351,14 @@ export interface components {
             title: string;
             /** @enum {string} */
             type: "delete_note";
+        };
+        /** @description Who is in charge of a mission. */
+        Assignment: {
+            /**
+             * Format: uuid
+             * @description Null for nobody. It can't be left out.
+             */
+            colleague_id: string | null;
         };
         /** @enum {string} */
         Author: "agent" | "human";
@@ -429,6 +481,14 @@ export interface components {
             /** @enum {string} */
             type: "idled";
         } | {
+            /** @description Its name. */
+            colleague: string;
+            /** @enum {string} */
+            type: "assigned";
+        } | {
+            /** @enum {string} */
+            type: "unassigned";
+        } | {
             summary: string;
             /** @enum {string} */
             type: "completed";
@@ -456,8 +516,11 @@ export interface components {
         };
         /** @description An objective given to a colleague. */
         Mission: {
-            /** Format: uuid */
-            colleague_id: string;
+            /**
+             * Format: uuid
+             * @description Null if nobody is in charge of it. This never happens to a conversation.
+             */
+            colleague_id?: string | null;
             /** Format: uuid */
             id: string;
             /** @description Number of entries in its journal. */
@@ -539,6 +602,9 @@ export interface components {
         } | {
             /** @enum {string} */
             type: "idle";
+        } | {
+            /** @enum {string} */
+            type: "unassigned";
         } | {
             /** @enum {string} */
             type: "inactive";
@@ -624,6 +690,35 @@ export interface operations {
                 };
             };
             /** @description Invalid colleague */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_colleague: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the colleague */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown colleague */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -780,7 +875,7 @@ export interface operations {
                 /** @description Only missions with this status. */
                 status?: components["schemas"]["MissionStatus"];
                 /** @description Only missions whose agent is in this state. */
-                state?: "ready" | "sleeping" | "awaiting_approval" | "awaiting_answer" | "idle" | "inactive";
+                state?: "ready" | "sleeping" | "awaiting_approval" | "awaiting_answer" | "idle" | "unassigned" | "inactive";
             };
             header?: never;
             path?: never;
@@ -914,6 +1009,69 @@ export interface operations {
                 };
             };
             /** @description Invalid action */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The agent stopped because of an error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    assign_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the mission */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Assignment"];
+            };
+        };
+        responses: {
+            /** @description The updated mission */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Mission"];
+                };
+            };
+            /** @description Unknown mission */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conversation, or mission over */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown colleague */
             422: {
                 headers: {
                     [name: string]: unknown;

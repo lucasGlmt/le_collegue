@@ -26,7 +26,11 @@ impl AgentFactory for LlmFactory {
     }
 
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
-        let mut skills = self.workspace.skills(mission.colleague_id());
+        let mut skills = match mission.colleague_id() {
+            Some(colleague) => self.workspace.skills(colleague),
+            // It does nothing until it has one.
+            None => Vec::new(),
+        };
         skills.extend(self.web.skills());
         skills.extend(self.mail.iter().flat_map(Mail::skills));
         skills.push(Box::new(Notify));

@@ -57,6 +57,10 @@ pub trait Api: Send + Sync {
     /// Adds a colleague, to which one can write in its conversation.
     fn create_colleague(&self, name: &str) -> Result<Colleague, Error>;
 
+    /// Deletes a colleague and its conversation. Its missions are kept, without
+    /// any colleague.
+    fn delete_colleague(&self, id: Uuid) -> Result<(), Error>;
+
     /// All missions, oldest first, without the conversations with colleagues.
     fn missions(&self) -> Result<Vec<Mission>, Error>;
 
@@ -65,6 +69,9 @@ pub trait Api: Send + Sync {
 
     /// Adds a mission, as a draft.
     fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error>;
+
+    /// Gives a mission to a colleague, or to nobody.
+    fn assign(&self, id: Uuid, colleague: Option<Uuid>) -> Result<Mission, Error>;
 
     /// A page of a journal, from the position `from`.
     fn journal(&self, id: Uuid, from: usize) -> Result<JournalPage, Error>;

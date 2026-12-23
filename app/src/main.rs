@@ -3,6 +3,7 @@
 mod app_view;
 mod components;
 mod labels;
+mod new_colleague;
 mod route;
 mod screens;
 mod state;

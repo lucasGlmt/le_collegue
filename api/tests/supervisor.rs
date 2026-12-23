@@ -462,3 +462,102 @@ fn replies_are_unread_until_marked() {
 
     assert!(supervisor.mark_read(Uuid::new_v4(), later).is_err());
 }
+
+fn is_unassigned(state: &State) -> bool {
+    matches!(state, State::Unassigned)
+}
+
+#[test]
+fn mission_goes_from_a_colleague_to_another() {
+    let database = Database::new();
+    let supervisor = database.start(send_ask_complete);
+    let id = activate(&supervisor);
+    let request = wait_for(&supervisor, id, is_awaiting_approval)
+        .pending_request()
+        .unwrap();
+
+    let mission = supervisor.assign(id, None).unwrap();
+    assert_eq!(mission.overview.mission.colleague_id(), None);
+    assert!(is_unassigned(&mission.overview.state));
+    // Nobody would run it.
+    assert!(matches!(
+        supervisor.act(id, Action::Approve { request }),
+        Err(SupervisorError::Engine(EngineError::NoPendingApproval))
+    ));
+    supervisor.stop(Duration::from_secs(5));
+    let supervisor = database.start(send_ask_complete);
+    assert!(is_unassigned(
+        &supervisor.mission(id).unwrap().overview.state
+    ));
+
+    let bob = supervisor.create_colleague("Bob").unwrap().colleague.id();
+    supervisor.assign(id, Some(bob)).unwrap();
+    let mission = wait_for(&supervisor, id, is_awaiting_approval);
+    assert_eq!(mission.overview.mission.colleague_id(), Some(bob));
+    // The previous request can't be approved by mistake.
+    assert_ne!(mission.pending_request(), Some(request));
+    let journal = supervisor.journal(id, 0, 100).unwrap();
+    let given = Event::Assigned {
+        colleague: "Bob".into(),
+    };
+    let events: Vec<_> = journal.iter().map(|entry| &entry.event).collect();
+    assert_eq!(events[1..3], [&Event::Unassigned, &given]);
+    // Nothing changes.
+    let same = supervisor.assign(id, Some(bob)).unwrap();
+    assert_eq!(same, mission);
+
+    assert!(matches!(
+        supervisor.assign(id, Some(Uuid::new_v4())),
+        Err(SupervisorError::UnknownColleague(_))
+    ));
+    let conversation = supervisor.colleagues().unwrap()[0].conversation.clone();
+    assert!(matches!(
+        supervisor.assign(conversation.overview.mission.id(), None),
+        Err(SupervisorError::Mission(MissionError::Endless { .. }))
+    ));
+    supervisor.act(id, Action::Cancel).unwrap();
+    assert!(matches!(
+        supervisor.assign(id, None),
+        Err(SupervisorError::MissionOver(MissionStatus::Cancelled))
+    ));
+}
+
+#[test]
+fn missions_of_a_deleted_colleague_wait_for_another() {
+    let database = Database::new();
+    let supervisor = database.start(sleep);
+    let id = activate(&supervisor);
+    wait_for(&supervisor, id, is_sleeping);
+    let ada = supervisor.colleagues().unwrap()[0].clone();
+    let over = supervisor
+        .create_mission(ada.colleague.id(), "Over")
+        .unwrap();
+    let over = over.overview.mission.id();
+    supervisor.act(over, Action::Cancel).unwrap();
+    let mut updates = supervisor.subscribe().unwrap();
+
+    supervisor.delete_colleague(ada.colleague.id()).unwrap();
+    assert!(supervisor.colleagues().unwrap().is_empty());
+    let conversation = ada.conversation.overview.mission.id();
+    assert!(matches!(
+        supervisor.mission(conversation),
+        Err(SupervisorError::UnknownMission(_))
+    ));
+    let mission = supervisor.mission(id).unwrap();
+    assert!(is_unassigned(&mission.overview.state));
+    assert!(mission.running);
+    let over = supervisor.mission(over).unwrap().overview.mission;
+    assert_eq!(over.colleague_id(), None);
+    assert!(std::iter::from_fn(|| updates.try_recv().ok()).any(|u| u == Update::Everything));
+    assert!(matches!(
+        supervisor.delete_colleague(ada.colleague.id()),
+        Err(SupervisorError::UnknownColleague(_))
+    ));
+
+    let bob = supervisor.create_colleague("Bob").unwrap().colleague.id();
+    supervisor.assign(id, Some(bob)).unwrap();
+    wait_for(&supervisor, id, is_sleeping);
+    supervisor.stop(Duration::from_secs(5));
+    let supervisor = database.start(sleep);
+    assert_eq!(supervisor.colleagues().unwrap().len(), 1);
+}

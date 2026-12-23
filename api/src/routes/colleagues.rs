@@ -14,6 +14,7 @@ use uuid::Uuid;
 pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
+        .routes(routes!(delete))
         .routes(routes!(mark_read))
 }
 
@@ -64,6 +65,33 @@ async fn create(
     })
     .await?;
     Ok((StatusCode::CREATED, axum::Json(describe(colleague))))
+}
+
+/// Delete a colleague
+///
+/// For good, with its conversation and what it wrote in the general channel.
+/// Its missions are kept, but wait for another colleague. The files it created
+/// are kept too. If it is busy, this answers after its current step.
+#[utoipa::path(
+    delete,
+    path = "/{id}",
+    tag = "colleagues",
+    operation_id = "delete_colleague",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    responses(
+        (status = NO_CONTENT),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown colleague", body = ErrorBody),
+    )
+)]
+async fn delete(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    blocking(supervisor, move |supervisor| {
+        supervisor.delete_colleague(id)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Mark a conversation as read

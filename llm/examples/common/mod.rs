@@ -88,7 +88,7 @@ pub fn run(
                 record(&engine)?;
             }
             // Nobody can write to these agents.
-            State::Idle => return Ok(()),
+            State::Idle | State::Unassigned => return Ok(()),
             State::Inactive(status) => {
                 println!("The mission is {status}.");
                 return Ok(());
