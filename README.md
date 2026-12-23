@@ -22,6 +22,15 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 ## Développement
 
+On travaille sur la branche `develop`. La fusionner dans `main` met en ligne une nouvelle version. À chaque push sur l'une des deux, GitHub Actions (`.github/workflows/ci.yml`) vérifie le format, clippy et les tests, puis construit, démarre et publie l'image du conteneur pour arm64 et amd64 :
+
+| Branche | Image |
+|---|---|
+| `main` | `ghcr.io/lucasglmt/le_collegue:latest` |
+| `develop` | `ghcr.io/lucasglmt/le_collegue:develop` |
+
+Chaque version a aussi une étiquette `sha-…`, du nom de son commit, pour y revenir. Les pull requests sont vérifiées et construites, mais pas publiées.
+
 ```bash
 cargo test --workspace
 cargo run -p engine --example inbox
@@ -151,7 +160,7 @@ Pour développer l'interface avec rechargement automatique, laisse `admin` tourn
 
 ## Conteneur
 
-Une seule image contient l'API et l'administration :
+Une seule image contient l'API et l'administration. Elle est publiée sur `ghcr.io/lucasglmt/le_collegue` (voir Développement), à mettre à la place de `le-collegue` dans les commandes suivantes. Pour la construire toi-même :
 
 ```bash
 docker build -t le-collegue .
