@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
-use protocol::{Colleague, Mission};
+use protocol::{Action, Colleague, Mission};
 use uuid::Uuid;
 
 use super::{Live, ask, is_over, is_waiting};
@@ -146,6 +146,26 @@ impl Missions {
                 cx.notify();
             });
             Ok(colleague)
+        })
+    }
+
+    /// Gives a new mission to a colleague and starts it. If it can't be started, it
+    /// is returned as it is, and can be started later.
+    pub fn start_mission(
+        &self,
+        colleague: Uuid,
+        objective: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Mission, Error>> {
+        ask(&self.api, cx, move |api| {
+            let mut mission = api.create_mission(colleague, &objective)?;
+            for action in [Action::Submit, Action::Activate] {
+                match api.act(mission.id, &action) {
+                    Ok(changed) => mission = changed,
+                    Err(_) => break,
+                }
+            }
+            Ok(mission)
         })
     }
 

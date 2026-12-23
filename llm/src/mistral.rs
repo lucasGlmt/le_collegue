@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::http::{self, Client, invalid};
-use crate::{Llm, LlmError, Request, ToolCall};
+use crate::{Answer, Llm, LlmError, Request, ToolCall, Usage};
 
 /// Mistral AI's chat completion API.
 pub struct Mistral {
@@ -47,12 +47,14 @@ impl Mistral {
 }
 
 impl Llm for Mistral {
-    fn call_tool(&mut self, request: &Request) -> Result<ToolCall, LlmError> {
-        parse(
-            &self
-                .client
-                .post("/chat/completions", &body(&self.model, request))?,
-        )
+    fn call_tool(&mut self, request: &Request) -> Result<Answer, LlmError> {
+        let body = self
+            .client
+            .post("/chat/completions", &body(&self.model, request))?;
+        Ok(Answer {
+            call: parse(&body),
+            usage: usage(&body),
+        })
     }
 }
 
@@ -108,6 +110,40 @@ struct Call {
 struct Function {
     name: String,
     arguments: Value,
+}
+
+/// What it consumed, whether the rest is usable or not.
+fn usage(body: &str) -> Usage {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Billed {
+        usage: Tokens,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Tokens {
+        /// All of them.
+        prompt_tokens: u64,
+        prompt_tokens_details: Option<Details>,
+        completion_tokens: u64,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Details {
+        cached_tokens: u64,
+    }
+
+    let Billed { usage } = http::usage(body);
+    let cached_input = usage
+        .prompt_tokens_details
+        .unwrap_or_default()
+        .cached_tokens;
+    Usage {
+        input: usage.prompt_tokens.saturating_sub(cached_input),
+        cached_input,
+        cache_writes: 0,
+        output: usage.completion_tokens,
+    }
 }
 
 fn parse(body: &str) -> Result<ToolCall, LlmError> {

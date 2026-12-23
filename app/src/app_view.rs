@@ -17,7 +17,7 @@ use protocol::Colleague;
 use crate::colleague_form::{ColleagueForm, Created};
 use crate::components::{TOP_BAR_HEIGHT, presence};
 use crate::route::{Navigate, Route};
-use crate::screens::{ChannelScreen, MissionScreen, MissionsScreen};
+use crate::screens::{AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen};
 use crate::state::{Live, Missions, Place};
 
 /// The frame around screens, which also decides which one is shown.
@@ -78,7 +78,7 @@ impl AppView {
         self.channels.retain(|place, _| exists(*place));
         let is_open = match self.route {
             Route::Channel(place) | Route::Conversation { place, .. } => exists(place),
-            Route::Missions | Route::Mission(_) => true,
+            Route::Missions | Route::Mission(_) | Route::Administration => true,
         };
         if !is_open {
             self.navigate(Route::Channel(Place::General), window, cx);
@@ -124,6 +124,10 @@ impl AppView {
             Route::Missions => show(cx.new(|cx| MissionsScreen::new(missions, cx)), window, cx),
             Route::Mission(id) => mission(id, Route::Missions, window, cx),
             Route::Conversation { id, place } => mission(id, Route::Channel(place), window, cx),
+            Route::Administration => {
+                let screen = cx.new(|cx| AdministrationScreen::new(api, live, missions, cx));
+                show(screen, window, cx)
+            }
             Route::Channel(place) => {
                 let screen = self.channels.entry(place).or_insert_with(|| {
                     cx.new(|cx| ChannelScreen::new(api, live, missions, place, window, cx))
@@ -170,6 +174,15 @@ impl AppView {
             cx,
         );
 
+        let administration = self.link(
+            "administration",
+            "Administration".into(),
+            Some(Icon::new(IconName::Settings).into_any_element()),
+            0,
+            Route::Administration,
+            cx,
+        );
+
         let theme = cx.theme();
         v_flex()
             .w(px(248.0))
@@ -211,6 +224,7 @@ impl AppView {
                         .overflow_y_scrollbar(),
                 ),
             )
+            .child(div().flex_none().px_3().py_2().child(administration))
     }
 
     /// The title of the list of colleagues, with a button to add one.
@@ -694,5 +708,62 @@ mod tests {
         assert!(cx.debug_bounds("unassign").is_none());
         click(cx, "assign-0");
         assert!(demo.mission(id).unwrap().colleague_id.is_some());
+    }
+
+    #[gpui::test]
+    fn a_mission_is_created_then_stopped(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let before = demo.missions().unwrap().len();
+        click(cx, "missions");
+        click(cx, "add-mission");
+        // Nothing to do yet.
+        click(cx, "start-mission");
+        assert_eq!(demo.missions().unwrap().len(), before);
+        click(cx, "choose-2");
+        click(cx, "objective");
+        cx.simulate_input("Trie mes photos");
+        click(cx, "start-mission");
+
+        let mission = demo.missions().unwrap()[before].clone();
+        assert_eq!(mission.objective, "Trie mes photos");
+        assert_eq!(mission.colleague_id, Some(demo.colleagues().unwrap()[2].id));
+        assert_eq!(mission.status, protocol::MissionStatus::Active);
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Mission(mission.id));
+
+        let status = || demo.mission(mission.id).unwrap().status;
+        click(cx, "cancel-mission");
+        click(cx, "cancel");
+        assert_eq!(status(), protocol::MissionStatus::Active);
+        click(cx, "cancel-mission");
+        click(cx, "confirm");
+        assert_eq!(status(), protocol::MissionStatus::Cancelled);
+        assert!(cx.debug_bounds("cancel-mission").is_none());
+    }
+
+    #[gpui::test]
+    fn spending_is_limited(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let cap = || demo.administration().unwrap().colleagues[1].cap;
+        click(cx, "administration");
+        click(cx, "cap-1");
+        cx.simulate_input("beaucoup");
+        click(cx, "save-cap");
+        assert_eq!(cap(), None);
+        click(cx, "cancel-cap");
+
+        click(cx, "cap-1");
+        cx.simulate_input("2,50");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(cap(), Some(2_500_000));
+        assert!(cx.debug_bounds("save-cap").is_none());
+
+        click(cx, "cap-1");
+        cx.simulate_keystrokes("end backspace backspace backspace backspace");
+        click(cx, "save-cap");
+        assert_eq!(cap(), None);
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Administration);
     }
 }

@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{Colleague, ErrorBody, Instructions, NewColleague, ReadMark};
+use protocol::{Cap, Colleague, ErrorBody, Instructions, NewColleague, ReadMark};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -16,6 +16,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(list, create))
         .routes(routes!(delete))
         .routes(routes!(instruct))
+        .routes(routes!(set_cap))
         .routes(routes!(mark_read))
 }
 
@@ -106,6 +107,32 @@ async fn instruct(
     })
     .await?;
     Ok(axum::Json(describe(colleague)))
+}
+
+/// Limit what a colleague spends
+///
+/// Each month, in its conversation and all its missions. If it was stopped by the
+/// previous limit, it goes on at once unless it is over the new one.
+#[utoipa::path(
+    put,
+    path = "/{id}/cap",
+    tag = "colleagues",
+    operation_id = "limit_colleague",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    request_body = Cap,
+    responses(
+        (status = OK, body = Cap),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown colleague", body = ErrorBody),
+        (status = CONFLICT, description = "The price of the model is not known", body = ErrorBody),
+    )
+)]
+async fn set_cap(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(cap): Json<Cap>,
+) -> Result<axum::Json<Cap>, ApiError> {
+    let cap = blocking(supervisor, move |supervisor| supervisor.set_cap(id, cap)).await?;
+    Ok(axum::Json(cap))
 }
 
 /// Delete a colleague

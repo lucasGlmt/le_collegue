@@ -89,6 +89,7 @@ impl From<SupervisorError> for ApiError {
                 MemoryError::Blank | MemoryError::TitleTooLong | MemoryError::TextTooLong,
             ) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note"),
             E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
+            E::UnknownPrice => (StatusCode::CONFLICT, "unknown_price"),
             E::MissionOver(_) => (StatusCode::CONFLICT, "mission_over"),
             E::AgentStopped => (StatusCode::SERVICE_UNAVAILABLE, "agent_stopped"),
             E::Store(_) | E::Factory(_) => return Self::internal(error),

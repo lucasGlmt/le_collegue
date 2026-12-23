@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use ::api::{AgentFactory, Supervisor, router};
+use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
 use protocol::{Action, Author, Channel, Event, MissionStatus, State, Update};
@@ -24,7 +24,17 @@ impl Brain for Sleepers {
 }
 
 impl AgentFactory for Sleepers {
-    fn brain(&self) -> Result<Box<dyn Brain>, BoxError> {
+    fn setup(&self) -> protocol::Setup {
+        protocol::Setup {
+            price: Some(protocol::Price {
+                input: 1,
+                output: 1,
+            }),
+            ..protocol::Setup::default()
+        }
+    }
+
+    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
         Ok(Box::new(Self))
     }
 
@@ -47,7 +57,7 @@ fn with_api(test: impl FnOnce(&str)) {
         .unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let token = Secret::new(TOKEN, 32).unwrap();
-    runtime.spawn(axum::serve(listener, router(supervisor, token)).into_future());
+    runtime.spawn(axum::serve(listener, router(supervisor, token, None)).into_future());
 
     test(&address);
     drop(runtime);
@@ -184,6 +194,29 @@ fn assignments_behave_the_same() {
     with_api(|address| check_assignments(&Http::new(address, TOKEN).unwrap()));
 }
 
+fn check_caps(api: &dyn Api) {
+    let ada = api.create_colleague("Ada", "").unwrap().id;
+    let administration = api.administration().unwrap();
+    assert_eq!(administration.month, protocol::Spent::default());
+    assert_eq!(administration.days.len(), 30);
+    assert!(administration.missions.is_empty());
+    let cap = || api.administration().unwrap().colleagues[0].cap;
+    assert_eq!(cap(), None);
+    api.set_cap(ada, Some(1_500_000)).unwrap();
+    assert_eq!(cap(), Some(1_500_000));
+    api.set_cap(ada, Some(u64::MAX)).unwrap();
+    assert_eq!(cap(), Some(protocol::MAX_CAP));
+    api.set_cap(ada, None).unwrap();
+    assert_eq!(cap(), None);
+    assert_eq!(code(api.set_cap(Uuid::nil(), None)), "unknown_colleague");
+}
+
+#[test]
+fn caps_behave_the_same() {
+    check_caps(&Demo::empty());
+    with_api(|address| check_caps(&Http::new(address, TOKEN).unwrap()));
+}
+
 /// Its agents always wait for a message, and never reply.
 fn check_channels(api: &dyn Api) {
     let ada = api.create_colleague("Ada", "").unwrap();
@@ -259,10 +292,27 @@ fn failures_are_told_apart() {
 }
 
 #[test]
-fn token_is_only_sent_to_this_machine() {
-    for address in ["192.168.1.2:3000", "0.0.0.0:3000", "example.com:80", ""] {
+fn token_is_only_sent_to_this_machine_or_encrypted() {
+    for address in [
+        "192.168.1.2:3000",
+        "0.0.0.0:3000",
+        "example.com:80",
+        "",
+        "http://example.com",
+        "https://",
+        "https://example.com/api",
+        "https://me@example.com",
+        "https://example.com?a",
+    ] {
         let error = Http::new(address, TOKEN).unwrap_err();
         assert!(matches!(error, Error::InvalidAddress(_)), "{address}");
+    }
+    for address in [
+        "https://collegue.example.com",
+        "https://collegue.example.com/",
+        "https://192.168.1.2:8443",
+    ] {
+        assert!(Http::new(address, TOKEN).is_ok(), "{address}");
     }
     let http = Http::new("[::1]:3000", TOKEN).unwrap();
     assert!(!format!("{http:?}").contains(TOKEN));

@@ -228,6 +228,9 @@ fn event(event: engine::Event) -> Event {
         E::NoteRejected { title, error } => Event::NoteRejected { title, error },
         E::BrainFailed { error } => Event::BrainFailed { error },
         E::StepLimitReached => Event::StepLimitReached,
+        E::OutOfBudget { until } => Event::OutOfBudget {
+            until: timestamp(until),
+        },
         E::Slept { until } => Event::Slept {
             until: timestamp(until),
         },
@@ -247,6 +250,9 @@ fn report(report: engine::Report) -> Report {
         R::Asked { question } => Report::Asked { question },
         R::NeedsApproval { skill } => Report::NeedsApproval { skill },
         R::Completed { summary } => Report::Completed { summary },
+        R::OutOfBudget { until } => Report::OutOfBudget {
+            until: timestamp(until),
+        },
     }
 }
 

@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::http::{self, Client, invalid};
-use crate::{Llm, LlmError, Request, ToolCall};
+use crate::{Answer, Llm, LlmError, Request, ToolCall, Usage};
 
 /// Recent Claude models reject a forced tool choice, so it is asked for.
 const CALL_A_TOOL: &str = "Always answer by calling exactly one of the tools.";
@@ -55,8 +55,12 @@ impl Anthropic {
 }
 
 impl Llm for Anthropic {
-    fn call_tool(&mut self, request: &Request) -> Result<ToolCall, LlmError> {
-        parse(&self.client.post("/messages", &body(&self.model, request))?)
+    fn call_tool(&mut self, request: &Request) -> Result<Answer, LlmError> {
+        let body = self.client.post("/messages", &body(&self.model, request))?;
+        Ok(Answer {
+            call: parse(&body),
+            usage: usage(&body),
+        })
     }
 }
 
@@ -101,6 +105,33 @@ enum Block {
     /// Thinking, text...
     #[serde(other)]
     Other,
+}
+
+/// What it consumed, whether the rest is usable or not.
+fn usage(body: &str) -> Usage {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Billed {
+        usage: Tokens,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Tokens {
+        /// Those of the cache are apart.
+        input_tokens: u64,
+        cache_read_input_tokens: Option<u64>,
+        cache_creation_input_tokens: Option<u64>,
+        /// Including thinking.
+        output_tokens: u64,
+    }
+
+    let Billed { usage } = http::usage(body);
+    Usage {
+        input: usage.input_tokens,
+        cached_input: usage.cache_read_input_tokens.unwrap_or_default(),
+        cache_writes: usage.cache_creation_input_tokens.unwrap_or_default(),
+        output: usage.output_tokens,
+    }
 }
 
 fn parse(body: &str) -> Result<ToolCall, LlmError> {

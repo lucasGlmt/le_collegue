@@ -1,7 +1,7 @@
-//! What the servers of the project have in common.
+//! What the API needs as a server, whatever it does.
 //!
-//! They do not encrypt anything, so by default they can only be reached from this
-//! machine: see [`listen_address`] and [`only_local_hosts`].
+//! It does not encrypt anything, so by default it can only be reached from this
+//! machine: see [`listen_address`] and [`only_known_hosts`].
 
 #![warn(missing_docs)]
 
@@ -13,10 +13,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-pub use local::{
-    AddressError, connect_address, forbidden_host, is_local_host, listen_address, local_address,
-    only_local_hosts, requested_host,
-};
+pub use local::{AddressError, connect_address, listen_address, local_address, only_known_hosts};
 pub use secret::{Secret, SecretError};
 
 /// Loads the `.env` file, if there is one. Variables that are already set win
@@ -49,6 +46,6 @@ pub async fn stop_signal() {
 
 /// An error answered as JSON: a stable code for programs, and a message for
 /// humans.
-pub fn error(status: StatusCode, code: &str, message: &str) -> Response {
+fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({ "code": code, "message": message }))).into_response()
 }

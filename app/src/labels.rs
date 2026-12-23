@@ -6,7 +6,8 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use protocol::{
-    Action, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Note, Report, State,
+    Action, Administration, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Note, Report,
+    Spent, State,
 };
 use uuid::Uuid;
 
@@ -75,6 +76,7 @@ pub fn changed(change: &Change, name: Option<&str>) -> String {
         Some(Action::Activate) => "C'est démarré.",
         Some(Action::Pause) => "C'est en pause.",
         Some(Action::Resume) => "C'est reparti.",
+        Some(Action::Cancel) => "Mission arrêtée.",
         Some(Action::Approve { .. }) => "Accord donné.",
         Some(Action::Deny { .. }) => "Accord refusé.",
         Some(Action::Answer { .. }) => "Réponse envoyée.",
@@ -132,6 +134,10 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
             Report::Completed { summary } => {
                 (format!("{} : terminée", mission(objective)), vec![summary])
             }
+            Report::OutOfBudget { until } => (
+                format!("{} : {}", mission(objective), out_of_budget(*until)),
+                vec![],
+            ),
         },
         Event::AgentSaid { text, .. } => ("Message de l'agent".into(), vec![text]),
         Event::NoteSaved { title, text } => (format!("Note écrite : {title}"), vec![text]),
@@ -139,6 +145,7 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         Event::NoteRejected { title, error } => (format!("Note refusée : {title}"), vec![error]),
         Event::BrainFailed { error } => ("Le LLM a échoué".into(), vec![error]),
         Event::StepLimitReached => ("Trop d'actions d'affilée : pause forcée".into(), vec![]),
+        Event::OutOfBudget { until } => (out_of_budget(*until), vec![]),
         Event::Slept { until } => (format!("S'endort jusqu'au {}", time(*until)), vec![]),
         Event::Idled => ("Attend un message".into(), vec![]),
         Event::Assigned { colleague } => (format!("Confiée à {colleague}"), vec![]),
@@ -203,6 +210,10 @@ pub fn report(report: &Report) -> String {
             format!("J'ai besoin de ton accord pour utiliser {skill}.")
         }
         Report::Completed { summary } => format!("Mission terminée. {summary}"),
+        Report::OutOfBudget { until } => format!(
+            "J'ai atteint mon plafond de dépenses : je m'arrête jusqu'au {}. Tu peux le changer dans Administration.",
+            time(*until)
+        ),
     }
 }
 
@@ -219,7 +230,9 @@ pub fn author(author: Author) -> &'static str {
 
 pub fn error(error: &Error) -> String {
     match error {
-        Error::InvalidAddress(_) => "L'adresse de l'API est invalide.".into(),
+        Error::InvalidAddress(_) => {
+            "L'adresse de l'API est invalide. Hors de cette machine, elle doit commencer par https://.".into()
+        },
         Error::Unreachable(_) => "L'API ne répond pas. Est-elle lancée ?".into(),
         Error::Unauthorized => "L'API refuse le jeton : vérifie API_TOKEN.".into(),
         Error::Refused { message, .. } => format!("L'API a refusé : {message}"),
@@ -227,6 +240,83 @@ pub fn error(error: &Error) -> String {
             "Réponse incomprise : l'app et l'API n'ont peut-être pas la même version.".into()
         }
     }
+}
+
+fn out_of_budget(until: Timestamp) -> String {
+    format!(
+        "Plafond de dépenses atteint : arrêt jusqu'au {}",
+        time(until)
+    )
+}
+
+/// Dollars, from millionths.
+pub fn money(micros: u64) -> String {
+    match micros {
+        1..10_000 => "moins de 0,01 $".into(),
+        _ => format!("{} $", amount(micros)),
+    }
+}
+
+/// Same as [`money`], as it is typed.
+pub fn amount(micros: u64) -> String {
+    let cents = micros.saturating_add(5_000) / 10_000;
+    format!("{},{:02}", cents / 100, cents % 100)
+}
+
+/// Reads dollars, as millionths. `None` if this is not an amount.
+pub fn parse_amount(text: &str) -> Option<u64> {
+    let text = text.trim_end_matches('$').trim();
+    let (dollars, cents) = text.split_once([',', '.']).unwrap_or((text, ""));
+    let is_number = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if dollars.is_empty() || !is_number(dollars) || !is_number(cents) || cents.len() > 2 {
+        return None;
+    }
+    let cents: u64 = format!("{cents:0<2}").parse().ok()?;
+    let dollars: u64 = dollars.parse().ok()?;
+    dollars.checked_mul(1_000_000)?.checked_add(cents * 10_000)
+}
+
+pub const INVALID_AMOUNT: &str = "Écris un montant, comme 5 ou 2,50. Laisse vide pour l'enlever.";
+
+pub const CAP_HELP: &str = "Pour sa conversation et toutes ses missions. Une fois ce montant atteint, il te prévient et s'arrête jusqu'au mois prochain. Laisse vide pour ne pas le limiter.";
+
+pub const UNKNOWN_PRICE: &str = "Le prix du modèle n'est pas connu pour toutes les demandes : elles ne sont pas toutes comptées. Règle LLM_INPUT_PRICE et LLM_OUTPUT_PRICE sur le serveur.";
+
+pub const SETUP_HELP: &str = "Ces réglages se changent dans le fichier .env du serveur. Les montants sont estimés d'après les prix du modèle, hors taxes : seule la facture du fournisseur fait foi.";
+
+pub fn requests(spent: &Spent) -> String {
+    match spent.requests {
+        0 => "Aucune demande au modèle".into(),
+        1 => "1 demande au modèle".into(),
+        requests => format!("{requests} demandes au modèle"),
+    }
+}
+
+/// The settings of the server, each with its name.
+pub fn setup(administration: &Administration) -> [(&'static str, String); 5] {
+    let setup = &administration.setup;
+    let price = match setup.price {
+        Some(price) => format!(
+            "{} lus, {} écrits, par million de tokens",
+            money(price.input),
+            money(price.output)
+        ),
+        None => "Inconnu".into(),
+    };
+    let sites = match setup.web_sites.as_slice() {
+        [] => "Aucun : chaque page demande ton accord".into(),
+        sites => sites.join(", "),
+    };
+    [
+        ("Modèle", format!("{} ({})", setup.model, setup.provider)),
+        ("Prix", price),
+        ("Sites lus sans accord", sites),
+        (
+            "Adresse mail",
+            setup.mail.clone().unwrap_or_else(|| "Aucune".into()),
+        ),
+        ("Version de l'API", administration.version.clone()),
+    ]
 }
 
 pub const WRITE: &str = "Écris un message";
@@ -253,6 +343,17 @@ pub fn remembered(note: &Note, name: &str) -> String {
 pub fn too_long(what: &str, max: usize) -> String {
     format!("{what} est trop long : {max} caractères au maximum.")
 }
+
+pub const OBJECTIVE_EXAMPLE: &str = "Chaque lundi à 9 h, résume-moi les actus du blog de Rust";
+
+pub const OBJECTIVE_HELP: &str =
+    "Ce qu'il doit faire et, si besoin, quand. Il s'y met tout de suite.";
+
+pub const NOT_STARTED: &str =
+    "La mission est créée, mais n'a pas pu démarrer : essaie depuis sa page.";
+
+pub const CANCELLATION: &str =
+    "C'est définitif : elle ne pourra pas reprendre. Son journal est gardé.";
 
 pub const INSTRUCTIONS_EXAMPLE: &str = "Tu es comptable. Vérifie chaque chiffre deux fois.";
 
@@ -380,5 +481,32 @@ mod tests {
             day(date(2027, 1, 1), date(2027, 3, 1)),
             "Vendredi 1er janvier"
         );
+    }
+
+    #[test]
+    fn amounts_are_read_as_they_are_written() {
+        assert_eq!(money(0), "0,00 $");
+        assert_eq!(money(9_999), "moins de 0,01 $");
+        assert_eq!(money(12_345_678), "12,35 $");
+        for (text, expected) in [
+            ("5", 5_000_000),
+            ("2,5", 2_500_000),
+            ("0.05 $", 50_000),
+            ("0", 0),
+        ] {
+            assert_eq!(parse_amount(text), Some(expected), "{text}");
+        }
+        assert_eq!(parse_amount(&amount(2_500_000)), Some(2_500_000));
+        for text in [
+            "",
+            "-1",
+            "1,234",
+            "un",
+            "1 000",
+            ",5",
+            "99999999999999999999",
+        ] {
+            assert_eq!(parse_amount(text), None, "{text}");
+        }
     }
 }

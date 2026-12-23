@@ -2,12 +2,15 @@ use gpui::{
     Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Window, div,
 };
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use protocol::Mission;
 
 use crate::components::{error_alert, status_tag, top_bar};
 use crate::labels;
+use crate::mission_form::{Created, MissionForm};
 use crate::route::{Navigate, Route};
 use crate::state::Missions;
 
@@ -22,6 +25,14 @@ impl MissionsScreen {
     pub fn new(missions: Entity<Missions>, cx: &mut Context<Self>) -> Self {
         cx.observe(&missions, |_, _, cx| cx.notify()).detach();
         Self { missions }
+    }
+
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = MissionForm::open(self.missions.clone(), window, cx);
+        cx.subscribe(&form, |_, _, Created(mission), cx| {
+            cx.emit(Navigate(Route::Mission(mission.id)));
+        })
+        .detach();
     }
 
     fn row(&self, index: usize, mission: &Mission, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -88,9 +99,21 @@ impl Render for MissionsScreen {
         v_flex()
             .size_full()
             .child(top_bar(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Missions")
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Missions"))
+                    .child(
+                        Button::new("add-mission")
+                            .debug_selector(|| "add-mission".into())
+                            .primary()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("Nouvelle mission")
+                            // Someone has to do it.
+                            .disabled(state.colleagues().is_empty())
+                            .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+                    )
                     .into_any_element(),
                 cx,
             ))

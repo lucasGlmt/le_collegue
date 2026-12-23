@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use api::{Action, MissionView, Supervisor, SupervisorError};
-use common::{Database, eventually, send_ask_complete, sleep};
+use common::{COST, Database, eventually, send_ask_complete, sleep};
 use engine::{
     Channel, Context, Decision, EngineError, Event, MissionError, MissionStatus, Report, State,
 };
-use protocol::Update;
+use protocol::{Cap, Update};
 use uuid::Uuid;
 
 /// Creates a mission and activates it.
@@ -1010,4 +1010,70 @@ fn missions_know_what_their_colleague_was_told() {
     let bob_id = bob.colleague.id();
     supervisor.assign(mission, Some(bob_id)).unwrap();
     assert_eq!(ask(), "I know: Be formal");
+}
+
+#[test]
+fn colleagues_stop_once_they_spent_enough() {
+    let database = Database::new();
+    let supervisor = database.start(sleep);
+    let id = activate(&supervisor);
+    wait_for(&supervisor, id, is_sleeping);
+    let ada = supervisor.colleagues().unwrap()[0].clone();
+    let colleague = ada.colleague.id();
+    let limit = |monthly| supervisor.set_cap(colleague, Cap { monthly }).unwrap();
+    let wake = |text: &str| {
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        wait_for(&supervisor, id, is_sleeping);
+    };
+    let stops = || {
+        let journal = supervisor.journal(id, 0, 100).unwrap();
+        let is_stop = |event: &Event| matches!(event, Event::OutOfBudget { .. });
+        journal.iter().filter(|entry| is_stop(&entry.event)).count()
+    };
+
+    limit(Some(2 * COST));
+    wake("One more");
+    assert_eq!(stops(), 0);
+    wake("And another one");
+    assert_eq!(stops(), 1);
+    let administration = supervisor.administration().unwrap();
+    assert_eq!(administration.month.cost, 2 * COST);
+    assert_eq!(administration.month.requests, 2);
+    assert_eq!(administration.days.len(), 30);
+    assert_eq!(administration.days[29].spent, administration.month);
+    assert_eq!(administration.colleagues[0].cap, Some(2 * COST));
+    assert_eq!(administration.missions[0].mission_id, id);
+
+    // The human is told in the conversation.
+    let conversation = ada.conversation.overview.mission.id();
+    eventually(|| {
+        let journal = supervisor.journal(conversation, 0, 100).unwrap();
+        let mut events = journal.into_iter().map(|entry| entry.event);
+        events.find(|event| {
+            matches!(
+                event,
+                Event::MissionReported {
+                    report: Report::OutOfBudget { .. },
+                    ..
+                }
+            )
+        })
+    });
+
+    // It reads what was said meanwhile as soon as it can.
+    limit(None);
+    eventually(|| {
+        let month = supervisor.administration().unwrap().month;
+        (month.requests == 3).then_some(())
+    });
+
+    // What was spent is still counted.
+    supervisor.delete_colleague(colleague).unwrap();
+    let administration = supervisor.administration().unwrap();
+    assert_eq!(administration.month.cost, 3 * COST);
+    assert_eq!(administration.colleagues[0].colleague_id, None);
 }

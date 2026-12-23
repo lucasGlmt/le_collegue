@@ -5,6 +5,7 @@
 //! without breaking clients.
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
@@ -263,6 +264,11 @@ pub enum Report {
     Completed {
         summary: String,
     },
+    /// Its colleague reached its monthly limit, and does nothing until then.
+    OutOfBudget {
+        #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+        until: Timestamp,
+    },
 }
 
 /// Something that happened during a mission.
@@ -341,6 +347,12 @@ pub enum Event {
     },
     /// The agent acted too much in a row, and was put to sleep.
     StepLimitReached,
+    /// The colleague reached its monthly limit: the agent does nothing until then,
+    /// or until the limit changes.
+    OutOfBudget {
+        #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+        until: Timestamp,
+    },
     Slept {
         #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
         until: Timestamp,
@@ -418,6 +430,103 @@ pub struct Delivery {
     pub message: GeneralMessage,
     /// Ids of the colleagues who got it. Paused ones don't.
     pub recipients: Vec<Uuid>,
+}
+
+/// How agents are set up and what they cost, as estimated from the published
+/// prices. All amounts are in millionths of a dollar, taxes excluded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Administration {
+    /// Version of the API.
+    pub version: String,
+    pub setup: Setup,
+    /// Since the start of the month.
+    pub month: Spent,
+    /// The last 30 days, today being the last one.
+    pub days: Vec<DaySpending>,
+    /// All colleagues, since the start of the month.
+    pub colleagues: Vec<ColleagueSpending>,
+    /// Missions that cost something since the start of the month, the costliest
+    /// first. Conversations are left out.
+    pub missions: Vec<MissionSpending>,
+}
+
+/// What can only be changed on the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Setup {
+    /// Who runs the model.
+    #[cfg_attr(feature = "openapi", schema(example = "mistral"))]
+    pub provider: String,
+    #[cfg_attr(feature = "openapi", schema(example = "mistral-small-latest"))]
+    pub model: String,
+    /// Null if it is not known: what is spent is not either.
+    pub price: Option<Price>,
+    /// Sites that agents read without asking.
+    pub web_sites: Vec<String>,
+    /// The mail address of the agents, if they have one.
+    pub mail: Option<String>,
+}
+
+/// Price of a million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Price {
+    /// Read by the model.
+    pub input: u64,
+    /// Written by the model.
+    pub output: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Spent {
+    /// In millionths of a dollar.
+    pub cost: u64,
+    /// Number of requests to the model.
+    pub requests: u64,
+    /// Those among them whose price was not known: they are not in the cost.
+    pub unpriced: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct DaySpending {
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Date))]
+    pub date: Date,
+    pub spent: Spent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ColleagueSpending {
+    /// Null for all those that were deleted.
+    pub colleague_id: Option<Uuid>,
+    pub spent: Spent,
+    /// See [`Cap`].
+    pub cap: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct MissionSpending {
+    pub mission_id: Uuid,
+    pub objective: String,
+    pub spent: Spent,
+}
+
+/// Highest limit, in millionths of a dollar: a million dollars.
+pub const MAX_CAP: u64 = 1_000_000_000_000;
+
+/// What a colleague can spend each month. Once this is reached, it does nothing
+/// until the next month: its last request may exceed it a little.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Cap {
+    /// In millionths of a dollar. Null for no limit. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = 5_000_000))]
+    pub monthly: Option<u64>,
 }
 
 /// Something changed: what is known about it must be read again.

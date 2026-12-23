@@ -38,6 +38,8 @@ pub enum Report {
     NeedsApproval { skill: String },
     /// It is over.
     Completed { summary: String },
+    /// Its colleague spent too much, and does nothing until then.
+    OutOfBudget { until: SystemTime },
 }
 
 /// Something that happened during a mission.
@@ -102,6 +104,9 @@ pub enum Event {
     BrainFailed { error: String },
     /// The agent used all its steps for this wake-up.
     StepLimitReached,
+    /// The colleague spent all it could: the agent does nothing until then, or
+    /// until the limit changes.
+    OutOfBudget { until: SystemTime },
     /// The agent went to sleep.
     Slept { until: SystemTime },
     /// The agent has nothing to do until a human writes.

@@ -4,25 +4,58 @@ use skills::files::Workspace;
 use skills::mail::Mail;
 use skills::web::Web;
 
-use crate::AgentFactory;
+use protocol::{Price, Setup};
+use store::Expense;
+
+use crate::{AgentFactory, Meter};
 
 /// The agents run in production: their brain is an LLM, chosen as described by
-/// [`llm::from_env`].
+/// [`llm::Settings::from_env`].
 ///
 /// They all have access to the same files, in the workspace, to the web, and to
 /// the same mail account if there is one. Add a skill to [`skills`](AgentFactory::skills) to give it to all agents.
 pub struct LlmFactory {
+    /// The model, and what it costs.
+    pub llm: llm::Settings,
     /// Where agents can read and write files.
     pub workspace: Workspace,
     /// How agents read web pages.
     pub web: Web,
     /// How agents read and send mails, if they can.
     pub mail: Option<Mail>,
+    /// The sites that agents read without asking, to tell the human.
+    pub web_sites: Vec<String>,
+    /// The address of the mail account, to tell the human.
+    pub mail_address: Option<String>,
 }
 
 impl AgentFactory for LlmFactory {
-    fn brain(&self) -> Result<Box<dyn Brain>, BoxError> {
-        Ok(Box::new(LlmBrain::new(llm::from_env()?)))
+    fn brain(&self, mut meter: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        let llm::Settings { model, price, .. } = self.llm.clone();
+        let brain = LlmBrain::new(self.llm.connect()?).with_meter(move |usage| {
+            meter(Expense {
+                model: model.clone(),
+                input: usage.input + usage.cache_writes,
+                cached_input: usage.cached_input,
+                output: usage.output,
+                cost: price.map(|price| price.cost(usage)),
+            });
+        });
+        Ok(Box::new(brain))
+    }
+
+    fn setup(&self) -> Setup {
+        Setup {
+            provider: self.llm.provider.to_string(),
+            model: self.llm.model.clone(),
+            // From thousandths of a dollar to millionths.
+            price: self.llm.price.map(|price| Price {
+                input: price.rates.input * 1_000,
+                output: price.rates.output * 1_000,
+            }),
+            web_sites: self.web_sites.clone(),
+            mail: self.mail_address.clone(),
+        }
     }
 
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {

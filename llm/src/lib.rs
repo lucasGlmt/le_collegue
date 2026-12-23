@@ -28,6 +28,7 @@ mod brain;
 mod http;
 mod mistral;
 mod openai;
+mod price;
 mod provider;
 
 use serde_json::Value;
@@ -37,7 +38,8 @@ pub use anthropic::Anthropic;
 pub use brain::LlmBrain;
 pub use mistral::Mistral;
 pub use openai::OpenAi;
-pub use provider::{Provider, from_env};
+pub use price::{Price, Rates, Usage};
+pub use provider::{Provider, Settings, from_env};
 
 /// A language model able to call tools.
 pub trait Llm: Send {
@@ -45,13 +47,13 @@ pub trait Llm: Send {
     ///
     /// # Errors
     ///
-    /// Any [`LlmError`]. Implementations don't retry: the engine does, at a
+    /// Any [`LlmError`], if the provider did not answer. Implementations don't retry: the engine does, at a
     /// later wake-up.
-    fn call_tool(&mut self, request: &Request) -> Result<ToolCall, LlmError>;
+    fn call_tool(&mut self, request: &Request) -> Result<Answer, LlmError>;
 }
 
 impl<L: Llm + ?Sized> Llm for Box<L> {
-    fn call_tool(&mut self, request: &Request) -> Result<ToolCall, LlmError> {
+    fn call_tool(&mut self, request: &Request) -> Result<Answer, LlmError> {
         (**self).call_tool(request)
     }
 }
@@ -89,6 +91,15 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
+/// What a provider answered. It is billed even if it is not usable.
+#[derive(Debug)]
+pub struct Answer {
+    /// The tool to call, or [`LlmError::InvalidResponse`].
+    pub call: Result<ToolCall, LlmError>,
+    /// What it consumed. Zero if the provider did not tell.
+    pub usage: Usage,
+}
+
 /// Errors returned by an [`Llm`].
 #[derive(Debug, Error)]
 pub enum LlmError {
@@ -98,6 +109,12 @@ pub enum LlmError {
     /// No provider has this name.
     #[error("unknown LLM provider {0:?}")]
     UnknownProvider(String),
+    /// A price is not a number of dollars.
+    #[error("invalid price {0:?}: expected dollars per million tokens, such as 0.15")]
+    InvalidPrice(String),
+    /// Only one of both prices is set.
+    #[error("LLM_INPUT_PRICE and LLM_OUTPUT_PRICE go together")]
+    IncompletePrice,
     /// The request could not be sent, or its response not received.
     #[error("request failed: {0}")]
     Transport(#[source] engine::BoxError),

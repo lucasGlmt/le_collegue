@@ -133,6 +133,8 @@ pub struct Engine {
     missions: Box<dyn Fn() -> Vec<MissionBrief> + Send>,
     /// Reads what a colleague knows, whatever the mission.
     shared: Box<dyn Fn(Uuid) -> Memory + Send>,
+    /// Tells until when a colleague can't spend anything more, if so.
+    budget: Box<dyn Fn(Uuid, SystemTime) -> Option<SystemTime> + Send>,
     brain: Box<dyn Brain>,
     skills: Vec<Box<dyn Skill>>,
     /// Same order as `skills`. Read once, so that a skill can't change its name
@@ -181,6 +183,7 @@ impl Engine {
             colleague: None,
             missions: Box::new(Vec::new),
             shared: Box::new(|_| Memory::default()),
+            budget: Box::new(|_, _| None),
             brain: Box::new(brain),
             skills: Vec::new(),
             infos: Vec::new(),
@@ -234,6 +237,36 @@ impl Engine {
     pub fn with_shared_memory(mut self, shared: impl Fn(Uuid) -> Memory + Send + 'static) -> Self {
         self.shared = Box::new(shared);
         self
+    }
+
+    /// Limits what the agent spends. Before each decision, `budget` is given the
+    /// id of its colleague and the time. If it answers with a later one, the agent
+    /// does nothing until then: the brain is not asked anything.
+    pub fn with_budget(
+        mut self,
+        budget: impl Fn(Uuid, SystemTime) -> Option<SystemTime> + Send + 'static,
+    ) -> Self {
+        self.budget = Box::new(budget);
+        self
+    }
+
+    /// Lets the agent act again at the next tick if it was stopped by its
+    /// [budget](Self::with_budget), because this one has changed.
+    pub fn reconsider_budget(&mut self) {
+        if self.is_out_of_budget() {
+            self.state = State::Ready;
+        }
+    }
+
+    fn is_out_of_budget(&self) -> bool {
+        // Reports may have been logged since.
+        let State::Sleeping { until } = self.state else {
+            return false;
+        };
+        self.journal
+            .iter()
+            .rev()
+            .any(|entry| entry.event == Event::OutOfBudget { until })
     }
 
     /// Tells the agent who it is, or what changed about it: it takes it into
@@ -314,7 +347,14 @@ impl Engine {
         }
 
         for _ in 0..self.limits.max_steps {
-            self.step(now);
+            let colleague = self.mission.colleague_id();
+            let until = colleague.and_then(|id| (self.budget)(id, now));
+            if let Some(until) = until.filter(|until| *until > now) {
+                self.log(now, Event::OutOfBudget { until });
+                self.state = State::Sleeping { until };
+            } else {
+                self.step(now);
+            }
             after_step(self)?;
             let state = self.state();
             if state != State::Ready {
@@ -549,7 +589,8 @@ impl Engine {
         }
         self.colleague = colleague.cloned();
 
-        if matches!(self.state, State::AwaitingApproval { .. }) {
+        // The next one has its own budget.
+        if matches!(self.state, State::AwaitingApproval { .. }) || self.is_out_of_budget() {
             self.state = State::Ready;
         }
         let event = match colleague {

@@ -23,7 +23,7 @@ impl Client {
     fn new(script: Script) -> Self {
         let database = Database::new();
         Self {
-            router: api::router(database.start(script), Secret::new(TOKEN, 1).unwrap()),
+            router: api::router(database.start(script), Secret::new(TOKEN, 1).unwrap(), None),
             _database: database,
         }
     }
@@ -314,6 +314,7 @@ async fn openapi_describes_all_routes() {
         [
             "delete /v1/colleagues/{id}",
             "get /health",
+            "get /v1/administration",
             "get /v1/colleagues",
             "get /v1/general",
             "get /v1/general/messages",
@@ -328,6 +329,7 @@ async fn openapi_describes_all_routes() {
             "post /v1/general/read",
             "post /v1/missions",
             "post /v1/missions/{id}/actions",
+            "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
             "put /v1/missions/{id}/colleague",
         ]

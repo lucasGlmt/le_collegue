@@ -8,7 +8,7 @@ use engine::{
     Author, Channel, Colleague, Entry, Event, Memory, Mission, MissionStatus, Snapshot, State,
 };
 use rusqlite::Connection;
-use store::{GeneralMessage, Store, StoreError};
+use store::{Expense, GeneralMessage, Spending, Store, StoreError};
 use uuid::Uuid;
 
 /// A database deleted at the end of the test.
@@ -232,8 +232,10 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v5, expected);
     let v6 = check_fixture(include_str!("fixtures/v6.sql"), new_events.clone());
     assert_eq!(v6, expected);
-    let v7 = check_fixture(include_str!("fixtures/v7.sql"), new_events);
+    let v7 = check_fixture(include_str!("fixtures/v7.sql"), new_events.clone());
     assert_eq!(v7, expected);
+    let v8 = check_fixture(include_str!("fixtures/v8.sql"), new_events);
+    assert_eq!(v8, expected);
 }
 
 #[test]
@@ -525,4 +527,70 @@ fn instructions_of_a_colleague_are_replaced() {
         store.save_colleague(&ada).unwrap();
         assert_eq!(store.colleagues().unwrap(), std::slice::from_ref(&ada));
     }
+}
+
+#[test]
+fn spending_of_version_8_can_still_be_read() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v8.sql"));
+    let store = database.open();
+    let colleague = Uuid::from_u128(12);
+    assert_eq!(store.spent(colleague, UNIX_EPOCH).unwrap(), 700);
+    assert_eq!(store.caps().unwrap(), [(colleague, 5000)].into());
+    assert_eq!(store.spending(UNIX_EPOCH).unwrap().len(), 2);
+}
+
+#[test]
+fn spending_is_grouped_and_outlives_colleagues() {
+    let database = Database::new();
+    let mut store = database.open();
+    let ada = Colleague::new("Ada").unwrap();
+    store.save_colleague(&ada).unwrap();
+    let chat = Mission::conversation(ada.id(), "Help").unwrap();
+    let chat_id = chat.id();
+    store
+        .save(&Snapshot::new(chat, State::Idle, Vec::new()))
+        .unwrap();
+
+    let expense = |cost| Expense {
+        model: "small".into(),
+        input: 10,
+        cached_input: 5,
+        output: 2,
+        cost,
+    };
+    store
+        .save_expense(at(899, 0), chat_id, &expense(Some(1)))
+        .unwrap();
+    store
+        .save_expense(at(900, 0), chat_id, &expense(Some(20)))
+        .unwrap();
+    store
+        .save_expense(at(1799, 9), chat_id, &expense(None))
+        .unwrap();
+    assert_eq!(store.spent(ada.id(), UNIX_EPOCH).unwrap(), 21);
+    assert_eq!(store.spent(ada.id(), at(900, 0)).unwrap(), 20);
+    let grouped = Spending {
+        at: at(900, 0),
+        colleague: Some(ada.id()),
+        mission: Some(chat_id),
+        requests: 2,
+        unpriced: 1,
+        cost: 20,
+    };
+    assert_eq!(store.spending(at(900, 0)).unwrap(), [grouped]);
+
+    assert_eq!(store.cap(ada.id()).unwrap(), None);
+    store.save_cap(ada.id(), Some(7)).unwrap();
+    // Instructing it changes nothing to its cap.
+    store.save_colleague(&ada).unwrap();
+    assert_eq!(store.cap(ada.id()).unwrap(), Some(7));
+
+    assert!(store.delete_colleague(ada.id()).unwrap());
+    let left = store.spending(UNIX_EPOCH).unwrap();
+    assert_eq!(left.iter().map(|spending| spending.cost).sum::<u64>(), 21);
+    assert!(
+        left.iter()
+            .all(|s| s.colleague.is_none() && s.mission.is_none())
+    );
 }

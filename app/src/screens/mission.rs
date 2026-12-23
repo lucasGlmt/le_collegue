@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use client::Api;
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -14,7 +14,7 @@ use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
 use crate::components::{
-    error_alert, journal, notes, raw_text, status_tag, toast, toast_error, top_bar,
+    confirm, error_alert, journal, notes, raw_text, status_tag, toast, toast_error, top_bar,
 };
 use crate::route::{Navigate, Route};
 use crate::state::{Change, Changed, Live, Missions, OpenMission, Place, is_over};
@@ -134,9 +134,32 @@ impl MissionScreen {
                     .gap_3()
                     .child(status_tag(mission.status))
                     .children(labels::state(mission))
-                    .children(command),
+                    .children(command)
+                    .children(self.cancel(mission, cx)),
             )
             .children(self.colleague(mission, cx))
+    }
+
+    /// A button to give up the mission. `None` for a conversation, or once it is
+    /// over.
+    fn cancel(&self, mission: &Mission, cx: &Context<Self>) -> Option<Button> {
+        if is_over(mission) || matches!(self.back, Route::Channel(_)) {
+            return None;
+        }
+        let button = Button::new("cancel-mission")
+            .debug_selector(|| "cancel-mission".into())
+            .label("Arrêter…")
+            .disabled(self.state.read(cx).is_acting())
+            .on_click(cx.listener(|this, _, window, cx| {
+                let state = this.state.clone();
+                let cancel = move |_: &mut Window, cx: &mut App| {
+                    let change = Change::Act(vec![Action::Cancel]);
+                    state.update(cx, |state, cx| state.change(change, cx));
+                };
+                let title = "Arrêter cette mission pour de bon ?";
+                confirm(title, labels::CANCELLATION, "Arrêter", cancel, window, cx);
+            }));
+        Some(button)
     }
 
     /// Who is in charge of the mission, and who could be. `None` for a
@@ -313,6 +336,16 @@ impl Render for MissionScreen {
         let error = state.error().map(error_alert);
         let is_loading = state.details().is_none() && error.is_none();
         let details = state.details().map(|details| {
+            let older = (details.journal.len() < details.mission.journal_len).then(|| {
+                h_flex().justify_center().child(
+                    Button::new("older")
+                        .debug_selector(|| "older".into())
+                        .label("Voir plus ancien")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |state, cx| state.show_older(cx));
+                        })),
+                )
+            });
             v_flex()
                 .gap_6()
                 .child(self.header(&details.mission, cx))
@@ -329,6 +362,7 @@ impl Render for MissionScreen {
                         .gap_3()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Journal"))
                         .child(journal(&details.journal, cx))
+                        .children(older)
                 }))
         });
 

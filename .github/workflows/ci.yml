@@ -52,30 +52,10 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
 
-  web:
-    name: Web
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: admin/web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: admin/web/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm test
-      - run: npm run build
-
   # Each architecture on its own machine, much faster than emulating it.
   image:
     name: Image (${{ matrix.arch }})
-    needs: [rust, web]
+    needs: rust
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -112,7 +92,6 @@ jobs:
             --volume candidate:/data --health-interval 2s \
             --env LLM_PROVIDER=openai --env OPENAI_API_KEY=none \
             --env API_TOKEN="$(openssl rand -hex 32)" \
-            --env ADMIN_PASSWORD="$(openssl rand -hex 32)" \
             candidate
           for _ in $(seq 30); do
             status="$(docker inspect --format '{{.State.Health.Status}}' candidate)"

@@ -29,14 +29,19 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
 )]
 async fn watch(
     State(supervisor): State<Shared>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+) -> (
+    [(&'static str, &'static str); 1],
+    Sse<impl Stream<Item = Result<Event, Infallible>>>,
+) {
     // Subscribed before the client reads anything, so that nothing is missed.
     let updates = stream::once(ready(Update::Everything)).chain(changes(supervisor.subscribe()));
     let events = updates.map(|update| {
         let data = serde_json::to_string(&update).expect("updates are valid JSON");
         Ok(Event::default().data(data))
     });
-    Sse::new(events).keep_alive(KeepAlive::default())
+    // Some proxies would hold them back.
+    let headers = [("x-accel-buffering", "no")];
+    (headers, Sse::new(events).keep_alive(KeepAlive::default()))
 }
 
 fn changes(receiver: Option<Receiver<Update>>) -> impl Stream<Item = Update> {

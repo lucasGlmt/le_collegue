@@ -34,6 +34,7 @@
 #![warn(missing_docs)]
 
 mod migrations;
+mod spending;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -45,6 +46,8 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
+
+pub use spending::{Expense, Spending};
 
 /// Errors returned by a [`Store`].
 #[derive(Debug, Error)]
@@ -171,8 +174,8 @@ impl Store {
     }
 
     /// Deletes a colleague and its conversation, including what it wrote in the
-    /// general channel. Its missions are kept, without any colleague. Returns
-    /// whether it was stored.
+    /// general channel. Its missions are kept, without any colleague, as well as
+    /// what it spent. Returns whether it was stored.
     ///
     /// # Errors
     ///
@@ -182,6 +185,16 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "UPDATE spending SET mission_id = NULL WHERE mission_id IN (
+                 SELECT id FROM missions WHERE colleague_id = ?1 AND is_conversation = 1
+             )",
+            [&id],
+        )?;
+        transaction.execute(
+            "UPDATE spending SET colleague_id = NULL WHERE colleague_id = ?1",
+            [&id],
+        )?;
         for table in ["journal", "notes"] {
             transaction.execute(
                 &format!(

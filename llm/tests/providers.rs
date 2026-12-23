@@ -2,11 +2,12 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, UNIX_EPOCH};
 
 use engine::{Colleague, Engine, Event, Mission, MissionStatus, State};
-use llm::{Anthropic, Llm, LlmBrain, LlmError, Mistral, OpenAi, Request};
+use llm::{Anthropic, Llm, LlmBrain, LlmError, Mistral, OpenAi, Request, Usage};
 use serde_json::{Value, json};
 
 /// Answers one request, then returns its headers and body.
@@ -45,13 +46,16 @@ fn serve(status: &'static str, response: String) -> (String, JoinHandle<(String,
     (url, server)
 }
 
-/// Runs an agent whose provider answers by completing the mission.
-fn complete_mission(provider: Box<dyn Llm>) {
+/// Runs an agent whose provider answers by completing the mission, and returns
+/// what this consumed.
+fn complete_mission(provider: Box<dyn Llm>) -> Usage {
     let ada = Colleague::new("Ada").unwrap();
     let mut mission = Mission::new(ada.id(), "Say hello").unwrap();
     mission.submit().unwrap();
     mission.activate().unwrap();
-    let mut engine = Engine::new(mission, LlmBrain::new(provider)).unwrap();
+    let (meter, usage) = mpsc::channel();
+    let brain = LlmBrain::new(provider).with_meter(move |usage| meter.send(usage).unwrap());
+    let mut engine = Engine::new(mission, brain).unwrap();
 
     let state = engine.tick(UNIX_EPOCH);
     assert_eq!(
@@ -61,6 +65,7 @@ fn complete_mission(provider: Box<dyn Llm>) {
         }
     );
     assert_eq!(state, State::Inactive(MissionStatus::Completed));
+    usage.try_recv().unwrap()
 }
 
 fn assert_authenticated(head: &str) {
@@ -73,17 +78,31 @@ fn assert_authenticated(head: &str) {
 
 #[test]
 fn agent_completes_its_mission_through_mistral() {
-    let response = json!({ "choices": [{ "message": { "tool_calls": [{
-        "function": { "name": "complete_mission", "arguments": r#"{"summary": "Done"}"# },
-    }]}}]});
+    let response = json!({
+        "choices": [{ "message": { "tool_calls": [{
+            "function": { "name": "complete_mission", "arguments": r#"{"summary": "Done"}"# },
+        }]}}],
+        "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 7,
+            "prompt_tokens_details": { "cached_tokens": 60 },
+        },
+    });
     let (url, server) = serve("200 OK", response.to_string());
 
     // Boxed, as when the provider is chosen at runtime.
-    complete_mission(Box::new(
+    let usage = complete_mission(Box::new(
         Mistral::new("test-key")
             .with_base_url(url)
             .with_model("some-model"),
     ));
+    let expected = Usage {
+        input: 40,
+        cached_input: 60,
+        cache_writes: 0,
+        output: 7,
+    };
+    assert_eq!(usage, expected);
 
     let (head, body) = server.join().unwrap();
     assert!(head.starts_with("POST /v1/chat/completions "), "{head}");
@@ -106,14 +125,26 @@ fn agent_completes_its_mission_through_openai() {
             "name": "complete_mission",
             "arguments": r#"{"summary": "Done"}"#,
         },
-    ]});
+    ], "usage": {
+        "input_tokens": 100,
+        "input_tokens_details": { "cached_tokens": 60, "cache_write_tokens": 30 },
+        "output_tokens": 7,
+        "output_tokens_details": { "reasoning_tokens": 5 },
+    }});
     let (url, server) = serve("200 OK", response.to_string());
 
-    complete_mission(Box::new(
+    let usage = complete_mission(Box::new(
         OpenAi::new("test-key")
             .with_base_url(url)
             .with_model("some-model"),
     ));
+    let expected = Usage {
+        input: 10,
+        cached_input: 60,
+        cache_writes: 30,
+        output: 7,
+    };
+    assert_eq!(usage, expected);
 
     let (head, body) = server.join().unwrap();
     assert!(head.starts_with("POST /v1/responses "), "{head}");
@@ -133,6 +164,12 @@ fn agent_completes_its_mission_through_openai() {
 fn agent_completes_its_mission_through_anthropic() {
     let response = json!({
         "stop_reason": "tool_use",
+        "usage": {
+            "input_tokens": 10,
+            "cache_read_input_tokens": 60,
+            "cache_creation_input_tokens": null,
+            "output_tokens": 7,
+        },
         "content": [
             { "type": "thinking", "thinking": "", "signature": "abc" },
             {
@@ -145,11 +182,18 @@ fn agent_completes_its_mission_through_anthropic() {
     });
     let (url, server) = serve("200 OK", response.to_string());
 
-    complete_mission(Box::new(
+    let usage = complete_mission(Box::new(
         Anthropic::new("test-key")
             .with_base_url(url)
             .with_model("some-model"),
     ));
+    let expected = Usage {
+        input: 10,
+        cached_input: 60,
+        cache_writes: 0,
+        output: 7,
+    };
+    assert_eq!(usage, expected);
 
     let (head, body) = server.join().unwrap();
     assert!(head.starts_with("POST /v1/messages "), "{head}");
@@ -187,4 +231,20 @@ fn error_status_is_reported_with_its_body() {
         matches!(&error, LlmError::Status { status: 429, body } if body == "slow down"),
         "{error:?}"
     );
+}
+
+#[test]
+fn unusable_answers_are_metered() {
+    let response = json!({ "choices": [], "usage": { "prompt_tokens": 9 } });
+    let (url, server) = serve("200 OK", response.to_string());
+    let request = Request {
+        system: String::new(),
+        user: String::new(),
+        tools: Vec::new(),
+    };
+    let mut mistral = Mistral::new("test-key").with_base_url(url);
+    let answer = mistral.call_tool(&request).unwrap();
+    server.join().unwrap();
+    assert!(matches!(answer.call, Err(LlmError::InvalidResponse(_))));
+    assert_eq!(answer.usage.input, 9);
 }

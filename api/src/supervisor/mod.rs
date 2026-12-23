@@ -2,6 +2,7 @@
 
 mod action;
 mod missions;
+mod spending;
 mod worker;
 
 use std::collections::HashMap;
@@ -13,8 +14,8 @@ use engine::{
     BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State,
 };
-use protocol::Update;
-use store::{GeneralMessage, MissionOverview, Store, StoreError};
+use protocol::{Setup, Update};
+use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
 use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -30,17 +31,27 @@ const CONVERSATION: &str = "un collègue de l'humain. Aide-le selon ce qu'il te 
 /// provider. Messages wake up the agent anyway.
 const MIN_SLEEP: Duration = Duration::from_secs(15 * 60);
 
-/// Gives agents what they need to work. Called once per mission.
+/// Told what each request to a model consumed.
+pub type Meter = Box<dyn FnMut(Expense) + Send>;
+
+/// Gives agents what they need to work.
 pub trait AgentFactory: Send + Sync {
-    /// Creates the brain of an agent.
+    /// Creates the brain of the agent in charge of a mission. It tells the meter what
+    /// it consumes.
     ///
     /// # Errors
     ///
     /// Any failure. The mission is then not created.
-    fn brain(&self) -> Result<Box<dyn Brain>, BoxError>;
+    fn brain(&self, meter: Meter) -> Result<Box<dyn Brain>, BoxError>;
 
     /// Creates the skills of the agent in charge of a mission.
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>>;
+
+    /// Describes how agents are set up, to the human. Without a price, what they
+    /// spend can't be limited.
+    fn setup(&self) -> Setup {
+        Setup::default()
+    }
 }
 
 /// Errors returned by a [`Supervisor`].
@@ -67,6 +78,9 @@ pub enum SupervisorError {
     /// The agent is now waiting for something else than what was replied to.
     #[error("request {0} is not the one the agent is waiting for")]
     OutdatedRequest(usize),
+    /// A limit would have no effect.
+    #[error("spending can't be limited: the price of the model is not known")]
+    UnknownPrice,
     /// The mission is over: nothing can be done anymore.
     #[error("the mission is {0}")]
     MissionOver(MissionStatus),
@@ -582,14 +596,20 @@ impl Supervisor {
     }
 
     fn engine(&self, snapshot: Snapshot) -> Result<Engine, SupervisorError> {
-        let brain = self.factory.brain().map_err(SupervisorError::Factory)?;
+        let meter = spending::meter(&self.store, snapshot.mission().id());
+        let brain = self
+            .factory
+            .brain(meter)
+            .map_err(SupervisorError::Factory)?;
         let mut skills = self.factory.skills(snapshot.mission());
         let is_conversation = snapshot.mission().is_conversation();
         let colleague = match snapshot.mission().colleague_id() {
             Some(id) => Some(self.find_colleague(id)?),
             None => None,
         };
-        let mut engine = Engine::restore(snapshot, brain);
+        let store = Arc::clone(&self.store);
+        let mut engine = Engine::restore(snapshot, brain)
+            .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
         if let Some(colleague) = colleague {
             engine.introduce(colleague);
         }

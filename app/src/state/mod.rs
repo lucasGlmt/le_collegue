@@ -1,6 +1,7 @@
 //! What the screens show. Only this module calls the API, always in the
 //! background so that the window never freezes.
 
+mod administration;
 mod live;
 mod missions;
 mod open_mission;
@@ -12,6 +13,7 @@ use client::{Api, Error};
 use gpui::{App, AppContext, Task};
 use protocol::{Mission, MissionStatus};
 
+pub use administration::Overview;
 pub use live::Live;
 pub use missions::Missions;
 pub use open_mission::{Change, Changed, OpenMission};

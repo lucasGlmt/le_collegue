@@ -2,14 +2,18 @@ use std::mem;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
-    Action, Author, Channel, Colleague, Delivery, Entry, Event, GeneralMessage, JournalPage,
-    MAX_INSTRUCTIONS, Mission, MissionStatus, Note, Report, State, Update,
+    Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
+    Entry, Event, GeneralMessage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
+    MissionStatus, Note, Price, Report, Setup, Spent, State, Update,
 };
 use uuid::Uuid;
 
 use crate::{Api, Error, Updates};
+
+/// How many days of spending are detailed.
+const DAYS: i32 = 30;
 
 const PAGE: usize = 50;
 const MAX_MESSAGE: usize = 4_000;
@@ -25,6 +29,8 @@ struct World {
     missions: Vec<Simulated>,
     general: Vec<GeneralMessage>,
     general_read: Timestamp,
+    /// The last ones, today being the last.
+    days: Vec<Spent>,
     watchers: Vec<Sender<Update>>,
 }
 
@@ -35,6 +41,9 @@ struct Member {
     instructions: String,
     conversation: Simulated,
     read: Timestamp,
+    /// Since the start of the month, its missions excluded.
+    spent: Spent,
+    cap: Option<u64>,
 }
 
 impl Member {
@@ -72,6 +81,8 @@ struct Simulated {
     suspended: Option<State>,
     journal: Vec<Entry>,
     notes: Vec<Note>,
+    /// Since the start of the month.
+    spent: Spent,
 }
 
 impl Demo {
@@ -204,6 +215,26 @@ impl Demo {
         mission.sleep();
         mission.assign(None);
 
+        for (member, cost) in world.members.iter_mut().zip([412_000, 38_000, 96_000]) {
+            member.spent = spent(cost);
+        }
+        world.members[0].cap = Some(2_000_000);
+        world.members[2].cap = Some(500_000);
+        let costs = [230_000, 87_000, 371_000, 4_000, 12_000, 0, 55_000, 21_000];
+        for (mission, cost) in world.missions.iter_mut().zip(costs) {
+            mission.spent = spent(cost);
+        }
+        // Less at weekends, and more and more.
+        let today = ZonedDateTime::now().date();
+        world.days = (0..DAYS)
+            .map(|day| {
+                let date = today.saturating_sub((DAYS - 1 - day).days());
+                let is_weekend = date.weekday().to_monday_zero_offset() >= 5;
+                let cost = 18_000 + 1_300 * day.unsigned_abs() + 9_000 * (day.unsigned_abs() % 4);
+                spent(u64::from(if is_weekend { cost / 6 } else { cost }))
+            })
+            .collect();
+
         Self(Mutex::new(world))
     }
 
@@ -229,6 +260,8 @@ impl World {
             instructions: instructions.into(),
             conversation,
             read: Timestamp::UNIX_EPOCH,
+            spent: Spent::default(),
+            cap: None,
         };
         let colleague = member.describe();
         self.members.push(member);
@@ -304,6 +337,7 @@ impl Simulated {
             suspended: None,
             journal: Vec::new(),
             notes: Vec::new(),
+            spent: Spent::default(),
         }
     }
 
@@ -564,6 +598,15 @@ impl Simulated {
     }
 }
 
+/// Made-up requests for a cost.
+fn spent(cost: u64) -> Spent {
+    Spent {
+        cost,
+        requests: cost.div_ceil(450),
+        unpriced: 0,
+    }
+}
+
 fn check_message(text: &str) -> Result<(), Error> {
     if text.trim().is_empty() || text.chars().count() > MAX_MESSAGE {
         let message = "a message must have between 1 and 4000 characters";
@@ -731,6 +774,77 @@ impl Api for Demo {
         let delivery = world.announce(text);
         world.publish(Update::Everything);
         Ok(delivery)
+    }
+
+    fn administration(&self) -> Result<Administration, Error> {
+        let world = self.world();
+        let mut month = Spent::default();
+        let mut add = |spent: Spent| {
+            month.cost += spent.cost;
+            month.requests += spent.requests;
+        };
+        let mut colleagues: Vec<_> = Vec::new();
+        for member in &world.members {
+            let mut spent = member.spent;
+            for mission in &world.missions {
+                if mission.mission.colleague_id == Some(member.id) {
+                    spent.cost += mission.spent.cost;
+                    spent.requests += mission.spent.requests;
+                }
+            }
+            add(spent);
+            colleagues.push(ColleagueSpending {
+                colleague_id: Some(member.id),
+                spent,
+                cap: member.cap,
+            });
+        }
+        let mut missions: Vec<_> = world
+            .missions
+            .iter()
+            .filter(|simulated| simulated.spent.requests > 0)
+            .map(|simulated| MissionSpending {
+                mission_id: simulated.mission.id,
+                objective: simulated.mission.objective.clone(),
+                spent: simulated.spent,
+            })
+            .collect();
+        missions.sort_by_key(|mission| std::cmp::Reverse(mission.spent.cost));
+
+        let today = ZonedDateTime::now().date();
+        let days = (0..DAYS)
+            .map(|day| DaySpending {
+                date: today.saturating_sub((DAYS - 1 - day).days()),
+                spent: usize::try_from(day)
+                    .ok()
+                    .and_then(|day| world.days.get(day).copied())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        Ok(Administration {
+            version: env!("CARGO_PKG_VERSION").into(),
+            setup: Setup {
+                provider: "openai".into(),
+                model: "gpt-6-luna".into(),
+                price: Some(Price {
+                    input: 100_000,
+                    output: 500_000,
+                }),
+                web_sites: vec!["rust-lang.org".into(), "lemonde.fr".into()],
+                mail: Some("equipe@example.com".into()),
+            },
+            month,
+            days,
+            colleagues,
+            missions,
+        })
+    }
+
+    fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {
+        let mut world = self.world();
+        world.member(colleague)?.cap = monthly.map(|cap| cap.min(MAX_CAP));
+        world.publish(Update::Everything);
+        Ok(())
     }
 
     fn updates(&self) -> Result<Updates, Error> {

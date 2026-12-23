@@ -342,6 +342,7 @@ pub(super) fn report(event: &Event) -> Option<Report> {
         Event::Completed { summary } => Some(Report::Completed {
             summary: summary.clone(),
         }),
+        Event::OutOfBudget { until } => Some(Report::OutOfBudget { until: *until }),
         _ => None,
     }
 }

@@ -1,0 +1,87 @@
+use std::sync::Arc;
+
+use client::{Api, Error};
+use gpui::{Context, Entity, Task};
+use protocol::Administration;
+use uuid::Uuid;
+
+use super::{Live, ask};
+
+/// What agents cost and how they are set up, kept up to date.
+pub struct Overview {
+    api: Arc<dyn Api>,
+    /// `None` until it is known.
+    known: Option<Administration>,
+    error: Option<Error>,
+    /// Asks everything again.
+    wake: async_channel::Sender<()>,
+    /// Stops when dropped.
+    _refresh: Task<()>,
+}
+
+impl Overview {
+    pub fn new(api: Arc<dyn Api>, live: &Entity<Live>, cx: &mut Context<Self>) -> Self {
+        // Holds at most one wake-up: enough, as everything is asked again.
+        let (wake, woken) = async_channel::bounded(1);
+        cx.subscribe(live, |this, _, _, _| this.refresh()).detach();
+
+        let refresh = cx.spawn(async move |this, cx| {
+            while let Ok(asked) = this.update(cx, |this, cx| {
+                ask(&this.api, cx, |api| api.administration())
+            }) {
+                let answer = asked.await;
+                let updated = this.update(cx, |this, cx| {
+                    match answer {
+                        Ok(administration) => {
+                            this.known = Some(administration);
+                            this.error = None;
+                        }
+                        // What is already known stays visible.
+                        Err(error) => this.error = Some(error),
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() || woken.recv().await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            api,
+            known: None,
+            error: None,
+            wake,
+            _refresh: refresh,
+        }
+    }
+
+    fn refresh(&self) {
+        // Fails if this is already planned.
+        let _ = self.wake.try_send(());
+    }
+
+    pub fn known(&self) -> Option<&Administration> {
+        self.known.as_ref()
+    }
+
+    /// Why this may be outdated.
+    pub fn error(&self) -> Option<&Error> {
+        self.error.as_ref()
+    }
+
+    /// Changes what a colleague can spend each month, in millionths of a dollar.
+    pub fn set_cap(
+        &self,
+        colleague: Uuid,
+        cap: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        let saved = ask(&self.api, cx, move |api| api.set_cap(colleague, cap));
+        cx.spawn(async move |this, cx| {
+            saved.await?;
+            // Fails if the screen was closed.
+            let _ = this.update(cx, |this, _| this.refresh());
+            Ok(())
+        })
+    }
+}

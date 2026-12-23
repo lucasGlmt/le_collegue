@@ -1,10 +1,12 @@
 //! The desktop app. See the README for how it is organised.
 
 mod app_view;
+mod cap_form;
 mod colleague_form;
 mod components;
 mod labels;
 mod memory_dialog;
+mod mission_form;
 mod route;
 mod screens;
 mod state;
@@ -36,7 +38,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The API of the settings, or a made-up one with `--demo`.
+/// The API of the settings, on this machine unless `API_URL` is set, or a made-up one with `--demo`.
 fn connect() -> Result<Arc<dyn Api>, Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("--demo") => return Ok(Arc::new(Demo::new())),
@@ -49,7 +51,9 @@ fn connect() -> Result<Arc<dyn Api>, Box<dyn std::error::Error>> {
         _ => {}
     }
     let variable = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let address = variable("API_ADDRESS").unwrap_or_else(|| "127.0.0.1:3000".into());
+    let address = variable("API_URL")
+        .or_else(|| variable("API_ADDRESS"))
+        .unwrap_or_else(|| "127.0.0.1:3000".into());
     let token =
         variable("API_TOKEN").ok_or("API_TOKEN manque dans .env (ou lance l'app avec --demo)")?;
     Ok(Arc::new(Http::new(&address, &token)?))

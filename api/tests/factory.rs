@@ -11,6 +11,9 @@ use uuid::Uuid;
 fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
     let directory = std::env::temp_dir().join(format!("api-test-{}", Uuid::new_v4()));
     let factory = LlmFactory {
+        llm: llm::Settings::new(llm::Provider::OpenAi, "gpt-6-luna"),
+        web_sites: Vec::new(),
+        mail_address: None,
         workspace: Workspace::open(&directory).unwrap(),
         web: Web::new(["example.com"]).unwrap(),
         mail: Some(
@@ -24,6 +27,9 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
             .unwrap(),
         ),
     };
+    // In dollars per million tokens: 0.10 and 0.50.
+    let price = factory.setup().price.unwrap();
+    assert_eq!((price.input, price.output), (100_000, 500_000));
     let skills = factory.skills(&Mission::new(Uuid::new_v4(), "Test").unwrap());
     let _ = std::fs::remove_dir_all(&directory);
 

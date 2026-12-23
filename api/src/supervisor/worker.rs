@@ -21,6 +21,8 @@ pub(super) enum Order {
     Act(Action),
     /// Tells the agent what changed about its colleague.
     Introduce(Colleague),
+    /// Lets the agent act again if its budget allows it now.
+    ReconsiderBudget,
     /// Passes on what the human asked in the conversation.
     Request(String),
     /// Adds to a conversation what a mission told the human.
@@ -50,6 +52,10 @@ impl Order {
             Self::Act(action) => action.apply(engine, now),
             Self::Introduce(colleague) => {
                 engine.introduce(colleague);
+                Ok(())
+            }
+            Self::ReconsiderBudget => {
+                engine.reconsider_budget();
                 Ok(())
             }
             Self::Request(text) => Ok(engine.request(now, text)?),

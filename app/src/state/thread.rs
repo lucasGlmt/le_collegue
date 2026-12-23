@@ -490,6 +490,7 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
         | Event::HumanAnswered { .. }
         | Event::BrainFailed { .. }
         | Event::StepLimitReached
+        | Event::OutOfBudget { .. }
         | Event::Assigned { .. }
         | Event::Unassigned
         | Event::Redefined { .. }

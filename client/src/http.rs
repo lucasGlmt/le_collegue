@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use protocol::{
-    Action, Assignment, Colleague, Delivery, ErrorBody, GeneralChannel, GeneralMessage,
-    Instructions, JournalPage, Mission, NewColleague, NewMessage, NewMission, Note, ReadMark,
-    Update,
+    Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody, GeneralChannel,
+    GeneralMessage, Instructions, JournalPage, Mission, NewColleague, NewMessage, NewMission, Note,
+    ReadMark, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -20,6 +20,9 @@ use crate::{Api, Error, Updates};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Acting on a busy agent waits for the end of its current step.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// Updates stop after this, and have to be asked again: a connection lost while
+/// the computer slept is not noticed otherwise.
+const UPDATES_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A running API.
 #[derive(Clone)]
@@ -39,21 +42,15 @@ impl fmt::Debug for Http {
 }
 
 impl Http {
-    /// The API listening at `address`, such as `127.0.0.1:3000`. This does not
-    /// connect to it.
+    /// The API at `address`: `https://collegue.example.com`, or `127.0.0.1:3000`
+    /// on this machine. This does not connect to it.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidAddress`] unless it is on this machine: as nothing is
-    /// encrypted, the token would be readable on a network.
+    /// [`Error::InvalidAddress`] if it is elsewhere without `https://`: the token
+    /// would be readable on the network.
     pub fn new(address: &str, token: &str) -> Result<Self, Error> {
-        let address: SocketAddr = address
-            .parse()
-            .map_err(|_| Error::InvalidAddress(address.into()))?;
-        if !address.ip().is_loopback() {
-            return Err(Error::InvalidAddress(format!("{address} is not local")));
-        }
-
+        let origin = origin(address)?;
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(Some(TIMEOUT))
@@ -64,7 +61,7 @@ impl Http {
             .build();
         Ok(Self {
             agent: config.into(),
-            base: format!("http://{address}/v1"),
+            base: format!("{origin}/v1"),
             authorization: format!("Bearer {token}"),
         })
     }
@@ -92,6 +89,27 @@ impl Http {
             .header("authorization", &self.authorization);
         read(request.send_json(body))
     }
+}
+
+/// Checks where the token would be sent.
+fn origin(address: &str) -> Result<String, Error> {
+    let invalid = |reason: &str| Error::InvalidAddress(format!("{address:?} {reason}"));
+    if let Some(host) = address.strip_prefix("https://") {
+        let host = host.strip_suffix('/').unwrap_or(host);
+        // Nothing but a domain or an IP address, and maybe a port.
+        let is_host = |c: char| c.is_ascii_alphanumeric() || "-.:[]".contains(c);
+        if host.is_empty() || !host.chars().all(is_host) {
+            return Err(invalid("is not like https://collegue.example.com"));
+        }
+        return Ok(format!("https://{host}"));
+    }
+    let local: SocketAddr = address
+        .parse()
+        .map_err(|_| invalid("is neither like 127.0.0.1:3000 nor https://"))?;
+    if !local.ip().is_loopback() {
+        return Err(invalid("is not on this machine: use https://"));
+    }
+    Ok(format!("http://{local}"))
 }
 
 /// Reads the error of a response that is not a success.
@@ -201,14 +219,22 @@ impl Api for Http {
         self.post("/general/messages", &NewMessage { text })
     }
 
+    fn administration(&self) -> Result<Administration, Error> {
+        self.get("/administration")
+    }
+
+    fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {
+        let path = format!("/colleagues/{colleague}/cap");
+        self.put::<Cap>(&path, &Cap { monthly }).map(drop)
+    }
+
     fn updates(&self) -> Result<Updates, Error> {
         let request = self
             .agent
             .get(format!("{}/updates", self.base))
             .header("authorization", &self.authorization)
-            // It lasts until the API stops.
             .config()
-            .timeout_global(None)
+            .timeout_global(Some(UPDATES_TIMEOUT))
             .build();
         let response = check(request.call())?;
         let lines = BufReader::new(response.into_body().into_reader()).lines();

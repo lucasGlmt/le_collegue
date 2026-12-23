@@ -14,10 +14,8 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
   - On lui confie des missions en lui parlant. Créer, modifier, reprendre ou arrêter une mission demande un accord, la mettre en pause non
   - Ses notes sont sa mémoire : il y garde ce qu'on lui dit de durable, et toutes ses missions les lisent. On peut les relire, les corriger et les effacer dans l'app
   - Le canal Général (`/v1/general/messages`) écrit à tous les collègues actifs, ou seulement à ceux nommés, comme `@Ada`
-  - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse. L'admin ne le relaie pas : son interface s'actualise toutes les 3 secondes
-- `admin` : l'app web d'administration, un petit serveur qui sert l'interface (`admin/web`, en React et MUI) et relaie ses requêtes vers l'API
-- `server` : ce que ces deux serveurs ont en commun
-- `all-in-one` : les deux dans un seul programme, pour le conteneur
+  - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse.
+- `server` : ce dont l'API a besoin pour être servie sans risque : jeton, adresse d'écoute, noms de domaine acceptés
 - `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients
 - `client` : de quoi appeler l'API en Rust, et une fausse API (`Demo`) aux données inventées
 - `app` : l'app de bureau, en gpui
@@ -65,6 +63,7 @@ Ces exemples envoient au fournisseur les noms des fichiers du dossier regardé (
 |---|---|
 | `LLM_PROVIDER` | `mistral` (par défaut), `openai` ou `anthropic` |
 | `LLM_MODEL` | Un autre modèle que celui par défaut du fournisseur |
+| `LLM_INPUT_PRICE`, `LLM_OUTPUT_PRICE` | Prix du modèle en dollars par million de tokens, lus et écrits (ex. `0.15` et `0.60`), à la place de ceux publiés. Les deux ou aucun |
 | `MISTRAL_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | La clé du fournisseur choisi |
 
 ## App de bureau
@@ -75,17 +74,25 @@ Pour travailler sur l'interface sans API ni LLM, avec une mission inventée dans
 cargo run -p app -- --demo
 ```
 
-Pour l'utiliser avec la vraie API, lancée à côté (voir plus bas), qui partage ses réglages `API_TOKEN` et `API_ADDRESS` :
+Pour l'utiliser avec la vraie API, lancée à côté (voir plus bas) :
 
 ```bash
 cargo run -p app
 ```
+
+| Variable | Rôle |
+|---|---|
+| `API_TOKEN` | Le même que pour l'API, obligatoire. Il ouvre tout : garde-le comme un mot de passe |
+| `API_URL` | L'API si elle est sur un serveur, comme `https://collegue.example.com` |
+| `API_ADDRESS` | Sinon, son adresse sur cette machine, `127.0.0.1:3000` par défaut |
 
 L'app s'ouvre sur le canal Général. Chaque collègue a son canal, avec un point orange s'il attend ton accord. Le nombre à côté d'un canal compte les messages non lus : l'API les retient, même quand l'app est fermée. Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver ».
 
 Le bouton « + » ajoute un collègue, avec son nom, son rôle et ses consignes. Il les suit dans sa conversation et dans toutes ses missions. « Configurer », dans le menu « … » de son canal, les modifie : elles comptent dès sa prochaine décision.
 
 Un collègue connaît ses missions. Demande-lui dans son canal d'en exécuter une ou de répondre à sa question : il la réveille tout de suite. Ce que ses missions t'écrivent, te demandent ou terminent arrive dans ce même canal, avec un lien vers la mission. Seuls les accords se donnent sur la mission elle-même.
+
+« Administration », en bas à gauche, montre ce qui concerne tout le monde : les dépenses, les plafonds et les réglages du serveur.
 
 Dans `app/src` :
 
@@ -116,57 +123,30 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 |---|---|
 | `API_TOKEN` | Jeton que les clients doivent envoyer (`Authorization: Bearer …`), obligatoire, 32 caractères minimum |
 | `API_ADDRESS` | Adresse d'écoute, `127.0.0.1:3000` par défaut |
+| `API_HOST` | Nom de domaine de l'API si elle en a un, servi en HTTPS par un proxy, sans `https://` |
 | `API_DATABASE` | Base SQLite, `.le_collegue/api.db` par défaut |
 | `WEB_SITES` | Sites que les agents lisent sans demander, séparés par des virgules (ex. `lemonde.fr,rust-lang.org`), aucun par défaut |
 | `MAIL_ADDRESS`, `MAIL_PASSWORD`, `MAIL_IMAP`, `MAIL_SMTP` | Compte mail des agents : tout ou rien, aucun par défaut. Serveurs sous la forme `hôte` ou `hôte:port` (993 et 465 par défaut) |
 | `MAIL_USER` | Identifiant du compte mail, si ce n'est pas l'adresse |
 | `WORKSPACE_DIR` | Seul dossier dont les agents voient les fichiers, `.le_collegue/workspace` par défaut |
 
-Rien n'est chiffré : l'API n'accepte donc que des adresses locales.
+L'API ne chiffre rien elle-même : elle n'accepte donc que des adresses locales. Pour y accéder d'ailleurs, voir Conteneur.
 
 Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES`. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.
 
-## Administration
+### Dépenses
 
-Choisis un mot de passe d'au moins 12 caractères et ajoute-le à `.env` :
+L'API note ce que consomme chaque demande au LLM, et l'estime en dollars d'après les prix publiés du modèle. L'app l'affiche dans « Administration » : par jour, par collègue et par mission.
 
-```
-ADMIN_PASSWORD=
-```
+On peut y donner un plafond mensuel à un collègue, pour sa conversation et toutes ses missions. Une fois le plafond atteint, il prévient et s'arrête jusqu'au mois prochain, ou jusqu'à ce qu'on le change. Sa dernière demande peut le dépasser un peu.
 
-Construis l'interface, une fois puis après chaque modification (il faut Node.js) :
-
-```bash
-npm --prefix admin/web ci
-```
-
-```bash
-npm --prefix admin/web run build
-```
-
-Puis lance l'app à côté de l'API, et ouvre <http://127.0.0.1:4000> :
-
-```bash
-cargo run -p admin
-```
-
-| Variable | Rôle |
-|---|---|
-| `ADMIN_PASSWORD` | Mot de passe de l'app, obligatoire |
-| `ADMIN_ADDRESS` | Adresse d'écoute, `127.0.0.1:4000` par défaut |
-| `ADMIN_HOST` | Nom de domaine de l'app si elle en a un, servi en HTTPS par un proxy, sans `https://` |
-| `ADMIN_WEB_DIR` | Interface construite, `admin/web/dist` par défaut |
-| `API_TOKEN`, `API_ADDRESS` | Les mêmes que pour l'API |
-
-Le navigateur ne connaît jamais le jeton de l'API : il ouvre une session avec le mot de passe, et c'est `admin` qui ajoute le jeton aux requêtes. Une session dure 12 heures, ou jusqu'à l'arrêt d'`admin`.
-
-Pour développer l'interface avec rechargement automatique, laisse `admin` tourner et lance `npm --prefix admin/web run dev`. Après un changement des routes de l'API, `npm --prefix admin/web run types` met à jour les types TypeScript. Les tests se lancent avec `npm --prefix admin/web test`.
+Les prix sont dans `llm/src/price.rs`. Pour un modèle qui n'y est pas, ou si un prix a changé, règle `LLM_INPUT_PRICE` et `LLM_OUTPUT_PRICE`. Sans prix, les demandes sont comptées mais pas leur coût, et les plafonds sont refusés.
 
 ## Conteneur
 
-Une seule image contient l'API et l'administration. Elle est publiée sur `ghcr.io/lucasglmt/le_collegue` (voir Développement), à mettre à la place de `le-collegue` dans les commandes suivantes. Pour la construire toi-même :
+L'image contient l'API. Elle est publiée sur `ghcr.io/lucasglmt/le_collegue` (voir Développement), à mettre à la place de `le-collegue` dans les commandes suivantes. Pour la construire toi-même :
 
 ```bash
 docker build -t le-collegue .
@@ -178,27 +158,29 @@ Les réglages viennent de `.env`, qui n'est jamais copié dans l'image. Les `-e`
 
 ```bash
 docker run -d --name le-collegue --restart unless-stopped --stop-timeout 20 \
-  --env-file .env -e API_ADDRESS=0.0.0.0:3000 -e ADMIN_ADDRESS=0.0.0.0:4000 \
+  --env-file .env -e API_ADDRESS=0.0.0.0:3000 \
   -e API_DATABASE=/data/api.db -e WORKSPACE_DIR=/data/workspace -e TZ=Europe/Paris \
-  -p 127.0.0.1:3000:3000 -p 127.0.0.1:4000:4000 -v le-collegue:/data \
+  -p 127.0.0.1:3000:3000 -v le-collegue:/data \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   le-collegue
 ```
 
 - Dans `.env`, n'entoure pas les valeurs de guillemets : Docker les garderait
-- Garde `127.0.0.1:` devant les ports : sans lui, Docker les ouvre à tout le réseau, sans chiffrement
+- Garde `127.0.0.1:` devant le port : sans lui, Docker l'ouvre à tout le réseau, sans chiffrement
 - La base et les fichiers des agents sont dans le volume `le-collegue`, à sauvegarder. Le programme tourne sans être root : si tu montes un dossier à la place, donne-le à l'utilisateur 65532
 - `TZ` est le fuseau horaire des agents, UTC par défaut
 
-Pour ouvrir l'administration sur un nom de domaine, mets devant un proxy qui chiffre et transmet le nom demandé, comme Caddy, et ajoute `-e ADMIN_HOST=admin.example.com` :
+Pour y accéder avec l'app de bureau, mets devant un proxy qui chiffre et transmet le nom demandé, comme Caddy :
 
 ```
-admin.example.com {
-    reverse_proxy 127.0.0.1:4000
+collegue.example.com {
+    reverse_proxy 127.0.0.1:3000
 }
 ```
 
-L'API, elle, ne répond qu'à travers une adresse locale. Pour l'app de bureau, passe par un tunnel SSH :
+Ajoute `-e API_HOST=collegue.example.com` à la commande `docker run`, puis, sur ton ordinateur, `API_URL=https://collegue.example.com` et le même `API_TOKEN` dans le `.env` de l'app. Elle refuse d'envoyer le jeton ailleurs que sur cette machine sans HTTPS.
+
+Sans nom de domaine, passe par un tunnel SSH, sans `API_URL` :
 
 ```bash
 ssh -N -L 3000:127.0.0.1:3000 <serveur>

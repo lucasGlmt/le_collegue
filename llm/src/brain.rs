@@ -9,7 +9,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Llm, LlmError, Request, Tool, ToolCall};
+use crate::{Llm, LlmError, Request, Tool, ToolCall, Usage};
 
 /// Number of journal entries shown to the model.
 const MAX_ENTRIES: usize = 50;
@@ -123,6 +123,7 @@ message calls for no reply. Anything else you write goes to \"private\".";
 /// zone.
 pub struct LlmBrain<L> {
     llm: L,
+    meter: Box<dyn FnMut(Usage) + Send>,
     time_zone: TimeZone,
 }
 
@@ -131,8 +132,15 @@ impl<L: Llm> LlmBrain<L> {
     pub fn new(llm: L) -> Self {
         Self {
             llm,
+            meter: Box::new(|_| {}),
             time_zone: TimeZone::system(),
         }
+    }
+
+    /// Tells what each answer of the model consumed, as soon as it is received.
+    pub fn with_meter(mut self, meter: impl FnMut(Usage) + Send + 'static) -> Self {
+        self.meter = Box::new(meter);
+        self
     }
 }
 
@@ -150,8 +158,9 @@ impl<L: Llm> Brain for LlmBrain<L> {
             user: situation(context, &self.time_zone)?,
             tools: tools(context),
         };
-        let call = self.llm.call_tool(&request)?;
-        Ok(decision(call, context.now)?)
+        let answer = self.llm.call_tool(&request)?;
+        (self.meter)(answer.usage);
+        Ok(decision(answer.call?, context.now)?)
     }
 }
 
@@ -277,11 +286,13 @@ fn describe(entry: &Entry, time_zone: &TimeZone) -> Result<Value, BoxError> {
             objective,
             report,
         } => {
+            let budget_reached = "you reached the monthly budget set by the human".to_owned();
             let (kind, text) = match report {
                 Report::Said { text } => ("said", text),
                 Report::Asked { question } => ("asked", question),
                 Report::NeedsApproval { skill } => ("needs_approval_to_use", skill),
                 Report::Completed { summary } => ("completed", summary),
+                Report::OutOfBudget { .. } => ("stopped_until_next_month", &budget_reached),
             };
             json!({
                 "event": "mission_reported",
@@ -303,6 +314,10 @@ fn describe(entry: &Entry, time_zone: &TimeZone) -> Result<Value, BoxError> {
         }
         Event::BrainFailed { error } => json!({ "event": "decision_failed", "error": error }),
         Event::StepLimitReached => json!({ "event": "step_limit_reached" }),
+        Event::OutOfBudget { until } => json!({
+            "event": "stopped_by_the_monthly_budget",
+            "until": format_time(*until, time_zone)?,
+        }),
         Event::Slept { until } => {
             json!({ "event": "slept", "until": format_time(*until, time_zone)? })
         }

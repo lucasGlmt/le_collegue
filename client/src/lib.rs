@@ -13,7 +13,9 @@ mod demo;
 mod http;
 
 use jiff::Timestamp;
-use protocol::{Action, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note, Update};
+use protocol::{
+    Action, Administration, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note, Update,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -96,6 +98,13 @@ pub trait Api: Send + Sync {
 
     /// Writes to all colleagues, or to those that are named, such as `@Ada`.
     fn announce(&self, text: &str) -> Result<Delivery, Error>;
+
+    /// How agents are set up and what they cost.
+    fn administration(&self) -> Result<Administration, Error>;
+
+    /// Changes what a colleague can spend each month, in millionths of a dollar.
+    /// `None` for no limit.
+    fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error>;
 
     /// Watches what changes. The first update comes at once, then each one blocks
     /// until something changes. It ends when the API stops.

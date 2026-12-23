@@ -1,6 +1,7 @@
 //! Pieces of screens. They show what they are given, and know nothing about the
 //! API nor the state.
 
+mod bar_chart;
 mod confirm;
 mod entrance;
 mod error_alert;
@@ -14,6 +15,7 @@ mod status_tag;
 mod toast;
 mod top_bar;
 
+pub use bar_chart::{Bar, bar_chart, meter};
 pub use confirm::confirm;
 pub use entrance::{Arrival, entrance};
 pub use error_alert::error_alert;

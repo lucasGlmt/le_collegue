@@ -3,6 +3,7 @@
 //! To add a route, write its handler with `#[utoipa::path]` and register it in
 //! its module's `router()` with `routes!`: it is then served and documented.
 
+mod administration;
 mod colleagues;
 mod error;
 mod extract;
@@ -20,7 +21,7 @@ use axum::http::header;
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use jiff::Timestamp;
-use server::{Secret, only_local_hosts};
+use server::{Secret, only_known_hosts};
 use tower_http::trace::TraceLayer;
 use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
 use utoipa::{Modify, OpenApi};
@@ -47,6 +48,7 @@ type Shared = Arc<Supervisor>;
         (name = "colleagues", description = "The agents themselves"),
         (name = "general", description = "The channel shared with all colleagues"),
         (name = "missions", description = "What agents are working on"),
+        (name = "administration", description = "What agents cost, and how they are set up"),
         (name = "updates", description = "What changes, as it happens"),
         (name = "health", description = "State of the server"),
     )
@@ -74,6 +76,7 @@ fn public_routes() -> OpenApiRouter<Shared> {
 /// The routes that need the token.
 fn private_routes() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
+        .nest("/v1/administration", administration::router())
         .nest("/v1/colleagues", colleagues::router())
         .nest("/v1/general", general::router())
         .nest("/v1/missions", missions::router())
@@ -85,9 +88,10 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     public_routes().merge(private_routes()).into_openapi()
 }
 
-/// The whole API, for clients knowing the token. Its documentation is served at
+/// The whole API, for clients knowing the token, reached through a local name or
+/// the domain `host`. Its documentation is served at
 /// `/docs`, and its OpenAPI description at `/openapi.json`.
-pub fn router(supervisor: Arc<Supervisor>, token: Secret) -> Router {
+pub fn router(supervisor: Arc<Supervisor>, token: Secret, host: Option<String>) -> Router {
     let authenticated = middleware::from_fn_with_state(Arc::new(token), authenticated);
     let (router, openapi) = public_routes()
         .merge(private_routes().layer(authenticated))
@@ -98,7 +102,10 @@ pub fn router(supervisor: Arc<Supervisor>, token: Secret) -> Router {
         .merge(SwaggerUi::new("/docs").url("/openapi.json", openapi))
         .fallback(async || ApiError::not_found("this route does not exist"))
         .method_not_allowed_fallback(async || ApiError::method_not_allowed())
-        .layer(middleware::from_fn(only_local_hosts))
+        .layer(middleware::from_fn_with_state(
+            host.map(Arc::from),
+            only_known_hosts,
+        ))
         .layer(TraceLayer::new_for_http())
 }
 

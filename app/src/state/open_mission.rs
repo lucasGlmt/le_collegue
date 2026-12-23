@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 use super::{Live, ask};
 
-/// Only the end of the journal is shown.
+/// How much of the end of the journal is shown, and added each time more is
+/// wanted.
 const JOURNAL_LEN: usize = 50;
 
 /// A mission with its journal and notes, kept up to date.
@@ -18,6 +19,9 @@ pub struct OpenMission {
     details: Option<Details>,
     error: Option<Error>,
     is_acting: bool,
+    /// How many entries of the journal are wanted.
+    shown: usize,
+    outdated: async_channel::Sender<()>,
     /// Changes when an action starts or ends: what was asked before that is
     /// outdated.
     revision: usize,
@@ -65,6 +69,7 @@ impl OpenMission {
         // Holds at most one wake-up: enough, as everything is asked again.
         let (wake, woken) = async_channel::bounded(1);
         let outdated = wake.clone();
+        let refreshed = wake.clone();
         cx.subscribe(live, move |_, _, update, _| {
             if matches!(update, Update::Everything) || *update == (Update::Mission { id }) {
                 let _ = wake.try_send(());
@@ -74,7 +79,8 @@ impl OpenMission {
 
         let refresh = cx.spawn(async move |this, cx| {
             while let Ok((revision, details)) = this.update(cx, |this, cx| {
-                let details = ask(&this.api, cx, move |api| fetch(api, id));
+                let shown = this.shown;
+                let details = ask(&this.api, cx, move |api| fetch(api, id, shown));
                 (this.revision, details)
             }) {
                 let details = details.await;
@@ -96,6 +102,8 @@ impl OpenMission {
             details: None,
             error: None,
             is_acting: false,
+            shown: JOURNAL_LEN,
+            outdated: refreshed,
             revision: 0,
             _refresh: refresh,
         }
@@ -126,6 +134,16 @@ impl OpenMission {
         self.is_acting
     }
 
+    /// Shows more of the journal.
+    pub fn show_older(&mut self, cx: &mut Context<Self>) {
+        self.shown += JOURNAL_LEN;
+        // What is being asked has fewer entries.
+        self.revision += 1;
+        // Fails if it is already planned.
+        let _ = self.outdated.try_send(());
+        cx.notify();
+    }
+
     /// Changes the mission, then emits [`Changed`]. This goes on even if the
     /// mission is closed meanwhile.
     pub fn change(&mut self, change: Change, cx: &mut Context<Self>) {
@@ -136,10 +154,10 @@ impl OpenMission {
         self.revision += 1;
         cx.notify();
 
-        let id = self.id;
+        let (id, shown) = (self.id, self.shown);
         let outcome = ask(&self.api, cx, move |api| {
             let result = change.apply(api, id);
-            Ok((Changed { change, result }, fetch(api, id)))
+            Ok((Changed { change, result }, fetch(api, id, shown)))
         });
         cx.spawn(async move |this, cx| {
             let Ok((changed, details)) = outcome.await else {
@@ -169,10 +187,16 @@ impl OpenMission {
     }
 }
 
-fn fetch(api: &dyn Api, id: Uuid) -> Result<Details, Error> {
+fn fetch(api: &dyn Api, id: Uuid, shown: usize) -> Result<Details, Error> {
     let mission = api.mission(id)?;
-    let from = mission.journal_len.saturating_sub(JOURNAL_LEN);
-    let mut journal = api.journal(id, from)?.entries;
+    let mut from = Some(mission.journal_len.saturating_sub(shown));
+    let mut journal = Vec::new();
+    // The API gives it by pages.
+    while let Some(position) = from {
+        let page = api.journal(id, position)?;
+        journal.extend(page.entries);
+        from = page.next;
+    }
     journal.reverse();
     Ok(Details {
         mission,
@@ -216,6 +240,14 @@ mod tests {
             assert_eq!(details.mission.journal_len, 80);
             let positions: Vec<_> = details.journal.iter().map(|entry| entry.position).collect();
             assert_eq!(positions, (30..80).rev().collect::<Vec<_>>());
+        });
+
+        mission.update(cx, |mission, cx| mission.show_older(cx));
+        cx.run_until_parked();
+        mission.read_with(cx, |mission, _| {
+            let journal = &mission.details().unwrap().journal;
+            let positions: Vec<_> = journal.iter().map(|entry| entry.position).collect();
+            assert_eq!(positions, (0..80).rev().collect::<Vec<_>>());
         });
     }
 
