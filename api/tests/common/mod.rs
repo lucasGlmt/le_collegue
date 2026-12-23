@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use api::{AgentFactory, Supervisor};
-use engine::{BoxError, Brain, Context, Decision, Skill};
+use engine::{BoxError, Brain, Context, Decision, Mission, Skill};
 use store::Store;
 use uuid::Uuid;
 
@@ -48,7 +48,7 @@ impl AgentFactory for Factory {
         Ok(Box::new(Scripted(self.0)))
     }
 
-    fn skills(&self) -> Vec<Box<dyn Skill>> {
+    fn skills(&self, _: &Mission) -> Vec<Box<dyn Skill>> {
         vec![Box::new(Send)]
     }
 }

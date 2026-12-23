@@ -5,18 +5,23 @@
 //! | `list_files` | no |
 //! | `read_file` | no |
 //! | `create_file`, which never replaces a file | no |
+//! | `replace_own_file`, only on files that the same agent created and that nobody changed since | no |
 //! | `replace_file` | yes |
 //!
 //! What agents read is sent to their LLM: only put in the workspace what its
 //! provider may see.
 
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 use engine::{BoxError, Skill};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::text::{part, split, split_start};
 
@@ -25,6 +30,10 @@ const MAX_FILES: usize = 200;
 /// Size of the biggest file that can be read, in bytes.
 const MAX_SIZE: u64 = 1024 * 1024;
 
+/// Where files created by agents are remembered. Agents can't access it, as it is
+/// hidden.
+const CREATED: &str = ".created_by_agents.json";
+
 /// A directory that agents can't get out of. Symbolic links are not followed.
 ///
 /// Hidden files, whose name starts with a dot, can't be seen nor written: they
@@ -32,6 +41,34 @@ const MAX_SIZE: u64 = 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct Workspace {
     directory: Arc<Dir>,
+    /// Held while [`CREATED`] and the files it describes change.
+    writing: Arc<Mutex<()>>,
+}
+
+/// Files created by agents, by path.
+type Created = BTreeMap<PathBuf, Origin>;
+
+#[derive(Serialize, Deserialize)]
+struct Origin {
+    owner: Uuid,
+    /// Fingerprint of what the owner last wrote, to notice other changes.
+    sha256: String,
+}
+
+impl Origin {
+    fn new(owner: Uuid, content: &[u8]) -> Self {
+        Self {
+            owner,
+            sha256: fingerprint(content),
+        }
+    }
+}
+
+fn fingerprint(content: &[u8]) -> String {
+    Sha256::digest(content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 impl Workspace {
@@ -45,16 +82,21 @@ impl Workspace {
         let directory = Dir::open_ambient_dir(path, ambient_authority())?;
         Ok(Self {
             directory: Arc::new(directory),
+            writing: Arc::default(),
         })
     }
 
-    /// The skills working on this directory.
-    pub fn skills(&self) -> Vec<Box<dyn Skill>> {
+    /// The skills of `owner` working on this directory.
+    ///
+    /// Files are remembered as created by their owner, which must thus stay the
+    /// same after a restart.
+    pub fn skills(&self, owner: Uuid) -> Vec<Box<dyn Skill>> {
         vec![
             Box::new(ListFiles(self.clone())),
             Box::new(ReadFile(self.clone())),
-            Box::new(CreateFile(self.clone())),
-            Box::new(ReplaceFile(self.clone())),
+            Box::new(CreateFile(self.clone(), owner)),
+            Box::new(ReplaceOwnFile(self.clone(), owner)),
+            Box::new(ReplaceFile(self.clone(), owner)),
         ]
     }
 
@@ -104,8 +146,10 @@ impl Workspace {
         Ok(part(&text, start))
     }
 
-    fn create(&self, path: &str, content: &str) -> Result<(), BoxError> {
+    fn create(&self, owner: Uuid, path: &str, content: &str) -> Result<(), BoxError> {
         let path = self.file(path)?;
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut created = self.created()?;
         if let Some(parent) = path.parent() {
             self.directory.create_dir_all(parent)?;
         }
@@ -122,16 +166,67 @@ impl Workspace {
                 }
             })?;
         file.write_all(content.as_bytes())?;
-        Ok(())
+
+        created.insert(path, Origin::new(owner, content.as_bytes()));
+        self.save_created(&created)
     }
 
-    fn replace(&self, path: &str, content: &str) -> Result<(), BoxError> {
+    /// Replaces any file, as allowed by a human.
+    fn replace(&self, owner: Uuid, path: &str, content: &str) -> Result<(), BoxError> {
         let path = self.file(path)?;
         if !self.directory.symlink_metadata(&path)?.is_file() {
             return Err("this is not a file".into());
         }
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut created = self.created()?;
+        self.write(&path, content)?;
 
-        // Replaced at once, so that the previous content can't be half lost.
+        // It does not become the owner of what it did not create.
+        match created.get_mut(&path) {
+            Some(origin) if origin.owner == owner => {
+                *origin = Origin::new(owner, content.as_bytes());
+                self.save_created(&created)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Replaces a file, only if its content was written by `owner`.
+    fn replace_own(&self, owner: Uuid, path: &str, content: &str) -> Result<(), BoxError> {
+        let path = self.file(path)?;
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut created = self.created()?;
+        let Some(origin) = created
+            .get_mut(&path)
+            .filter(|origin| origin.owner == owner)
+        else {
+            return Err("you did not create this file: use replace_file".into());
+        };
+        if fingerprint(&self.directory.read(&path)?) != origin.sha256 {
+            return Err("someone changed this file since you wrote it: read it, then use replace_file while keeping their changes".into());
+        }
+
+        self.write(&path, content)?;
+        *origin = Origin::new(owner, content.as_bytes());
+        self.save_created(&created)
+    }
+
+    fn created(&self) -> Result<Created, BoxError> {
+        match self.directory.read(CREATED) {
+            Ok(json) => Ok(serde_json::from_slice(&json)
+                .map_err(|error| format!("{CREATED} is damaged: {error}"))?),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Created::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn save_created(&self, created: &Created) -> Result<(), BoxError> {
+        let json = serde_json::to_string_pretty(created)?;
+        Ok(self.write(Path::new(CREATED), &json)?)
+    }
+
+    /// Writes a file at once, so that its previous content can't be half lost.
+    fn write(&self, path: &Path, content: &str) -> io::Result<()> {
         let mut name = std::ffi::OsString::from(".");
         name.push(path.file_name().unwrap_or_default());
         name.push(".tmp");
@@ -139,11 +234,11 @@ impl Workspace {
         let result = self
             .directory
             .write(&temporary, content)
-            .and_then(|()| self.directory.rename(&temporary, &self.directory, &path));
+            .and_then(|()| self.directory.rename(&temporary, &self.directory, path));
         if result.is_err() {
             let _ = self.directory.remove_file(&temporary);
         }
-        Ok(result?)
+        result
     }
 
     /// Checks a path given by an agent. Empty means the workspace itself.
@@ -230,7 +325,7 @@ impl Skill for ReadFile {
     }
 }
 
-struct CreateFile(Workspace);
+struct CreateFile(Workspace, Uuid);
 
 impl Skill for CreateFile {
     fn name(&self) -> &str {
@@ -248,12 +343,35 @@ impl Skill for CreateFile {
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         let (path, content) = split(input);
-        self.0.create(path, content)?;
+        self.0.create(self.1, path, content)?;
         Ok("file created".into())
     }
 }
 
-struct ReplaceFile(Workspace);
+struct ReplaceOwnFile(Workspace, Uuid);
+
+impl Skill for ReplaceOwnFile {
+    fn name(&self) -> &str {
+        "replace_own_file"
+    }
+
+    fn description(&self) -> &str {
+        "Same as replace_file without any approval, but only for files that you created and that \
+         nobody changed since."
+    }
+
+    fn requires_approval(&self) -> bool {
+        false
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, BoxError> {
+        let (path, content) = split(input);
+        self.0.replace_own(self.1, path, content)?;
+        Ok("file replaced".into())
+    }
+}
+
+struct ReplaceFile(Workspace, Uuid);
 
 impl Skill for ReplaceFile {
     fn name(&self) -> &str {
@@ -271,7 +389,7 @@ impl Skill for ReplaceFile {
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         let (path, content) = split(input);
-        self.0.replace(path, content)?;
+        self.0.replace(self.1, path, content)?;
         Ok("file replaced".into())
     }
 }
@@ -285,6 +403,9 @@ mod tests {
     use super::*;
     use crate::text::MAX_CHARS;
 
+    const OWNER: Uuid = Uuid::from_u128(1);
+    const OTHER: Uuid = Uuid::from_u128(2);
+
     /// A workspace next to a secret file, both deleted at the end of the test.
     struct Fixture {
         root: PathBuf,
@@ -294,9 +415,16 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("skills-test-{}", Uuid::new_v4()));
-            let skills = Workspace::open(root.join("workspace")).unwrap().skills();
+            let skills = Workspace::open(root.join("workspace"))
+                .unwrap()
+                .skills(OWNER);
             fs::write(root.join("secret.txt"), "secret").unwrap();
             Self { root, skills }
+        }
+
+        /// Opens the same workspace again, for this owner.
+        fn restart(&mut self, owner: Uuid) {
+            self.skills = Workspace::open(self.path("")).unwrap().skills(owner);
         }
 
         fn path(&self, name: &str) -> PathBuf {
@@ -378,6 +506,64 @@ mod tests {
     }
 
     #[test]
+    fn own_file_can_be_replaced_even_after_a_restart() {
+        let mut fixture = Fixture::new();
+        fixture.run("create_file", "a/b.txt\none").unwrap();
+        fixture.run("replace_own_file", "./a//b.txt\ntwo").unwrap();
+
+        fixture.restart(OWNER);
+        fixture.run("replace_own_file", "a/b.txt\nthree").unwrap();
+        assert_eq!(fixture.run("read_file", "a/b.txt").unwrap(), "three");
+        assert_eq!(fixture.run("list_files", "").unwrap(), "a/");
+    }
+
+    #[test]
+    fn files_of_others_are_not_own_files() {
+        let mut fixture = Fixture::new();
+        fixture.write("human.txt", "human");
+        fixture.run("create_file", "agent.txt\nagent").unwrap();
+        fixture.restart(OTHER);
+
+        for (path, content) in [("human.txt", "human"), ("agent.txt", "agent")] {
+            let error = fixture.run("replace_own_file", &format!("{path}\nhacked"));
+            assert!(error.unwrap_err().contains("use replace_file"), "{path}");
+            assert_eq!(fixture.run("read_file", path).unwrap(), content);
+
+            // An approval is only for one replacement.
+            fixture
+                .run("replace_file", &format!("{path}\napproved"))
+                .unwrap();
+            assert!(fixture.run("replace_own_file", path).is_err(), "{path}");
+        }
+        // Its content is no longer the one of its owner either.
+        fixture.restart(OWNER);
+        assert!(fixture.run("replace_own_file", "agent.txt\nx").is_err());
+    }
+
+    #[test]
+    fn own_file_changed_by_someone_is_protected_until_an_approval() {
+        let mut fixture = Fixture::new();
+        fixture.run("create_file", "a.txt\none").unwrap();
+        fixture.write("a.txt", "one, corrected");
+        assert!(fixture.run("replace_own_file", "a.txt\ntwo").is_err());
+        assert_eq!(fixture.run("read_file", "a.txt").unwrap(), "one, corrected");
+
+        fixture.run("replace_file", "a.txt\ntwo").unwrap();
+        fixture.run("replace_own_file", "a.txt\nthree").unwrap();
+        assert_eq!(fixture.run("read_file", "a.txt").unwrap(), "three");
+    }
+
+    #[test]
+    fn deleted_own_file_must_be_created_again() {
+        let mut fixture = Fixture::new();
+        fixture.run("create_file", "a.txt\none").unwrap();
+        fs::remove_file(fixture.path("a.txt")).unwrap();
+        assert!(fixture.run("replace_own_file", "a.txt\ntwo").is_err());
+        fixture.run("create_file", "a.txt\ntwo").unwrap();
+        fixture.run("replace_own_file", "a.txt\nthree").unwrap();
+    }
+
+    #[test]
     fn long_files_are_read_in_parts() {
         let mut fixture = Fixture::new();
         let text = "é".repeat(MAX_CHARS) + "end";
@@ -428,7 +614,12 @@ mod tests {
             "link.txt",
             "link/secret.txt",
         ] {
-            for skill in ["read_file", "create_file", "replace_file"] {
+            for skill in [
+                "read_file",
+                "create_file",
+                "replace_own_file",
+                "replace_file",
+            ] {
                 let input = if skill == "read_file" {
                     path.to_owned()
                 } else {
@@ -456,6 +647,11 @@ mod tests {
         assert!(fixture.run("list_files", ".git").is_err());
         assert!(fixture.run("read_file", ".env").is_err());
         assert!(fixture.run("replace_file", ".env\nhacked").is_err());
+        assert!(
+            fixture
+                .run("replace_file", &format!("{CREATED}\n{{}}"))
+                .is_err()
+        );
         assert!(fixture.run("create_file", ".git/config\nhacked").is_err());
     }
 

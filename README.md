@@ -66,6 +66,6 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 
 L'API n'a pas d'authentification : elle n'accepte que des adresses locales.
 
-Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord. Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES`. Ce qu'ils lisent est envoyé au fournisseur du LLM.
+Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES`. Ce qu'ils lisent est envoyé au fournisseur du LLM.
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.

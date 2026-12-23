@@ -28,8 +28,8 @@ pub trait AgentFactory: Send + Sync {
     /// Any failure. The mission is then not created.
     fn brain(&self) -> Result<Box<dyn Brain>, BoxError>;
 
-    /// Creates the skills of an agent.
-    fn skills(&self) -> Vec<Box<dyn Skill>>;
+    /// Creates the skills of the agent in charge of a mission.
+    fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>>;
 }
 
 /// Errors returned by a [`Supervisor`].
@@ -265,8 +265,9 @@ impl Supervisor {
 
     fn engine(&self, snapshot: Snapshot) -> Result<Engine, SupervisorError> {
         let brain = self.factory.brain().map_err(SupervisorError::Factory)?;
+        let skills = self.factory.skills(snapshot.mission());
         let mut engine = Engine::restore(snapshot, brain);
-        for skill in self.factory.skills() {
+        for skill in skills {
             engine = engine
                 .with_skill(skill)
                 .map_err(|error| SupervisorError::Factory(error.into()))?;

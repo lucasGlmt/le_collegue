@@ -1,6 +1,7 @@
 //! The skills given to agents in production.
 
 use api::{AgentFactory, LlmFactory};
+use engine::Mission;
 use skills::files::Workspace;
 use skills::web::Web;
 use uuid::Uuid;
@@ -12,7 +13,7 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
         workspace: Workspace::open(&directory).unwrap(),
         web: Web::new(["example.com"]).unwrap(),
     };
-    let skills = factory.skills();
+    let skills = factory.skills(&Mission::new(Uuid::new_v4(), "Test").unwrap());
     let _ = std::fs::remove_dir_all(&directory);
 
     let list: Vec<_> = skills
@@ -26,6 +27,7 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
             ("list_files", false),
             ("read_file", false),
             ("create_file", false),
+            ("replace_own_file", false),
             ("replace_file", true),
             ("read_web_page", true),
             ("read_trusted_page", false),

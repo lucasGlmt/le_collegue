@@ -1,4 +1,4 @@
-use engine::{BoxError, Brain, Skill};
+use engine::{BoxError, Brain, Mission, Skill};
 use llm::LlmBrain;
 use skills::files::Workspace;
 use skills::web::Web;
@@ -22,8 +22,8 @@ impl AgentFactory for LlmFactory {
         Ok(Box::new(LlmBrain::new(llm::from_env()?)))
     }
 
-    fn skills(&self) -> Vec<Box<dyn Skill>> {
-        let mut skills = self.workspace.skills();
+    fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
+        let mut skills = self.workspace.skills(mission.colleague_id());
         skills.extend(self.web.skills());
         skills.push(Box::new(Notify));
         skills
