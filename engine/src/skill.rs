@@ -24,6 +24,24 @@ pub trait Skill: Send {
     fn run(&mut self, input: &str) -> Result<String, BoxError>;
 }
 
+impl<S: Skill + ?Sized> Skill for Box<S> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    fn description(&self) -> &str {
+        (**self).description()
+    }
+
+    fn requires_approval(&self) -> bool {
+        (**self).requires_approval()
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, BoxError> {
+        (**self).run(input)
+    }
+}
+
 /// Description of an available [`Skill`], as shown to the brain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillInfo {

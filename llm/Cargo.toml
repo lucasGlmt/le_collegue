@@ -13,3 +13,4 @@ ureq = { version = "3.6.0", features = ["json"] }
 
 [dev-dependencies]
 dotenvy = "0.15.7"
+store = { path = "../store" }

@@ -2,19 +2,22 @@
 //! appears or disappears. It sleeps between checks and never ends by itself:
 //! stop it with Ctrl+C.
 //!
-//! It is saved in `.le_collegue/`, so that it resumes when run again on the same
-//! directory, and notices what changed in between. Delete its file to start over.
+//! It is saved in `.le_collegue/agents.db`, so that it resumes when run again on the same
+//! directory, and notices what changed in between. Delete this database to start over.
 //!
 //! Run it with `cargo run -p llm --example watch -- <directory>`. It is
-//! configured like the `agent` example. The names of the files in the directory
-//! are sent to the provider, which is called a few times per check.
+//! configured like the `agent` example. The path of the directory and the names of
+//! its files are sent to the provider, which is called a few times per check.
 
 mod common;
 
 use std::path::PathBuf;
 
-use engine::{BoxError, Engine, Mission, Skill, Snapshot};
+use engine::{BoxError, Colleague, Engine, Skill};
 use llm::LlmBrain;
+use store::Store;
+
+const DATABASE: &str = ".le_collegue/agents.db";
 
 /// Prints a message. A real skill would send an email or a notification.
 struct Notify;
@@ -49,33 +52,42 @@ fn main() -> Result<(), BoxError> {
     }
     common::load_env()?;
 
-    // One file per watched directory, named after its full path.
     let directory = directory.canonicalize()?;
-    let name = directory
-        .to_string_lossy()
-        .replace(|c: char| !c.is_alphanumeric(), "_");
-    let file = PathBuf::from(format!(".le_collegue/watch{name}.json"));
+    let objective = format!(
+        "Surveille le dossier {} : vérifie son contenu toutes les minutes, et préviens-moi quand \
+         un fichier apparaît ou disparaît. Ne m'envoie rien quand rien n'a changé.",
+        directory.display()
+    );
 
+    let mut store = Store::open(DATABASE)?;
     let brain = LlmBrain::new(llm::from_env()?);
-    let engine = match Snapshot::load(&file)? {
+    // The objective names the directory, so it identifies the mission.
+    let known = store
+        .missions()?
+        .into_iter()
+        .find(|overview| overview.mission.objective() == objective);
+    let snapshot = match known {
+        Some(overview) => store.load(overview.mission.id())?,
+        None => None,
+    };
+    let engine = match snapshot {
         Some(snapshot) => {
-            println!("Resuming from {}", file.display());
+            println!("Resuming from {DATABASE}");
             Engine::restore(snapshot, brain)
         }
         None => {
-            println!("Saving to {}", file.display());
-            Engine::new(new_mission()?, brain)?
+            println!("Saving to {DATABASE}");
+            let ada = match store.colleagues()?.into_iter().next() {
+                Some(colleague) => colleague,
+                None => Colleague::new("Ada")?,
+            };
+            store.save_colleague(&ada)?;
+            Engine::new(common::active_mission(&ada, &objective)?, brain)?
         }
     };
+
     let engine = engine
         .with_skill(common::ListFiles(directory))?
         .with_skill(Notify)?;
-    common::run(engine, Some(&file))
-}
-
-fn new_mission() -> Result<Mission, BoxError> {
-    common::active_mission(
-        "Surveille le dossier : vérifie son contenu toutes les minutes, et préviens-moi quand un \
-         fichier apparaît ou disparaît. Ne m'envoie rien quand rien n'a changé.",
-    )
+    common::run(engine, |engine| Ok(store.save(&engine.snapshot())?))
 }

@@ -1,0 +1,320 @@
+//! Calls the API as a client would, without opening a port.
+
+mod common;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use common::{Database, Script, send_ask_complete, sleep};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+struct Client {
+    router: Router,
+    _database: Database,
+}
+
+impl Client {
+    fn new(script: Script) -> Self {
+        let database = Database::new();
+        Self {
+            router: api::router(database.start(script)),
+            _database: database,
+        }
+    }
+
+    /// Sends a request, and returns the status and the JSON body, if any.
+    async fn send(&self, request: Request<Body>) -> (StatusCode, Value) {
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap_or_else(|_| panic!("not JSON: {body:?}"))
+        };
+        (status, body)
+    }
+
+    async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.send(request(Method::GET, path, "")).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.send(request(Method::POST, path, &body.to_string()))
+            .await
+    }
+
+    /// Creates a mission and returns its path.
+    async fn create_mission(&self) -> String {
+        let (status, ada) = self.post("/v1/colleagues", json!({ "name": "Ada" })).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, mission) = self
+            .post(
+                "/v1/missions",
+                json!({ "colleague_id": ada["id"], "objective": "Test" }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(mission["status"], "draft");
+        assert_eq!(mission["colleague_id"], ada["id"]);
+        format!("/v1/missions/{}", mission["id"].as_str().unwrap())
+    }
+
+    async fn act(&self, mission: &str, action: Value) -> (StatusCode, Value) {
+        self.post(&format!("{mission}/actions"), action).await
+    }
+
+    async fn activate(&self, mission: &str) {
+        for action in ["submit", "activate"] {
+            let (status, body) = self.act(mission, json!({ "type": action })).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
+
+    /// Waits for the agent to be in a state, and returns the mission.
+    async fn wait_for(&self, mission: &str, state: &str) -> Value {
+        for _ in 0..500 {
+            let (_, body) = self.get(mission).await;
+            if body["state"]["type"] == state {
+                return body;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("never {state}");
+    }
+}
+
+fn request(method: Method, path: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, "localhost:3000")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn mission_is_administered_from_start_to_end() {
+    let client = Client::new(send_ask_complete);
+    let mission = client.create_mission().await;
+    client.activate(&mission).await;
+
+    let body = client.wait_for(&mission, "awaiting_approval").await;
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["running"], true);
+    assert_eq!(body["state"]["skill"], "send");
+    assert_eq!(body["state"]["input"], "hello");
+    let request = &body["state"]["request"];
+    let (status, _) = client
+        .act(&mission, json!({ "type": "approve", "request": request }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let body = client.wait_for(&mission, "awaiting_answer").await;
+    assert_eq!(body["state"]["question"], "Again?");
+    let request = &body["state"]["request"];
+    let answer = json!({ "type": "answer", "request": request, "answer": "No" });
+    let (status, _) = client.act(&mission, answer).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let body = client.wait_for(&mission, "inactive").await;
+    assert_eq!(body["status"], "completed");
+    assert_eq!(body["running"], false);
+}
+
+#[tokio::test]
+async fn journal_is_read_by_pages() {
+    let client = Client::new(send_ask_complete);
+    let mission = client.create_mission().await;
+    client.activate(&mission).await;
+    let body = client.wait_for(&mission, "awaiting_approval").await;
+    let deny = json!({
+        "type": "deny",
+        "request": body["state"]["request"],
+        "reason": "no",
+    });
+    client.act(&mission, deny).await;
+    client.wait_for(&mission, "awaiting_answer").await;
+
+    let (status, page) = client.get(&format!("{mission}/journal?limit=2")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["next"], 2);
+    let entries = page["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1]["position"], 1);
+    assert_eq!(
+        entries[1]["event"],
+        json!({ "type": "approval_denied", "skill": "send", "input": "hello", "reason": "no" })
+    );
+    let at = entries[1]["at"].as_str().unwrap();
+    assert!(at.starts_with("20") && at.ends_with('Z'), "{at}");
+
+    let (_, page) = client.get(&format!("{mission}/journal?from=2")).await;
+    assert_eq!(page["next"], Value::Null);
+    assert_eq!(page["entries"][0]["position"], 2);
+    assert_eq!(page["entries"][0]["event"]["type"], "human_asked");
+}
+
+#[tokio::test]
+async fn missions_are_filtered() {
+    let client = Client::new(sleep);
+    let draft = client.create_mission().await;
+    let sleeping = client.create_mission().await;
+    client.activate(&sleeping).await;
+    client.wait_for(&sleeping, "sleeping").await;
+
+    for (query, expected) in [
+        ("", vec![&draft, &sleeping]),
+        ("?status=draft", vec![&draft]),
+        ("?state=sleeping", vec![&sleeping]),
+        ("?status=draft&state=sleeping", vec![]),
+    ] {
+        let (status, body) = client.get(&format!("/v1/missions{query}")).await;
+        assert_eq!(status, StatusCode::OK);
+        let found: Vec<_> = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mission| format!("/v1/missions/{}", mission["id"].as_str().unwrap()))
+            .collect();
+        assert_eq!(found.iter().collect::<Vec<_>>(), expected, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn errors_are_json_with_a_code() {
+    let client = Client::new(sleep);
+    let mission = client.create_mission().await;
+    let actions = format!("{mission}/actions");
+    let unknown = format!("/v1/missions/{}", Uuid::nil());
+    let no_colleague = json!({ "colleague_id": Uuid::nil(), "objective": "Test" }).to_string();
+
+    use Method as M;
+    for (method, path, body, status, code) in [
+        (M::GET, "/nope", "", 404, "not_found"),
+        (M::DELETE, "/v1/missions", "", 405, "method_not_allowed"),
+        (M::GET, &unknown, "", 404, "unknown_mission"),
+        (M::GET, "/v1/missions/nope", "", 400, "invalid_path"),
+        (M::GET, "/v1/missions?status=nope", "", 400, "invalid_query"),
+        (M::POST, "/v1/colleagues", "{broken", 400, "invalid_body"),
+        (M::POST, "/v1/colleagues", "{}", 422, "invalid_body"),
+        (
+            M::POST,
+            "/v1/colleagues",
+            r#"{"name": " "}"#,
+            422,
+            "invalid_colleague",
+        ),
+        (
+            M::POST,
+            "/v1/missions",
+            &no_colleague,
+            422,
+            "unknown_colleague",
+        ),
+        (
+            M::POST,
+            &actions,
+            r#"{"type": "dance"}"#,
+            422,
+            "invalid_body",
+        ),
+        (
+            M::POST,
+            &actions,
+            r#"{"type": "resume"}"#,
+            409,
+            "invalid_transition",
+        ),
+        (
+            M::POST,
+            &actions,
+            r#"{"type": "approve", "request": 0}"#,
+            409,
+            "nothing_pending",
+        ),
+    ] {
+        let (found, error) = client.send(request(method, path, body)).await;
+        assert_eq!(found.as_u16(), status, "{path} {body}: {error}");
+        assert_eq!(error["code"], code, "{path} {body}");
+        assert!(error["message"].is_string(), "{path} {body}");
+    }
+}
+
+#[tokio::test]
+async fn only_local_hosts_are_accepted() {
+    let client = Client::new(sleep);
+    let status = async |host: &str| {
+        let mut request = request(Method::GET, "/health", "");
+        request
+            .headers_mut()
+            .insert(header::HOST, host.parse().unwrap());
+        client.send(request).await.0
+    };
+
+    for host in [
+        "localhost",
+        "localhost:3000",
+        "127.0.0.1:3000",
+        "[::1]:3000",
+    ] {
+        assert_eq!(status(host).await, StatusCode::NO_CONTENT, "{host}");
+    }
+    for host in ["evil.com", "evil.com:3000", "localhost.evil.com"] {
+        assert_eq!(status(host).await, StatusCode::FORBIDDEN, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn openapi_describes_all_routes() {
+    let client = Client::new(sleep);
+    let (status, openapi) = client.get("/openapi.json").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut routes = Vec::new();
+    for (path, methods) in openapi["paths"].as_object().unwrap() {
+        for (method, operation) in methods.as_object().unwrap() {
+            assert!(operation["summary"].is_string(), "{method} {path}");
+            assert!(operation["operationId"].is_string(), "{method} {path}");
+            routes.push(format!("{method} {path}"));
+        }
+    }
+    routes.sort();
+    assert_eq!(
+        routes,
+        [
+            "get /health",
+            "get /v1/colleagues",
+            "get /v1/missions",
+            "get /v1/missions/{id}",
+            "get /v1/missions/{id}/journal",
+            "post /v1/colleagues",
+            "post /v1/missions",
+            "post /v1/missions/{id}/actions",
+        ]
+    );
+    assert_references_exist(&openapi, &openapi);
+}
+
+/// Checks that each `$ref` leads somewhere.
+fn assert_references_exist(openapi: &Value, value: &Value) {
+    match value {
+        Value::Object(fields) => {
+            if let Some(Value::String(reference)) = fields.get("$ref") {
+                let pointer = reference.strip_prefix('#').unwrap();
+                assert!(openapi.pointer(pointer).is_some(), "{reference}");
+            }
+            fields
+                .values()
+                .for_each(|value| assert_references_exist(openapi, value));
+        }
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| assert_references_exist(openapi, value)),
+        _ => {}
+    }
+}

@@ -1,0 +1,129 @@
+//! The thread of an agent.
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
+
+use engine::{Engine, State};
+use store::StoreError;
+
+use super::{Action, SupervisorError};
+
+/// Longest wait before looking at the clock again: timers may stop while the
+/// computer sleeps, or the clock be changed.
+const MAX_WAIT: Duration = Duration::from_secs(30);
+
+type ActionResult = Result<(), SupervisorError>;
+
+struct Command {
+    action: Action,
+    reply: Sender<ActionResult>,
+}
+
+pub(super) struct Worker {
+    commands: Sender<Command>,
+    thread: JoinHandle<()>,
+}
+
+/// Sends actions to a worker.
+pub(super) struct Handle(Sender<Command>);
+
+impl Handle {
+    /// Waits for the action to be done and saved. `None` if the worker stopped.
+    pub(super) fn perform(&self, action: Action) -> Option<ActionResult> {
+        let (reply, result) = mpsc::channel();
+        self.0.send(Command { action, reply }).ok()?;
+        result.recv().ok()
+    }
+}
+
+impl Worker {
+    /// Runs the engine in a new thread, calling `save` each time it changes. It
+    /// stops once the mission is over, or if it can't be saved.
+    pub(super) fn spawn(
+        engine: Engine,
+        save: impl FnMut(&Engine) -> Result<(), StoreError> + Send + 'static,
+    ) -> Self {
+        let (commands, receiver) = mpsc::channel();
+        let id = engine.mission().id();
+        let thread = thread::spawn(move || {
+            if let Err(error) = run(engine, save, &receiver) {
+                tracing::error!(mission = %id, %error, "agent stopped: it can't be saved");
+            }
+        });
+        Self { commands, thread }
+    }
+
+    pub(super) fn handle(&self) -> Handle {
+        Handle(self.commands.clone())
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        !self.thread.is_finished()
+    }
+
+    /// Asks the thread to stop after its current step.
+    pub(super) fn stop(self) -> JoinHandle<()> {
+        self.thread
+    }
+}
+
+/// Why a tick was interrupted.
+enum Interruption {
+    Unsaved(StoreError),
+    Command(Command),
+    Stop,
+}
+
+fn run(
+    mut engine: Engine,
+    mut save: impl FnMut(&Engine) -> Result<(), StoreError>,
+    commands: &Receiver<Command>,
+) -> Result<(), StoreError> {
+    loop {
+        // Commands are looked at after each step, not to wait for a whole tick.
+        let tick = engine.tick_with(SystemTime::now(), |engine| {
+            save(engine).map_err(Interruption::Unsaved)?;
+            match commands.try_recv() {
+                Ok(command) => Err(Interruption::Command(command)),
+                Err(TryRecvError::Disconnected) => Err(Interruption::Stop),
+                Err(TryRecvError::Empty) => Ok(()),
+            }
+        });
+
+        let command = match tick {
+            Ok(State::Inactive(status)) if status.is_terminal() => return Ok(()),
+            Ok(state) => match wait(&state, commands) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            },
+            Err(Interruption::Command(command)) => command,
+            Err(Interruption::Stop) => return Ok(()),
+            Err(Interruption::Unsaved(error)) => return Err(error),
+        };
+
+        let result = command.action.apply(&mut engine, SystemTime::now());
+        if result.is_ok() {
+            // Without a reply, the sender knows that the agent stopped.
+            save(&engine)?;
+        }
+        // The sender may be gone: this is not our problem.
+        let _ = command.reply.send(result);
+    }
+}
+
+/// Waits for a command, or for the time to act.
+fn wait(state: &State, commands: &Receiver<Command>) -> Result<Command, RecvTimeoutError> {
+    let timeout = match state {
+        State::Ready => Duration::ZERO,
+        State::Sleeping { until } => until
+            .duration_since(SystemTime::now())
+            .unwrap_or_default()
+            .min(MAX_WAIT),
+        State::AwaitingApproval { .. } | State::AwaitingAnswer { .. } | State::Inactive(_) => {
+            return commands.recv().map_err(|_| RecvTimeoutError::Disconnected);
+        }
+    };
+    commands.recv_timeout(timeout)
+}

@@ -1,7 +1,7 @@
 //! What the examples have in common.
 
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::thread;
 use std::time::SystemTime;
 
@@ -47,22 +47,22 @@ pub fn load_env() -> Result<(), dotenvy::Error> {
 }
 
 /// Creates a mission that is ready to run.
-pub fn active_mission(objective: &str) -> Result<Mission, BoxError> {
-    let ada = Colleague::new("Ada")?;
-    let mut mission = Mission::new(ada.id(), objective)?;
+pub fn active_mission(colleague: &Colleague, objective: &str) -> Result<Mission, BoxError> {
+    let mut mission = Mission::new(colleague.id(), objective)?;
     mission.submit()?;
     mission.activate()?;
     Ok(mission)
 }
 
 /// Runs the mission in real time until it is over, printing what happens and
-/// asking the human when needed. With a `file`, everything is saved in it.
-pub fn run(mut engine: Engine, file: Option<&Path>) -> Result<(), BoxError> {
+/// asking the human when needed. `save` is called each time something happens.
+pub fn run(
+    mut engine: Engine,
+    mut save: impl FnMut(&Engine) -> Result<(), BoxError>,
+) -> Result<(), BoxError> {
     let mut shown = engine.journal().len();
     let mut record = |engine: &Engine| -> Result<(), BoxError> {
-        if let Some(file) = file {
-            engine.snapshot().save(file)?;
-        }
+        save(engine)?;
         engine.journal()[shown..].iter().for_each(print);
         shown = engine.journal().len();
         Ok(())

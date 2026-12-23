@@ -1,13 +1,10 @@
 //! Saves engines and resumes them.
 
-use std::fs;
-use std::io::ErrorKind;
-use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    BoxError, Brain, Context, Decision, Engine, Event, Limits, Mission, MissionStatus, Skill,
-    Snapshot, State,
+    BoxError, Brain, Colleague, Context, Decision, Engine, Event, Limits, Mission, MissionStatus,
+    Skill, Snapshot, State,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -42,33 +39,6 @@ impl Skill for Send {
     }
 }
 
-/// A directory deleted at the end of the test.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        Self(std::env::temp_dir().join(format!("engine-test-{}", Uuid::new_v4())))
-    }
-
-    /// Inside a subdirectory, which does not exist yet.
-    fn file(&self) -> PathBuf {
-        self.0.join("agents").join("ada.json")
-    }
-
-    fn write(&self, content: &str) -> PathBuf {
-        let file = self.file();
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, content).unwrap();
-        file
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
 }
@@ -80,11 +50,10 @@ fn engine(script: fn(usize) -> Decision) -> Engine {
     Engine::new(mission, Script(script)).unwrap()
 }
 
-/// Saves the engine to a file and resumes it from there.
+/// Saves the engine and resumes it.
 fn restart(engine: Engine, script: fn(usize) -> Decision) -> Engine {
-    let directory = TempDir::new();
-    engine.snapshot().save(directory.file()).unwrap();
-    let snapshot = Snapshot::load(directory.file()).unwrap().unwrap();
+    let json = serde_json::to_string(&engine.snapshot()).unwrap();
+    let snapshot: Snapshot = serde_json::from_str(&json).unwrap();
     assert_eq!(snapshot, engine.snapshot());
     Engine::restore(snapshot, Script(script))
 }
@@ -155,6 +124,19 @@ fn paused_and_finished_missions_stay_so() {
 }
 
 #[test]
+fn draft_can_be_restored_then_started() {
+    let draft = Mission::new(Uuid::new_v4(), "Test").unwrap();
+    let snapshot = Snapshot::new(draft, State::Ready, Vec::new());
+    let brain: Box<dyn Brain> = Box::new(Script(sleep_then_complete));
+    let mut engine = Engine::restore(snapshot, brain);
+
+    assert_eq!(engine.tick(at(0)), State::Inactive(MissionStatus::Draft));
+    engine.submit().unwrap();
+    engine.activate().unwrap();
+    assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(1000) });
+}
+
+#[test]
 fn every_step_can_be_saved() {
     let mut engine = engine(|_| Decision::UseSkill {
         skill: "missing".into(),
@@ -193,53 +175,20 @@ fn agent_stops_acting_when_it_cannot_be_saved() {
 }
 
 #[test]
-fn saving_replaces_the_file_and_leaves_nothing_else() {
-    let directory = TempDir::new();
-    let mut engine = engine(sleep_then_complete);
-
-    engine.snapshot().save(directory.file()).unwrap();
-    engine.tick(at(0));
-    engine.snapshot().save(directory.file()).unwrap();
-
-    assert_eq!(
-        Snapshot::load(directory.file()).unwrap(),
-        Some(engine.snapshot())
-    );
-    let files = fs::read_dir(directory.file().parent().unwrap()).unwrap();
-    assert_eq!(files.count(), 1);
-}
-
-#[test]
-fn missing_file_is_not_an_error() {
-    assert_eq!(Snapshot::load(TempDir::new().file()).unwrap(), None);
-}
-
-#[test]
-fn invalid_files_are_errors() {
-    let blank_objective = json!({
-        "mission": {
-            "id": Uuid::nil(),
-            "colleague_id": Uuid::nil(),
-            "objective": " ",
-            "status": "active",
-        },
-        "state": "ready",
-        "journal": [],
+fn invalid_missions_and_colleagues_are_rejected() {
+    let mission = json!({
+        "id": Uuid::nil(),
+        "colleague_id": Uuid::nil(),
+        "objective": " ",
+        "status": "active",
     });
+    assert!(serde_json::from_value::<Mission>(mission).is_err());
 
-    for content in ["{broken", "{}", &blank_objective.to_string()] {
-        let directory = TempDir::new();
-        assert!(
-            Snapshot::load(directory.write(content)).is_err(),
-            "{content}"
-        );
-    }
-    let directory = TempDir::new();
-    let error = Snapshot::load(directory.write("{\"mission\": 1}")).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    let colleague = json!({ "id": Uuid::nil(), "name": "" });
+    assert!(serde_json::from_value::<Colleague>(colleague).is_err());
 }
 
-/// If this fails, files saved by previous versions can't be read anymore.
+/// If this fails, snapshots saved by previous versions can't be read anymore.
 #[test]
 fn format_is_stable() {
     let json = json!({

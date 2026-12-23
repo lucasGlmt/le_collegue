@@ -134,11 +134,7 @@ impl Engine {
         }
 
         Ok(Self::restore(
-            Snapshot {
-                mission,
-                state: State::Ready,
-                journal: Vec::new(),
-            },
+            Snapshot::new(mission, State::Ready, Vec::new()),
             brain,
         ))
     }
@@ -149,30 +145,31 @@ impl Engine {
     /// Skills and limits are not part of the snapshot: they must be given again.
     /// An agent whose wake-up time has passed acts at the next tick.
     pub fn restore(snapshot: Snapshot, brain: impl Brain + 'static) -> Self {
-        let state = match snapshot.state {
+        let (mission, state, journal) = snapshot.into_parts();
+        let state = match state {
             // Not produced by `snapshot`, and would block the engine forever.
             State::Inactive(_) => State::Ready,
             state => state,
         };
 
         Self {
-            mission: snapshot.mission,
+            mission,
             brain: Box::new(brain),
             skills: Vec::new(),
             infos: Vec::new(),
             limits: Limits::default(),
-            journal: snapshot.journal,
+            journal,
             state,
         }
     }
 
     /// Copies what is needed to [`restore`](Self::restore) this engine later.
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            mission: self.mission.clone(),
-            state: self.state.clone(),
-            journal: self.journal.clone(),
-        }
+        Snapshot::new(
+            self.mission.clone(),
+            self.state.clone(),
+            self.journal.clone(),
+        )
     }
 
     /// Makes a skill available to the agent.
@@ -220,9 +217,10 @@ impl Engine {
     /// done again.
     ///
     /// ```no_run
+    /// # fn save(snapshot: engine::Snapshot) -> std::io::Result<()> { Ok(()) }
     /// # fn example(mut engine: engine::Engine) -> std::io::Result<()> {
     /// let now = std::time::SystemTime::now();
-    /// engine.tick_with(now, |engine| engine.snapshot().save("agent.json"))?;
+    /// engine.tick_with(now, |engine| save(engine.snapshot()))?;
     /// # Ok(())
     /// # }
     /// ```
@@ -326,6 +324,24 @@ impl Engine {
             },
         );
         Ok(())
+    }
+
+    /// Submits a mission restored as a draft.
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::submit`].
+    pub fn submit(&mut self) -> Result<(), MissionError> {
+        self.mission.submit()
+    }
+
+    /// Activates a pending mission: the agent acts from the next tick.
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::activate`].
+    pub fn activate(&mut self) -> Result<(), MissionError> {
+        self.mission.activate()
     }
 
     /// Pauses the mission. A pending wake-up, approval or question is kept.

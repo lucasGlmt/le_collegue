@@ -1,0 +1,164 @@
+mod schema;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use super::error::{ApiError, ErrorBody};
+use super::extract::{Json, Path, Query};
+use super::{Shared, blocking};
+use schema::{Action, Filter, JournalPage, Mission, NewMission, Page};
+
+pub(super) fn router() -> OpenApiRouter<Shared> {
+    OpenApiRouter::new()
+        .routes(routes!(list, create))
+        .routes(routes!(get))
+        .routes(routes!(journal))
+        .routes(routes!(act))
+}
+
+/// List missions
+///
+/// Oldest first. For instance, `?state=awaiting_approval` lists the agents
+/// waiting for an approval.
+#[utoipa::path(
+    get,
+    path = "/",
+    tag = "missions",
+    operation_id = "list_missions",
+    params(Filter),
+    responses(
+        (status = OK, body = Vec<Mission>),
+        (status = BAD_REQUEST, description = "Invalid filter", body = ErrorBody),
+    )
+)]
+async fn list(
+    State(supervisor): State<Shared>,
+    Query(filter): Query<Filter>,
+) -> Result<axum::Json<Vec<Mission>>, ApiError> {
+    let missions = blocking(supervisor, |supervisor| supervisor.missions()).await?;
+    let missions = missions
+        .iter()
+        .map(Mission::from)
+        .filter(|mission| filter.accepts(mission))
+        .collect();
+    Ok(axum::Json(missions))
+}
+
+/// Create a mission
+///
+/// It is a draft: nothing happens until it is submitted, then activated.
+#[utoipa::path(
+    post,
+    path = "/",
+    tag = "missions",
+    operation_id = "create_mission",
+    request_body = NewMission,
+    responses(
+        (status = CREATED, body = Mission),
+        (
+            status = UNPROCESSABLE_ENTITY,
+            description = "Invalid mission or unknown colleague",
+            body = ErrorBody
+        ),
+    )
+)]
+async fn create(
+    State(supervisor): State<Shared>,
+    Json(new): Json<NewMission>,
+) -> Result<(StatusCode, axum::Json<Mission>), ApiError> {
+    let mission = blocking(supervisor, move |supervisor| {
+        supervisor.create_mission(new.colleague_id, &new.objective)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(Mission::from(&mission))))
+}
+
+/// Get a mission
+#[utoipa::path(
+    get,
+    path = "/{id}",
+    tag = "missions",
+    operation_id = "get_mission",
+    params(("id" = Uuid, Path, description = "Id of the mission")),
+    responses(
+        (status = OK, body = Mission),
+        (status = NOT_FOUND, description = "Unknown mission", body = ErrorBody),
+    )
+)]
+async fn get(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+) -> Result<axum::Json<Mission>, ApiError> {
+    let mission = blocking(supervisor, move |supervisor| supervisor.mission(id)).await?;
+    Ok(axum::Json(Mission::from(&mission)))
+}
+
+/// Read a journal
+///
+/// What happened during the mission, oldest first, by pages.
+#[utoipa::path(
+    get,
+    path = "/{id}/journal",
+    tag = "missions",
+    operation_id = "get_journal",
+    params(("id" = Uuid, Path, description = "Id of the mission"), Page),
+    responses(
+        (status = OK, body = JournalPage),
+        (status = NOT_FOUND, description = "Unknown mission", body = ErrorBody),
+    )
+)]
+async fn journal(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Query(page): Query<Page>,
+) -> Result<axum::Json<JournalPage>, ApiError> {
+    let limit = page.limit();
+    let entries = blocking(supervisor, move |supervisor| {
+        // One more, to know whether there is a next page.
+        supervisor.journal(id, page.from, limit + 1)
+    })
+    .await?;
+    Ok(axum::Json(JournalPage::new(entries, page.from, limit)))
+}
+
+/// Act on a mission
+///
+/// Changes its status or replies to its agent. This answers once done and
+/// saved: if the agent is busy, after its current step.
+#[utoipa::path(
+    post,
+    path = "/{id}/actions",
+    tag = "missions",
+    operation_id = "act_on_mission",
+    params(("id" = Uuid, Path, description = "Id of the mission")),
+    request_body = Action,
+    responses(
+        (status = OK, description = "The updated mission", body = Mission),
+        (status = NOT_FOUND, description = "Unknown mission", body = ErrorBody),
+        (
+            status = CONFLICT,
+            description = "Not possible now, or no longer what the agent asks for",
+            body = ErrorBody
+        ),
+        (status = UNPROCESSABLE_ENTITY, description = "Invalid action", body = ErrorBody),
+        (
+            status = SERVICE_UNAVAILABLE,
+            description = "The agent stopped because of an error",
+            body = ErrorBody
+        ),
+    )
+)]
+async fn act(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(action): Json<Action>,
+) -> Result<axum::Json<Mission>, ApiError> {
+    let mission = blocking(supervisor, move |supervisor| {
+        supervisor.act(id, action.into())
+    })
+    .await?;
+    Ok(axum::Json(Mission::from(&mission)))
+}

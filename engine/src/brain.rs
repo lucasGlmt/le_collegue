@@ -18,6 +18,12 @@ pub trait Brain: Send {
     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError>;
 }
 
+impl<B: Brain + ?Sized> Brain for Box<B> {
+    fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+        (**self).decide(context)
+    }
+}
+
 /// Everything a [`Brain`] knows when deciding.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {

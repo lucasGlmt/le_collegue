@@ -1,0 +1,376 @@
+//! Stores colleagues, missions and their journal in a SQLite database.
+//!
+//! ```no_run
+//! use engine::Engine;
+//! use store::Store;
+//!
+//! # fn example(mut engine: Engine, brain: impl engine::Brain + 'static) -> Result<(), store::StoreError> {
+//! let mut store = Store::open("agents.db")?;
+//!
+//! // Save after each step...
+//! let now = std::time::SystemTime::now();
+//! engine.tick_with(now, |engine| store.save(&engine.snapshot()))?;
+//!
+//! // ... and resume later.
+//! if let Some(snapshot) = store.load(engine.mission().id())? {
+//!     let engine = Engine::restore(snapshot, brain);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Upgrades
+//!
+//! Opening a database created by a previous version upgrades it, after copying
+//! it to a `.bak` file in the same directory. If this fails, the database is
+//! left as it was. A database created by a newer version is refused.
+//!
+//! # Several programs
+//!
+//! Any program can read the database while agents run. But each running agent
+//! has its own state in memory, so a mission must only be saved by the program
+//! that runs it: see [`StoreError::Conflict`].
+
+#![warn(missing_docs)]
+
+mod migrations;
+
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fs, io};
+
+use engine::{Colleague, Entry, Mission, MissionStatus, Snapshot, State};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde_json::{Value, json};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Errors returned by a [`Store`].
+#[derive(Debug, Error)]
+pub enum StoreError {
+    /// Any error from SQLite.
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    /// The directory or the backup of the database can't be written.
+    #[error("can't write the database: {0}")]
+    Io(#[from] io::Error),
+    /// The database holds something this version can't read.
+    #[error("invalid data: {0}")]
+    InvalidData(#[from] serde_json::Error),
+    /// A time is before 1970 or after 2262.
+    #[error("a time is out of range")]
+    TimeOutOfRange,
+    /// The database was created by a newer version of the program.
+    #[error("database has version {found}, but only {supported} is supported: update the program")]
+    TooRecent {
+        /// Version of the database.
+        found: usize,
+        /// Latest version supported by this program.
+        supported: usize,
+    },
+    /// A migration left references to missing rows, and was cancelled.
+    #[error("a migration broke references between tables")]
+    BrokenMigration,
+    /// The stored journal has entries that the saved one does not: the same
+    /// mission is also being run elsewhere. Nothing was saved.
+    #[error("mission {0} was changed by someone else")]
+    Conflict(Uuid),
+}
+
+/// A mission without its journal, as listed by [`Store::missions`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissionOverview {
+    /// The mission.
+    pub mission: Mission,
+    /// What its agent is doing, or waiting for.
+    pub state: State,
+    /// Number of entries in its journal.
+    pub journal_len: usize,
+}
+
+/// A SQLite database.
+pub struct Store {
+    connection: Connection,
+}
+
+impl Store {
+    /// Opens a database, creating or upgrading it if needed.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`], notably [`TooRecent`](StoreError::TooRecent).
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref();
+        if let Some(directory) = path.parent() {
+            fs::create_dir_all(directory)?;
+        }
+
+        let mut connection = Connection::open(path)?;
+        migrations::run(&mut connection, path, migrations::ALL)?;
+        // Lets others read while we write.
+        connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        Ok(Self { connection })
+    }
+
+    /// Adds a colleague, or updates its name.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite.
+    pub fn save_colleague(&mut self, colleague: &Colleague) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO colleagues (id, name) VALUES (?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+            params![colleague.id().to_string(), colleague.name()],
+        )?;
+        Ok(())
+    }
+
+    /// All colleagues, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn colleagues(&self) -> Result<Vec<Colleague>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, name FROM colleagues ORDER BY rowid")?;
+        let mut rows = statement.query([])?;
+
+        let mut colleagues = Vec::new();
+        while let Some(row) = rows.next()? {
+            colleagues.push(serde_json::from_value(json!({
+                "id": row.get::<_, String>(0)?,
+                "name": row.get::<_, String>(1)?,
+            }))?);
+        }
+        Ok(colleagues)
+    }
+
+    /// Adds a mission, or updates it: only new journal entries are written.
+    ///
+    /// Its colleague must have been [saved](Self::save_colleague) before.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`]. Nothing is then saved.
+    pub fn save(&mut self, snapshot: &Snapshot) -> Result<(), StoreError> {
+        let mission = snapshot.mission();
+        let id = mission.id().to_string();
+        let wake_at = match snapshot.state() {
+            State::Sleeping { until } => Some(to_nanos(*until)?),
+            _ => None,
+        };
+
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "INSERT INTO missions (id, colleague_id, objective, status, state, wake_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (id) DO UPDATE SET
+                 status = excluded.status,
+                 state = excluded.state,
+                 wake_at = excluded.wake_at",
+            params![
+                id,
+                mission.colleague_id().to_string(),
+                mission.objective(),
+                mission.status().to_string(),
+                serde_json::to_string(snapshot.state())?,
+                wake_at,
+            ],
+        )?;
+
+        // The journal only grows, so if the last stored entry is ours, all are.
+        let last = transaction
+            .query_row(
+                "SELECT position, at, event FROM journal
+                 WHERE mission_id = ?1 ORDER BY position DESC LIMIT 1",
+                [&id],
+                |row| Ok((row.get::<_, usize>(0)?, entry(row, 1)?)),
+            )
+            .optional()?;
+        let stored = match last {
+            None => 0,
+            Some((position, entry)) => {
+                if snapshot.journal().get(position) != Some(&entry?) {
+                    return Err(StoreError::Conflict(mission.id()));
+                }
+                position + 1
+            }
+        };
+
+        for (position, entry) in snapshot.journal().iter().enumerate().skip(stored) {
+            let event = serde_json::to_value(&entry.event)?;
+            transaction.execute(
+                "INSERT INTO journal (mission_id, position, at, kind, event)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id,
+                    position,
+                    to_nanos(entry.at)?,
+                    kind(&event),
+                    event.to_string(),
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Loads a mission and its journal, to give to
+    /// [`Engine::restore`](engine::Engine::restore). `None` if it is not stored.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn load(&self, mission_id: Uuid) -> Result<Option<Snapshot>, StoreError> {
+        let id = mission_id.to_string();
+        // Both queries must see the same version of the data.
+        let transaction = self.connection.unchecked_transaction()?;
+
+        let Some(mission) = transaction
+            .query_row(&format!("{SELECT_MISSION} WHERE id = ?1"), [&id], |row| {
+                Ok(mission(row))
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let (mission, state, len) = mission?;
+        let journal = journal(&transaction, &id, 0, len)?;
+        Ok(Some(Snapshot::new(mission, state, journal)))
+    }
+
+    /// Reads up to `limit` entries of a mission's journal, oldest first,
+    /// starting at the position `from` (0 being the first one).
+    ///
+    /// Empty if the mission is not stored.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn journal(
+        &self,
+        mission_id: Uuid,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<Entry>, StoreError> {
+        journal(&self.connection, &mission_id.to_string(), from, limit)
+    }
+
+    /// A mission without its journal. `None` if it is not stored.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn mission(&self, id: Uuid) -> Result<Option<MissionOverview>, StoreError> {
+        self.connection
+            .query_row(
+                &format!("{SELECT_MISSION} WHERE id = ?1"),
+                [id.to_string()],
+                |row| Ok(overview(row)),
+            )
+            .optional()?
+            .transpose()
+    }
+
+    /// All missions, oldest first, without their journal.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn missions(&self) -> Result<Vec<MissionOverview>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!("{SELECT_MISSION} ORDER BY rowid"))?;
+        let mut rows = statement.query([])?;
+
+        let mut missions = Vec::new();
+        while let Some(row) = rows.next()? {
+            missions.push(overview(row)?);
+        }
+        Ok(missions)
+    }
+}
+
+const SELECT_MISSION: &str = "SELECT id, colleague_id, objective, status, state,
+    (SELECT count(*) FROM journal WHERE mission_id = missions.id) FROM missions";
+
+fn journal(
+    connection: &Connection,
+    mission_id: &str,
+    from: usize,
+    limit: usize,
+) -> Result<Vec<Entry>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT at, event FROM journal
+         WHERE mission_id = ?1 AND position >= ?2 ORDER BY position LIMIT ?3",
+    )?;
+    let mut rows = statement.query(params![mission_id, from, limit])?;
+
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        entries.push(entry(row, 0)??);
+    }
+    Ok(entries)
+}
+
+/// Reads a row of [`SELECT_MISSION`].
+fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
+    let (mission, state, journal_len) = mission(row)?;
+    let state = match mission.status() {
+        MissionStatus::Active => state,
+        status => State::Inactive(status),
+    };
+    Ok(MissionOverview {
+        mission,
+        state,
+        journal_len,
+    })
+}
+
+/// Reads a row of [`SELECT_MISSION`]: the mission, the raw state of its engine
+/// and the length of its journal.
+fn mission(row: &Row<'_>) -> Result<(Mission, State, usize), StoreError> {
+    let mission = serde_json::from_value(json!({
+        "id": row.get::<_, String>(0)?,
+        "colleague_id": row.get::<_, String>(1)?,
+        "objective": row.get::<_, String>(2)?,
+        "status": row.get::<_, String>(3)?,
+    }))?;
+    let state = serde_json::from_str(&row.get::<_, String>(4)?)?;
+    Ok((mission, state, row.get(5)?))
+}
+
+/// Reads the `at` and `event` columns, the first one being at `index`.
+fn entry(row: &Row<'_>, index: usize) -> rusqlite::Result<Result<Entry, StoreError>> {
+    let at: i64 = row.get(index)?;
+    let event: String = row.get(index + 1)?;
+    Ok(from_nanos(at).and_then(|at| {
+        let event = serde_json::from_str(&event)?;
+        Ok(Entry { at, event })
+    }))
+}
+
+/// Name of a serialized [`engine::Event`]: `"name"` or `{"name": {...}}`.
+fn kind(event: &Value) -> Option<&str> {
+    match event {
+        Value::Object(fields) => fields.keys().next().map(String::as_str),
+        event => event.as_str(),
+    }
+}
+
+fn to_nanos(time: SystemTime) -> Result<i64, StoreError> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_nanos()).ok())
+        .ok_or(StoreError::TimeOutOfRange)
+}
+
+fn from_nanos(nanos: i64) -> Result<SystemTime, StoreError> {
+    let nanos = u64::try_from(nanos).map_err(|_| StoreError::TimeOutOfRange)?;
+    Ok(UNIX_EPOCH + Duration::from_nanos(nanos))
+}

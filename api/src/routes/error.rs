@@ -1,0 +1,117 @@
+use std::fmt::Display;
+
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::SupervisorError;
+
+/// Body of all errors.
+#[derive(Debug, Serialize, ToSchema)]
+pub(super) struct ErrorBody {
+    /// Stable identifier, to be used by programs.
+    #[schema(example = "unknown_mission")]
+    code: &'static str,
+    /// Explanation for humans. It may change.
+    message: String,
+}
+
+/// An error, always answered as an [`ErrorBody`].
+#[derive(Debug)]
+pub(super) struct ApiError {
+    status: StatusCode,
+    body: ErrorBody,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str, message: impl Display) -> Self {
+        Self {
+            status,
+            body: ErrorBody {
+                code,
+                message: message.to_string(),
+            },
+        }
+    }
+
+    pub(super) fn not_found(message: &str) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    pub(super) fn method_not_allowed() -> Self {
+        Self::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "this route does not support this method",
+        )
+    }
+
+    pub(super) fn forbidden_host() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "forbidden_host",
+            "the API can only be reached through a local address",
+        )
+    }
+
+    /// Logs the error, but does not reveal it to the client.
+    pub(super) fn internal(error: impl Display) -> Self {
+        tracing::error!(%error, "internal error");
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "internal error, see the logs of the server",
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, axum::Json(self.body)).into_response()
+    }
+}
+
+impl From<SupervisorError> for ApiError {
+    fn from(error: SupervisorError) -> Self {
+        use SupervisorError as E;
+        use engine::MissionError;
+
+        let (status, code) = match &error {
+            E::UnknownMission(_) => (StatusCode::NOT_FOUND, "unknown_mission"),
+            E::UnknownColleague(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_colleague"),
+            E::Colleague(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_colleague"),
+            E::Mission(MissionError::BlankObjective) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_mission")
+            }
+            E::Mission(MissionError::InvalidTransition { .. }) => {
+                (StatusCode::CONFLICT, "invalid_transition")
+            }
+            E::Engine(_) => (StatusCode::CONFLICT, "nothing_pending"),
+            E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
+            E::MissionOver(_) => (StatusCode::CONFLICT, "mission_over"),
+            E::AgentStopped => (StatusCode::SERVICE_UNAVAILABLE, "agent_stopped"),
+            E::Store(_) | E::Factory(_) => return Self::internal(error),
+        };
+        Self::new(status, code, error)
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        Self::new(rejection.status(), "invalid_body", rejection.body_text())
+    }
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(rejection: PathRejection) -> Self {
+        Self::new(rejection.status(), "invalid_path", rejection.body_text())
+    }
+}
+
+impl From<QueryRejection> for ApiError {
+    fn from(rejection: QueryRejection) -> Self {
+        Self::new(rejection.status(), "invalid_query", rejection.body_text())
+    }
+}

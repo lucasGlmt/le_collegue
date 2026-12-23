@@ -1,0 +1,78 @@
+use std::time::SystemTime;
+
+use engine::{Engine, EngineError};
+
+use super::{SupervisorError, pending_request};
+
+/// What a human can do on a mission.
+///
+/// Replies name the `request` they are for, see
+/// [`MissionView::pending_request`](crate::MissionView::pending_request): it
+/// prevents approving something else than what was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Marks a draft as ready.
+    Submit,
+    /// Starts a pending mission.
+    Activate,
+    /// Suspends an active mission.
+    Pause,
+    /// Restarts a paused mission.
+    Resume,
+    /// Abandons a mission for good.
+    Cancel,
+    /// Accepts to run the skill that the agent asks for.
+    Approve {
+        /// The request replied to.
+        request: usize,
+    },
+    /// Refuses to run the skill that the agent asks for.
+    Deny {
+        /// The request replied to.
+        request: usize,
+        /// Explanation given to the agent.
+        reason: String,
+    },
+    /// Answers the question of the agent.
+    Answer {
+        /// The request replied to.
+        request: usize,
+        /// The answer.
+        answer: String,
+    },
+}
+
+impl Action {
+    pub(super) fn apply(self, engine: &mut Engine, now: SystemTime) -> Result<(), SupervisorError> {
+        match self {
+            Self::Submit => engine.submit()?,
+            Self::Activate => engine.activate()?,
+            Self::Pause => engine.pause()?,
+            Self::Resume => engine.resume()?,
+            Self::Cancel => engine.cancel()?,
+            Self::Approve { request } => {
+                check(engine, request, EngineError::NoPendingApproval)?;
+                engine.approve(now)?;
+            }
+            Self::Deny { request, reason } => {
+                check(engine, request, EngineError::NoPendingApproval)?;
+                engine.deny(now, reason)?;
+            }
+            Self::Answer { request, answer } => {
+                check(engine, request, EngineError::NoPendingQuestion)?;
+                engine.answer(now, answer)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks that the engine waits for this request, or fails with `none` if it
+/// waits for nothing.
+fn check(engine: &Engine, request: usize, none: EngineError) -> Result<(), SupervisorError> {
+    match pending_request(&engine.state(), engine.journal().len()) {
+        None => Err(none.into()),
+        Some(pending) if pending == request => Ok(()),
+        Some(_) => Err(SupervisorError::OutdatedRequest(request)),
+    }
+}

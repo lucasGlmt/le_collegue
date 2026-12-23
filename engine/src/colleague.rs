@@ -1,5 +1,6 @@
 //! The agent that missions are given to.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -14,10 +15,29 @@ pub enum ColleagueError {
 /// A proactive agent, identified by a unique id.
 ///
 /// Two colleagues may share a name: only [`id`](Self::id) identifies them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ColleagueData")]
 pub struct Colleague {
     id: Uuid,
     name: String,
+}
+
+/// A deserialized [`Colleague`] that is not validated yet.
+#[derive(Deserialize)]
+struct ColleagueData {
+    id: Uuid,
+    name: String,
+}
+
+impl TryFrom<ColleagueData> for Colleague {
+    type Error = ColleagueError;
+
+    fn try_from(data: ColleagueData) -> Result<Self, ColleagueError> {
+        Ok(Self {
+            id: data.id,
+            ..Self::new(data.name)?
+        })
+    }
 }
 
 impl Colleague {
