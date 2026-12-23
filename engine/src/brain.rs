@@ -1,0 +1,56 @@
+//! What decides the agent's next move.
+
+use std::time::SystemTime;
+
+use crate::{BoxError, Entry, Mission, SkillInfo};
+
+/// Chooses what an agent does next, typically by asking an LLM.
+///
+/// A brain only proposes: the [`Engine`](crate::Engine) checks each decision
+/// before applying it.
+pub trait Brain: Send {
+    /// Picks the next decision. Called again after each action, with the
+    /// result added to the journal.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. The engine logs it and retries at a later wake-up.
+    fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError>;
+}
+
+/// Everything a [`Brain`] knows when deciding.
+#[derive(Debug, Clone, Copy)]
+pub struct Context<'a> {
+    /// Current time.
+    pub now: SystemTime,
+    /// The mission to carry out.
+    pub mission: &'a Mission,
+    /// What happened so far, oldest first.
+    pub journal: &'a [Entry],
+    /// The skills that can be used.
+    pub skills: &'a [SkillInfo],
+}
+
+/// The next move proposed by a [`Brain`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// Run a skill.
+    UseSkill {
+        /// Name of the skill.
+        skill: String,
+        /// Input given to the skill.
+        input: String,
+    },
+    /// Do nothing until the given time.
+    SleepUntil(SystemTime),
+    /// Ask a question and wait for the answer.
+    AskHuman {
+        /// The question.
+        question: String,
+    },
+    /// The objective is reached: end the mission.
+    Complete {
+        /// What was achieved.
+        summary: String,
+    },
+}

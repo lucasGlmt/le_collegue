@@ -1,14 +1,54 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Core domain of *Le collègue*, a proactive AI agent.
+//!
+//! A proactive agent acts without being asked, guided by its mission:
+//!
+//! - a [`Colleague`] is the agent itself;
+//! - a [`Mission`] is an objective given to it, with a guarded lifecycle;
+//! - a [`Skill`] is something it can do;
+//! - a [`Brain`] decides what to do next;
+//! - an [`Engine`] ties them together: it wakes up, asks the brain, runs skills,
+//!   logs everything in a journal and goes back to sleep;
+//! - a [`Snapshot`] saves an engine, to resume it after a restart.
+//!
+//! The engine is synchronous and has no LLM built in: plug one in by
+//! implementing [`Brain`], or use the `llm` crate. See `examples/inbox.rs` for a complete agent.
+//!
+//! # Mission lifecycle
+//!
+//! ```
+//! use engine::{Colleague, Mission, MissionStatus};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let ada = Colleague::new("Ada")?;
+//! let mut mission = Mission::new(ada.id(), "Keep the changelog up to date")?;
+//!
+//! mission.submit()?;
+//! mission.activate()?;
+//! assert_eq!(mission.status(), MissionStatus::Active);
+//!
+//! mission.complete()?;
+//! assert!(mission.status().is_terminal());
+//! # Ok(())
+//! # }
+//! ```
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#![warn(missing_docs)]
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub mod brain;
+pub mod colleague;
+mod engine;
+pub mod journal;
+pub mod mission;
+pub mod skill;
+pub mod snapshot;
+
+pub use brain::{Brain, Context, Decision};
+pub use colleague::{Colleague, ColleagueError};
+pub use engine::{Engine, EngineError, Limits, State};
+pub use journal::{Entry, Event};
+pub use mission::{Mission, MissionError, MissionStatus};
+pub use skill::{Skill, SkillInfo};
+pub use snapshot::Snapshot;
+
+/// Any error, as returned by skills and brains.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

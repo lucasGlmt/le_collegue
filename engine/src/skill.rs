@@ -1,0 +1,36 @@
+//! What an agent is able to do.
+
+use crate::BoxError;
+
+/// A capability the engine can run on behalf of an agent.
+pub trait Skill: Send {
+    /// Unique name, used by the brain to pick the skill.
+    fn name(&self) -> &str;
+
+    /// What the skill does and what input it expects, written for the brain.
+    fn description(&self) -> &str;
+
+    /// Whether a human must approve each run.
+    ///
+    /// Return `true` for anything sensitive or hard to undo: sending, deleting,
+    /// paying...
+    fn requires_approval(&self) -> bool;
+
+    /// Runs the skill. This blocks the engine until it returns.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. The engine logs it and lets the brain react to it.
+    fn run(&mut self, input: &str) -> Result<String, BoxError>;
+}
+
+/// Description of an available [`Skill`], as shown to the brain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillInfo {
+    /// See [`Skill::name`].
+    pub name: String,
+    /// See [`Skill::description`].
+    pub description: String,
+    /// See [`Skill::requires_approval`].
+    pub requires_approval: bool,
+}

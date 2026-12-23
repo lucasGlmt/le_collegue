@@ -1,0 +1,463 @@
+//! The loop that makes an agent proactive.
+
+use std::convert::Infallible;
+use std::time::{Duration, SystemTime};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    Brain, Context, Decision, Entry, Event, Mission, MissionError, MissionStatus, Skill, SkillInfo,
+    Snapshot,
+};
+
+/// Errors returned by an [`Engine`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum EngineError {
+    /// An engine can only be created for an active mission.
+    #[error("can't run a mission that is {0}")]
+    MissionNotActive(MissionStatus),
+    /// Two skills have the same name.
+    #[error("a skill named {0:?} already exists")]
+    DuplicateSkill(String),
+    /// No skill run is waiting for an approval.
+    #[error("no approval is pending")]
+    NoPendingApproval,
+    /// No question is waiting for an answer.
+    #[error("no question is pending")]
+    NoPendingQuestion,
+}
+
+/// Safeguards applied to the brain's decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Maximum number of decisions per call to [`Engine::tick`]. Once reached,
+    /// the agent is put to sleep for [`min_sleep`](Self::min_sleep).
+    pub max_steps: u32,
+    /// Shortest sleep allowed. Also the delay before retrying after a brain
+    /// failure.
+    pub min_sleep: Duration,
+}
+
+impl Default for Limits {
+    /// 10 steps per wake-up, and at least one minute of sleep.
+    fn default() -> Self {
+        Self {
+            max_steps: 10,
+            min_sleep: Duration::from_secs(60),
+        }
+    }
+}
+
+/// What an [`Engine`] is doing, and so what it needs from its caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Will act at the next [`tick`](Engine::tick).
+    Ready,
+    /// Nothing to do before `until`.
+    Sleeping {
+        /// Next wake-up.
+        until: SystemTime,
+    },
+    /// Waiting for [`approve`](Engine::approve) or [`deny`](Engine::deny).
+    AwaitingApproval {
+        /// Name of the skill to run.
+        skill: String,
+        /// Input it would be given.
+        input: String,
+    },
+    /// Waiting for [`answer`](Engine::answer).
+    AwaitingAnswer {
+        /// The question asked.
+        question: String,
+    },
+    /// The mission is paused or over.
+    Inactive(MissionStatus),
+}
+
+/// Runs one mission: wakes up, asks the [`Brain`] what to do, applies it, logs
+/// it, and goes back to sleep.
+///
+/// The engine never reads the clock nor waits by itself: the caller gives the
+/// time to [`tick`](Self::tick) and uses the returned [`State`] to know when to
+/// call it again. The journal is kept in memory and is never truncated: use
+/// [`tick_with`](Self::tick_with) and [`snapshot`](Self::snapshot) to save it.
+///
+/// ```
+/// use std::time::{Duration, SystemTime};
+/// use engine::{BoxError, Brain, Colleague, Context, Decision, Engine, Mission, State};
+///
+/// struct Lazy;
+///
+/// impl Brain for Lazy {
+///     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+///         Ok(Decision::SleepUntil(context.now + Duration::from_secs(3600)))
+///     }
+/// }
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let ada = Colleague::new("Ada")?;
+/// let mut mission = Mission::new(ada.id(), "Rest")?;
+/// mission.submit()?;
+/// mission.activate()?;
+///
+/// let mut engine = Engine::new(mission, Lazy)?;
+/// let now = SystemTime::now();
+/// let until = now + Duration::from_secs(3600);
+/// assert_eq!(engine.tick(now), State::Sleeping { until });
+/// # Ok(())
+/// # }
+/// ```
+pub struct Engine {
+    mission: Mission,
+    brain: Box<dyn Brain>,
+    skills: Vec<Box<dyn Skill>>,
+    /// Same order as `skills`. Read once, so that a skill can't change its name
+    /// or its need for approval afterwards.
+    infos: Vec<SkillInfo>,
+    limits: Limits,
+    journal: Vec<Entry>,
+    /// Never `Inactive`: that one is derived from the mission by `state()`.
+    state: State,
+}
+
+impl Engine {
+    /// Creates an engine without any skill, with the default [`Limits`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::MissionNotActive`] if `mission` is not active.
+    pub fn new(mission: Mission, brain: impl Brain + 'static) -> Result<Self, EngineError> {
+        if mission.status() != MissionStatus::Active {
+            return Err(EngineError::MissionNotActive(mission.status()));
+        }
+
+        Ok(Self::restore(
+            Snapshot {
+                mission,
+                state: State::Ready,
+                journal: Vec::new(),
+            },
+            brain,
+        ))
+    }
+
+    /// Resumes an engine from a [`snapshot`](Self::snapshot), whatever the
+    /// status of its mission.
+    ///
+    /// Skills and limits are not part of the snapshot: they must be given again.
+    /// An agent whose wake-up time has passed acts at the next tick.
+    pub fn restore(snapshot: Snapshot, brain: impl Brain + 'static) -> Self {
+        let state = match snapshot.state {
+            // Not produced by `snapshot`, and would block the engine forever.
+            State::Inactive(_) => State::Ready,
+            state => state,
+        };
+
+        Self {
+            mission: snapshot.mission,
+            brain: Box::new(brain),
+            skills: Vec::new(),
+            infos: Vec::new(),
+            limits: Limits::default(),
+            journal: snapshot.journal,
+            state,
+        }
+    }
+
+    /// Copies what is needed to [`restore`](Self::restore) this engine later.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            mission: self.mission.clone(),
+            state: self.state.clone(),
+            journal: self.journal.clone(),
+        }
+    }
+
+    /// Makes a skill available to the agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::DuplicateSkill`] if the name is already taken.
+    pub fn with_skill(mut self, skill: impl Skill + 'static) -> Result<Self, EngineError> {
+        let info = SkillInfo {
+            name: skill.name().to_owned(),
+            description: skill.description().to_owned(),
+            requires_approval: skill.requires_approval(),
+        };
+        if self.infos.iter().any(|other| other.name == info.name) {
+            return Err(EngineError::DuplicateSkill(info.name));
+        }
+
+        self.infos.push(info);
+        self.skills.push(Box::new(skill));
+        Ok(self)
+    }
+
+    /// Replaces the default limits.
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Lets the agent act if it has to, until it sleeps, needs a human or
+    /// completes its mission.
+    ///
+    /// Does nothing if the agent is still sleeping, waiting for a human or
+    /// inactive, so it can be called at any time.
+    pub fn tick(&mut self, now: SystemTime) -> State {
+        match self.tick_with(now, |_| Ok::<_, Infallible>(())) {
+            Ok(state) => state,
+        }
+    }
+
+    /// Same as [`tick`](Self::tick), calling `after_step` each time the journal
+    /// has changed.
+    ///
+    /// Use it to save a [`snapshot`](Self::snapshot) as soon as possible: if the
+    /// program stops, what was done since the last one is forgotten, and may be
+    /// done again.
+    ///
+    /// ```no_run
+    /// # fn example(mut engine: engine::Engine) -> std::io::Result<()> {
+    /// let now = std::time::SystemTime::now();
+    /// engine.tick_with(now, |engine| engine.snapshot().save("agent.json"))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Any error of `after_step`. The agent stops acting immediately, and
+    /// continues at the next tick.
+    pub fn tick_with<E>(
+        &mut self,
+        now: SystemTime,
+        mut after_step: impl FnMut(&Self) -> Result<(), E>,
+    ) -> Result<State, E> {
+        match self.state() {
+            State::Ready => {}
+            State::Sleeping { until } if until <= now => self.state = State::Ready,
+            state => return Ok(state),
+        }
+
+        for _ in 0..self.limits.max_steps {
+            self.step(now);
+            after_step(self)?;
+            let state = self.state();
+            if state != State::Ready {
+                return Ok(state);
+            }
+        }
+
+        self.log(now, Event::StepLimitReached);
+        self.sleep(now, now);
+        after_step(self)?;
+        Ok(self.state())
+    }
+
+    /// Approves the pending skill run and runs it immediately.
+    ///
+    /// A failure of the skill itself is logged, not returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NoPendingApproval`] if nothing is pending.
+    pub fn approve(&mut self, now: SystemTime) -> Result<(), EngineError> {
+        let State::AwaitingApproval { skill, input } = self.state() else {
+            return Err(EngineError::NoPendingApproval);
+        };
+
+        self.state = State::Ready;
+        self.log(
+            now,
+            Event::ApprovalGranted {
+                skill: skill.clone(),
+                input: input.clone(),
+            },
+        );
+        self.run_skill(now, skill, input);
+        Ok(())
+    }
+
+    /// Refuses the pending skill run. The brain will see the reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NoPendingApproval`] if nothing is pending.
+    pub fn deny(&mut self, now: SystemTime, reason: impl Into<String>) -> Result<(), EngineError> {
+        let State::AwaitingApproval { skill, input } = self.state() else {
+            return Err(EngineError::NoPendingApproval);
+        };
+
+        self.state = State::Ready;
+        self.log(
+            now,
+            Event::ApprovalDenied {
+                skill,
+                input,
+                reason: reason.into(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Answers the pending question.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NoPendingQuestion`] if nothing is pending.
+    pub fn answer(
+        &mut self,
+        now: SystemTime,
+        answer: impl Into<String>,
+    ) -> Result<(), EngineError> {
+        let State::AwaitingAnswer { question } = self.state() else {
+            return Err(EngineError::NoPendingQuestion);
+        };
+
+        self.state = State::Ready;
+        self.log(
+            now,
+            Event::HumanAnswered {
+                question,
+                answer: answer.into(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Pauses the mission. A pending wake-up, approval or question is kept.
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::pause`].
+    pub fn pause(&mut self) -> Result<(), MissionError> {
+        self.mission.pause()
+    }
+
+    /// Resumes the mission where it was paused.
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::resume`].
+    pub fn resume(&mut self) -> Result<(), MissionError> {
+        self.mission.resume()
+    }
+
+    /// Cancels the mission for good.
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::cancel`].
+    pub fn cancel(&mut self) -> Result<(), MissionError> {
+        self.mission.cancel()
+    }
+
+    /// What the engine is doing.
+    pub fn state(&self) -> State {
+        match self.mission.status() {
+            MissionStatus::Active => self.state.clone(),
+            status => State::Inactive(status),
+        }
+    }
+
+    /// The mission being run.
+    pub fn mission(&self) -> &Mission {
+        &self.mission
+    }
+
+    /// What happened so far, oldest first.
+    pub fn journal(&self) -> &[Entry] {
+        &self.journal
+    }
+
+    /// Asks the brain for one decision and applies it.
+    fn step(&mut self, now: SystemTime) {
+        let decision = self.brain.decide(&Context {
+            now,
+            mission: &self.mission,
+            journal: &self.journal,
+            skills: &self.infos,
+        });
+
+        match decision {
+            Ok(Decision::UseSkill { skill, input }) => {
+                let sensitive = self
+                    .infos
+                    .iter()
+                    .any(|info| info.name == skill && info.requires_approval);
+                if sensitive {
+                    self.log(
+                        now,
+                        Event::ApprovalRequested {
+                            skill: skill.clone(),
+                            input: input.clone(),
+                        },
+                    );
+                    self.state = State::AwaitingApproval { skill, input };
+                } else {
+                    self.run_skill(now, skill, input);
+                }
+            }
+            Ok(Decision::SleepUntil(until)) => self.sleep(now, until),
+            Ok(Decision::AskHuman { question }) => {
+                self.log(
+                    now,
+                    Event::HumanAsked {
+                        question: question.clone(),
+                    },
+                );
+                self.state = State::AwaitingAnswer { question };
+            }
+            Ok(Decision::Complete { summary }) => {
+                self.mission
+                    .complete()
+                    .expect("steps only run while the mission is active");
+                self.log(now, Event::Completed { summary });
+            }
+            Err(error) => {
+                self.log(
+                    now,
+                    Event::BrainFailed {
+                        error: error.to_string(),
+                    },
+                );
+                self.sleep(now, now);
+            }
+        }
+    }
+
+    fn run_skill(&mut self, now: SystemTime, skill: String, input: String) {
+        let result = match self.infos.iter().position(|info| info.name == skill) {
+            Some(index) => self.skills[index].run(&input),
+            None => Err("unknown skill".into()),
+        };
+
+        let event = match result {
+            Ok(output) => Event::SkillSucceeded {
+                skill,
+                input,
+                output,
+            },
+            Err(error) => Event::SkillFailed {
+                skill,
+                input,
+                error: error.to_string(),
+            },
+        };
+        self.log(now, event);
+    }
+
+    /// Sleeps until the given time, or longer to respect `min_sleep`.
+    fn sleep(&mut self, now: SystemTime, until: SystemTime) {
+        let until = until.max(now + self.limits.min_sleep);
+        self.log(now, Event::Slept { until });
+        self.state = State::Sleeping { until };
+    }
+
+    fn log(&mut self, at: SystemTime, event: Event) {
+        self.journal.push(Entry { at, event });
+    }
+}

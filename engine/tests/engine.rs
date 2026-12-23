@@ -1,0 +1,358 @@
+//! Drives the engine with a scripted brain and a simulated clock.
+
+use std::collections::VecDeque;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use engine::{
+    BoxError, Brain, Context, Decision, Engine, EngineError, Event, Limits, Mission, MissionStatus,
+    Skill, State,
+};
+use uuid::Uuid;
+
+/// Plays decisions in order, then fails.
+struct Script(VecDeque<Decision>);
+
+impl Brain for Script {
+    fn decide(&mut self, _context: &Context<'_>) -> Result<Decision, BoxError> {
+        self.0.pop_front().ok_or_else(|| "script is over".into())
+    }
+}
+
+/// Returns its input, or fails if the input is "fail".
+struct Echo {
+    name: &'static str,
+    requires_approval: bool,
+}
+
+impl Skill for Echo {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "Returns its input."
+    }
+
+    fn requires_approval(&self) -> bool {
+        self.requires_approval
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, BoxError> {
+        if input == "fail" {
+            return Err("echo failed".into());
+        }
+        Ok(input.into())
+    }
+}
+
+const SAFE: Echo = Echo {
+    name: "safe",
+    requires_approval: false,
+};
+const SENSITIVE: Echo = Echo {
+    name: "sensitive",
+    requires_approval: true,
+};
+
+fn at(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+fn active_mission() -> Mission {
+    let mut mission = Mission::new(Uuid::new_v4(), "Test").unwrap();
+    mission.submit().unwrap();
+    mission.activate().unwrap();
+    mission
+}
+
+/// At most 3 steps per wake-up, and at least 60 seconds of sleep.
+fn engine(script: impl IntoIterator<Item = Decision>) -> Engine {
+    Engine::new(active_mission(), Script(script.into_iter().collect()))
+        .unwrap()
+        .with_skill(SAFE)
+        .unwrap()
+        .with_skill(SENSITIVE)
+        .unwrap()
+        .with_limits(Limits {
+            max_steps: 3,
+            min_sleep: Duration::from_secs(60),
+        })
+}
+
+fn use_skill(skill: &str, input: &str) -> Decision {
+    Decision::UseSkill {
+        skill: skill.into(),
+        input: input.into(),
+    }
+}
+
+fn complete() -> Decision {
+    Decision::Complete {
+        summary: "done".into(),
+    }
+}
+
+fn succeeded(skill: &str, input: &str) -> Event {
+    Event::SkillSucceeded {
+        skill: skill.into(),
+        input: input.into(),
+        output: input.into(),
+    }
+}
+
+fn failed(skill: &str, input: &str, error: &str) -> Event {
+    Event::SkillFailed {
+        skill: skill.into(),
+        input: input.into(),
+        error: error.into(),
+    }
+}
+
+fn events(engine: &Engine) -> Vec<Event> {
+    engine.journal().iter().map(|e| e.event.clone()).collect()
+}
+
+#[test]
+fn wakes_up_acts_sleeps_and_completes() {
+    let mut engine = engine([
+        use_skill("safe", "one"),
+        Decision::SleepUntil(at(1000)),
+        use_skill("safe", "two"),
+        complete(),
+    ]);
+    let sleeping = State::Sleeping { until: at(1000) };
+
+    assert_eq!(engine.tick(at(0)), sleeping);
+    assert_eq!(engine.tick(at(999)), sleeping);
+    assert_eq!(engine.journal().len(), 2, "must not act while sleeping");
+
+    let over = State::Inactive(MissionStatus::Completed);
+    assert_eq!(engine.tick(at(1000)), over);
+    assert_eq!(engine.tick(at(5000)), over);
+    assert_eq!(engine.journal()[2].at, at(1000));
+    assert_eq!(
+        events(&engine),
+        [
+            succeeded("safe", "one"),
+            Event::Slept { until: at(1000) },
+            succeeded("safe", "two"),
+            Event::Completed {
+                summary: "done".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn brain_sees_mission_skills_and_previous_results() {
+    struct Checker;
+    impl Brain for Checker {
+        fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+            assert_eq!(context.now, at(5));
+            assert_eq!(context.mission.objective(), "Test");
+            assert_eq!(context.skills.len(), 1);
+            assert_eq!(context.skills[0].name, "safe");
+            Ok(match context.journal {
+                [] => use_skill("safe", "hello"),
+                [entry] if entry.event == succeeded("safe", "hello") => complete(),
+                other => panic!("unexpected journal: {other:?}"),
+            })
+        }
+    }
+
+    let mut engine = Engine::new(active_mission(), Checker)
+        .unwrap()
+        .with_skill(SAFE)
+        .unwrap();
+    assert_eq!(
+        engine.tick(at(5)),
+        State::Inactive(MissionStatus::Completed)
+    );
+}
+
+#[test]
+fn failed_and_unknown_skills_do_not_stop_the_agent() {
+    let mut engine = engine([
+        use_skill("safe", "fail"),
+        use_skill("missing", "x"),
+        complete(),
+    ]);
+
+    engine.tick(at(0));
+    assert_eq!(
+        events(&engine)[..2],
+        [
+            failed("safe", "fail", "echo failed"),
+            failed("missing", "x", "unknown skill"),
+        ]
+    );
+    assert_eq!(engine.mission().status(), MissionStatus::Completed);
+}
+
+#[test]
+fn sensitive_skill_only_runs_once_approved() {
+    let mut engine = engine([use_skill("sensitive", "x"), complete()]);
+    let waiting = State::AwaitingApproval {
+        skill: "sensitive".into(),
+        input: "x".into(),
+    };
+
+    assert_eq!(engine.tick(at(0)), waiting);
+    assert_eq!(engine.tick(at(9999)), waiting);
+    assert_eq!(engine.journal().len(), 1, "must not run before approval");
+
+    engine.approve(at(10_000)).unwrap();
+    assert_eq!(events(&engine)[2], succeeded("sensitive", "x"));
+    assert_eq!(engine.state(), State::Ready);
+    assert_eq!(
+        engine.approve(at(10_000)),
+        Err(EngineError::NoPendingApproval),
+        "an approval is only valid once"
+    );
+}
+
+#[test]
+fn denied_skill_never_runs() {
+    let mut engine = engine([use_skill("sensitive", "x"), complete()]);
+
+    engine.tick(at(0));
+    engine.deny(at(1), "too risky").unwrap();
+    engine.tick(at(2));
+
+    assert_eq!(
+        events(&engine)[1..],
+        [
+            Event::ApprovalDenied {
+                skill: "sensitive".into(),
+                input: "x".into(),
+                reason: "too risky".into(),
+            },
+            Event::Completed {
+                summary: "done".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn question_waits_for_its_answer() {
+    let question = "Which folder?".to_string();
+    let mut engine = engine([
+        Decision::AskHuman {
+            question: question.clone(),
+        },
+        complete(),
+    ]);
+    let waiting = State::AwaitingAnswer {
+        question: question.clone(),
+    };
+
+    assert_eq!(engine.tick(at(0)), waiting);
+    assert_eq!(engine.tick(at(9999)), waiting);
+
+    engine.answer(at(10_000), "Archive").unwrap();
+    assert_eq!(
+        events(&engine)[1],
+        Event::HumanAnswered {
+            question,
+            answer: "Archive".into()
+        }
+    );
+    assert_eq!(
+        engine.tick(at(10_000)),
+        State::Inactive(MissionStatus::Completed)
+    );
+}
+
+#[test]
+fn human_input_is_refused_when_nothing_is_pending() {
+    let mut engine = engine([]);
+    let no_approval = Err(EngineError::NoPendingApproval);
+
+    assert_eq!(engine.approve(at(0)), no_approval);
+    assert_eq!(engine.deny(at(0), "no"), no_approval);
+    assert_eq!(
+        engine.answer(at(0), "yes"),
+        Err(EngineError::NoPendingQuestion)
+    );
+    assert!(engine.journal().is_empty());
+}
+
+#[test]
+fn runaway_agent_is_put_to_sleep() {
+    let mut engine = engine((0..10).map(|_| use_skill("safe", "again")));
+
+    assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(60) });
+    let again = succeeded("safe", "again");
+    assert_eq!(
+        events(&engine),
+        [
+            again.clone(),
+            again.clone(),
+            again,
+            Event::StepLimitReached,
+            Event::Slept { until: at(60) },
+        ]
+    );
+}
+
+#[test]
+fn sleep_is_never_shorter_than_the_minimum() {
+    for requested in [at(0), at(100), at(110)] {
+        let mut engine = engine([Decision::SleepUntil(requested)]);
+        assert_eq!(engine.tick(at(100)), State::Sleeping { until: at(160) });
+    }
+}
+
+#[test]
+fn brain_failure_is_logged_and_retried_later() {
+    let mut engine = engine([]);
+
+    assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(60) });
+    assert_eq!(engine.tick(at(60)), State::Sleeping { until: at(120) });
+    assert_eq!(
+        events(&engine)[0],
+        Event::BrainFailed {
+            error: "script is over".into()
+        }
+    );
+}
+
+#[test]
+fn paused_mission_does_nothing_and_keeps_its_pending_approval() {
+    let mut engine = engine([use_skill("sensitive", "x")]);
+    let waiting = engine.tick(at(0));
+
+    engine.pause().unwrap();
+    assert_eq!(engine.tick(at(1)), State::Inactive(MissionStatus::Paused));
+    assert_eq!(engine.approve(at(1)), Err(EngineError::NoPendingApproval));
+
+    engine.resume().unwrap();
+    assert_eq!(engine.state(), waiting);
+    engine.approve(at(2)).unwrap();
+}
+
+#[test]
+fn cancelled_mission_never_acts_again() {
+    let mut engine = engine([use_skill("safe", "x")]);
+
+    engine.cancel().unwrap();
+    assert_eq!(
+        engine.tick(at(0)),
+        State::Inactive(MissionStatus::Cancelled)
+    );
+    assert!(engine.journal().is_empty());
+}
+
+#[test]
+fn creation_checks_mission_status_and_skill_names() {
+    let draft = Mission::new(Uuid::new_v4(), "Test").unwrap();
+    assert_eq!(
+        Engine::new(draft, Script(VecDeque::new())).err(),
+        Some(EngineError::MissionNotActive(MissionStatus::Draft))
+    );
+    assert_eq!(
+        engine([]).with_skill(SAFE).err(),
+        Some(EngineError::DuplicateSkill("safe".into()))
+    );
+}

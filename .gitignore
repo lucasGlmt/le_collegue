@@ -1,1 +1,9 @@
 /target
+
+# API keys
+.env
+.env.*
+!.env.example
+
+# Saved agents
+/.le_collegue/
