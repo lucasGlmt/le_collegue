@@ -84,21 +84,23 @@ sign-out-help = The private key will be removed from the keychain and will have 
 keychain-unreadable = The keychain could not be read. Please enter your sign-in details again.
 keychain-unwritable = The keychain could not be updated. You will have to sign in again next time.
 keychain-kept = The private key could not be removed from the keychain. Delete the "le-collegue" entry yourself.
-connection-invalid-address = Invalid address. Expected something like collegue.example.com.
+connection-invalid-address = Invalid address. Expected something like collegue.example.com, or http://10.8.0.1:3000 through a VPN.
 connection-unreachable = { $address } is not responding. Check the address, your connection and the HTTPS certificate of the server.
+connection-unreachable-vpn = { $address } is not responding. Through a VPN, try { $plain }.
 connection-unreachable-local = { $address } is not responding. Check that the API is running.
 connection-unauthorized = The server rejected this private key.
 connection-invalid-response = { $address } did not answer as expected. Check that it is a Le Collègue server, of the same version as the app.
 
 ## Errors
 
-error-invalid-address = Invalid API address. Outside this machine, it must start with https://.
+error-invalid-address = Invalid API address. Outside this machine and a VPN, it must start with https://.
 error-unreachable = The server is not responding.
 error-unauthorized = The server rejected the private key. Sign out from Administration to change it.
 error-invalid-response = Unexpected answer from the server. The app and the server may have different versions.
 error-plugin = Connector failure: { $reason }.
 # { $code } comes from the server, { $message } is in English.
 error-refused = { $code ->
+    [forbidden_host] The server rejects this address. Set it as its API_HOST, without http:// nor port, then recreate it.
     [unknown_mission] This mission no longer exists.
     [unknown_colleague] This colleague no longer exists.
     [invalid_colleague] The name is empty or the instructions are too long.

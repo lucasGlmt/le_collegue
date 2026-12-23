@@ -299,13 +299,24 @@ pub fn setup(administration: &Administration) -> [(String, String); 5] {
     ]
 }
 
+/// The same address without encryption, if it can be used through a VPN.
+fn without_https(address: &str) -> Option<String> {
+    let plain = format!("http://{}", address.strip_prefix("https://")?);
+    client::Http::new(&plain, "").is_ok().then_some(plain)
+}
+
 /// Why an API can't be used.
 pub fn connection(error: &Error, address: &str) -> String {
     match error {
         Error::InvalidAddress(_) => tr!("connection-invalid-address"),
-        Error::Unreachable(_) if address.starts_with("https://") => {
-            tr!("connection-unreachable", address = address)
-        }
+        Error::Unreachable(_) if address.starts_with("https://") => match without_https(address) {
+            Some(plain) => tr!(
+                "connection-unreachable-vpn",
+                address = address,
+                plain = plain
+            ),
+            None => tr!("connection-unreachable", address = address),
+        },
         Error::Unreachable(_) => tr!("connection-unreachable-local", address = address),
         Error::Unauthorized => tr!("connection-unauthorized"),
         Error::Refused { .. } | Error::Plugin(_) => self::error(error),
@@ -498,5 +509,14 @@ mod tests {
         };
         assert_eq!(refused("mission_over"), "This mission is over.");
         assert!(refused("a_new_one").ends_with("details"));
+    }
+
+    #[test]
+    fn address_of_a_vpn_is_suggested() {
+        let message = |address| connection(&Error::Unreachable(String::new()), address);
+        assert!(message("https://10.8.0.1:4000").contains("http://10.8.0.1:4000"));
+        for address in ["https://203.0.113.7:4000", "https://collegue.example.com"] {
+            assert!(!message(address).contains("http://"), "{address}");
+        }
     }
 }

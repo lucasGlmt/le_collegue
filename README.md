@@ -186,7 +186,7 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 |---|---|
 | `API_TOKEN` | Jeton que les clients doivent envoyer (`Authorization: Bearer …`), obligatoire, 32 caractères minimum |
 | `API_ADDRESS` | Adresse d'écoute, `127.0.0.1:3000` par défaut |
-| `API_HOST` | Nom de domaine de l'API si elle en a un, servi en HTTPS par un proxy, sans `https://` |
+| `API_HOST` | Nom de domaine de l'API si elle en a un, servi en HTTPS par un proxy, sans `https://`, ou son adresse IP dans un VPN |
 | `API_DATABASE` | Base SQLite, `.le_collegue/api.db` par défaut |
 | `WEB_SITES` | Sites que les agents lisent sans demander, séparés par des virgules (ex. `lemonde.fr,rust-lang.org`), aucun par défaut |
 | `MAIL_ADDRESS`, `MAIL_PASSWORD`, `MAIL_IMAP`, `MAIL_SMTP` | Compte mail des agents : tout ou rien, aucun par défaut. Serveurs sous la forme `hôte` ou `hôte:port` (993 et 465 par défaut) |
@@ -253,7 +253,9 @@ collegue.example.com {
 
 Ajoute `-e API_HOST=collegue.example.com` à la commande `docker run`, puis connecte l'app à `collegue.example.com`.
 
-Sans nom de domaine, passe par un tunnel SSH et connecte l'app à `localhost` :
+À travers un VPN qui chiffre déjà, comme WireGuard, le proxy est inutile. Pour un serveur à l'adresse `10.8.0.1` du VPN, publie le port sur elle seule (`-p 10.8.0.1:3000:3000`), ajoute `-e API_HOST=10.8.0.1`, puis connecte l'app à `http://10.8.0.1:3000`, avec `http://` et le port. Ne le fais pas sur un simple réseau local ou Wi-Fi : le jeton y serait lisible.
+
+Sans nom de domaine ni VPN, passe par un tunnel SSH et connecte l'app à `localhost` :
 
 ```bash
 ssh -N -L 3000:127.0.0.1:3000 <serveur>
