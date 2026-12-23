@@ -16,16 +16,10 @@ use crate::{Host, Manifest, News, Plugin, Problem, Setting, Signal, Tool};
 
 const API: &str = "{url}/api/v1";
 
-/// How many metrics are listed at once.
-const MAX_METRICS: usize = 100;
-/// How many values are shown at once.
-const MAX_VALUES: usize = 600;
-/// How many series are shown at once.
-const MAX_SERIES: usize = 100;
-/// How many alerts are told at once.
-const MAX_ALERTS: usize = 20;
+/// Size of the longest answer, in characters: agents don't see what is beyond 4000.
+const MAX_SIZE: usize = 3500;
 /// How many moments a period can have, and how many when the agent does not choose.
-const MAX_MOMENTS: u64 = 200;
+const MAX_MOMENTS: u64 = 120;
 const USUAL_MOMENTS: u64 = 48;
 /// Pauses between moments that are easy to read, in seconds.
 const STEPS: [u64; 11] = [15, 30, 60, 300, 900, 1800, 3600, 7200, 21_600, 43_200, DAY];
@@ -289,64 +283,65 @@ impl<'a> Query<'a> {
 fn query_metrics(host: &dyn Host, input: &str, now: &ZonedDateTime) -> Result<String, Problem> {
     let query = Query::parse(input)?;
     let (found, remarks) = ask::<Found>(host, &query.path(now.timestamp()))?;
-    let zone = now.time_zone();
-    let mut text = String::new();
-    let (shown, all) = match found {
-        Found::Scalar(sample) => {
-            text.push_str(&number(&sample.1));
-            (1, 1)
-        }
-        Found::String(sample) => {
-            text.push_str(&flat(&sample.1));
-            (1, 1)
-        }
-        Found::Vector(series) => {
-            for series in series.iter().take(MAX_SERIES) {
-                let value = series.value.as_ref();
-                let value = value.map_or_else(|| "(histogram)".into(), |value| number(&value.1));
-                writeln!(text, "- {}: {value}", describe_series(&series.metric))?;
-            }
-            (series.len().min(MAX_SERIES), series.len())
-        }
+    let series = match found {
+        Found::Scalar(sample) => vec![number(&sample.1)],
+        Found::String(sample) => vec![flat(&sample.1)],
+        Found::Vector(series) => series.iter().map(describe_value).collect(),
         Found::Matrix(series) => {
             let format = match query.period {
-                Some((_, step)) if step < 60 => "%Y-%m-%d %H:%M:%S",
-                _ => "%Y-%m-%d %H:%M",
+                Some((_, step)) if step < 60 => "%m-%d %H:%M:%S",
+                _ => "%m-%d %H:%M",
             };
-            let mut values = 0;
-            let mut shown = 0;
-            for series in series.iter().take(MAX_SERIES) {
-                values += series.values.len();
-                if shown > 0 && values > MAX_VALUES {
-                    break;
-                }
-                shown += 1;
-                writeln!(text, "- {}:", describe_series(&series.metric))?;
-                if series.values.is_empty() {
-                    writeln!(text, "  (histogram)")?;
-                }
-                // The selector of a query may return more than what was asked for.
-                for sample in series.values.iter().take(MAX_VALUES) {
-                    let when = moment(sample, zone, format)?;
-                    writeln!(text, "  {when}: {}", number(&sample.1))?;
-                }
-            }
-            (shown, series.len())
+            let describe = |series| describe_values(series, now.time_zone(), format);
+            series.iter().map(describe).collect::<Result<_, _>>()?
         }
     };
-    if all == 0 {
-        text.push_str("Nothing found: check the name of the metric and its labels.");
+    if series.is_empty() {
+        return Ok("Nothing found: check the name of the metric and its labels.".into());
     }
-    if shown < all {
-        writeln!(
-            text,
-            "Only {shown} series out of {all}: aggregate them, or use topk."
-        )?;
-    }
+    let mut text = fitted(series, |shown, all| {
+        format!("Only {shown} series out of {all}: aggregate them, or use topk.")
+    });
     for remark in remarks.iter().take(3) {
         write!(text, "\nPrometheus says: {remark}")?;
     }
-    Ok(text.trim_end().into())
+    Ok(text)
+}
+
+fn describe_value(series: &Series) -> String {
+    let value = series.value.as_ref();
+    let value = value.map_or_else(|| "(histogram)".into(), |value| number(&value.1));
+    format!("- {}: {value}", describe_series(&series.metric))
+}
+
+fn describe_values(series: &Series, zone: &TimeZone, format: &str) -> Result<String, Problem> {
+    let mut text = format!("- {}:", describe_series(&series.metric));
+    if series.values.is_empty() {
+        text.push_str(" (histogram)");
+    }
+    for sample in &series.values {
+        let when = moment(sample, zone, format)?;
+        write!(text, "\n{when} {}", number(&sample.1))?;
+    }
+    Ok(text)
+}
+
+/// One on each line, or only the first ones if they are too long together: `more` then
+/// tells how many there are.
+fn fitted(items: Vec<String>, more: impl Fn(usize, usize) -> String) -> String {
+    let all = items.len();
+    let mut size = 0;
+    let mut shown = Vec::new();
+    for item in items {
+        size += item.chars().count() + 1;
+        if size > MAX_SIZE && !shown.is_empty() {
+            let more = more(shown.len(), all);
+            shown.push(more);
+            break;
+        }
+        shown.push(item);
+    }
+    shown.join("\n")
 }
 
 fn list_metrics(host: &dyn Host, input: &str) -> Result<String, Problem> {
@@ -364,7 +359,7 @@ fn list_metrics(host: &dyn Host, input: &str) -> Result<String, Problem> {
     };
 
     let words: Vec<_> = input.split_whitespace().map(str::to_lowercase).collect();
-    let mut lines: Vec<_> = names
+    let lines: Vec<_> = names
         .iter()
         .map(|name| format!("- {name}{}", describe(name).unwrap_or_default()))
         .filter(|line| {
@@ -375,14 +370,9 @@ fn list_metrics(host: &dyn Host, input: &str) -> Result<String, Problem> {
     if lines.is_empty() {
         return Ok("No metric has all these words: try fewer, in English.".into());
     }
-    let all = lines.len();
-    if all > MAX_METRICS {
-        lines.truncate(MAX_METRICS);
-        lines.push(format!(
-            "Only {MAX_METRICS} out of {all}: give more words to find the others."
-        ));
-    }
-    Ok(lines.join("\n"))
+    Ok(fitted(lines, |shown, all| {
+        format!("Only {shown} out of {all}: give more words to find the others.")
+    }))
 }
 
 /// What identifies an alert.
@@ -412,12 +402,10 @@ fn describe_alert(alert: &Alert, zone: &TimeZone) -> String {
     text
 }
 
-fn shortened(mut lines: Vec<String>) -> String {
-    if lines.len() > MAX_ALERTS {
-        lines.truncate(MAX_ALERTS);
-        lines.push("There are more: query the metric ALERTS to count them.".into());
-    }
-    lines.join("\n")
+fn all_alerts(alerts: Vec<String>) -> String {
+    fitted(alerts, |shown, all| {
+        format!("Only {shown} alerts out of {all}: query the metric ALERTS to count them.")
+    })
 }
 
 fn list_alerts(host: &dyn Host, zone: &TimeZone) -> Result<String, Problem> {
@@ -439,7 +427,7 @@ fn list_alerts(host: &dyn Host, zone: &TimeZone) -> Result<String, Problem> {
     if lines.is_empty() {
         return Ok(format!("No alert, among {} rules.", rules.len()));
     }
-    Ok(shortened(lines))
+    Ok(all_alerts(lines))
 }
 
 /// Finds the alerts that started, or those that ended.
@@ -476,7 +464,7 @@ fn changes(
     let lines = if signal == FIRING { started } else { ended };
     Ok(News {
         position: serde_json::to_string(&current)?,
-        text: (!lines.is_empty()).then(|| shortened(lines)),
+        text: (!lines.is_empty()).then(|| all_alerts(lines)),
     })
 }
 
@@ -697,7 +685,7 @@ mod tests {
         let now = at("21:00");
         assert_eq!(
             query_metrics(&host, "up{url=\"é\"}", &now).unwrap(),
-            "- up{job=\"a b\"}: 1\n- {}: (histogram)\n\nPrometheus says: not a counter"
+            "- up{job=\"a b\"}: 1\n- {}: (histogram)\nPrometheus says: not a counter"
         );
         let asked = host.asked.borrow()[0].clone();
         assert!(
@@ -709,9 +697,10 @@ mod tests {
             |result| Fake::new("query?", json!({"resultType": "vector", "result": result}));
         let nothing = query_metrics(&vector(json!([])), "up", &now).unwrap();
         assert!(nothing.starts_with("Nothing found"));
-        let many = vec![json!({ "metric": {}, "value": [1, "1"] }); MAX_SERIES + 1];
+        let many = vec![json!({ "metric": { "a": "b".repeat(90) }, "value": [1, "1"] }); 40];
         let many = query_metrics(&vector(json!(many)), "up", &now).unwrap();
-        assert!(many.ends_with("Only 100 series out of 101: aggregate them, or use topk."));
+        assert!(many.ends_with(" series out of 40: aggregate them, or use topk."));
+        assert!(many.chars().count() < 4000);
 
         let scalar = Fake::new(
             "query?",
@@ -733,7 +722,7 @@ mod tests {
         let now = at("21:00");
         assert_eq!(
             query_metrics(&host, "up\n1h", &now).unwrap(),
-            "- {job=\"a\"}:\n  2026-12-23 21:00: 2.5"
+            "- {job=\"a\"}:\n12-23 21:00 2.5"
         );
         let asked = host.asked.borrow()[0].clone();
         assert!(
@@ -741,9 +730,9 @@ mod tests {
             "{asked}"
         );
 
-        let host = matrix(json!([series(400), series(200), series(1)]));
+        let host = matrix(json!([series(120), series(120), series(1)]));
         let text = query_metrics(&host, "up\n1h", &now).unwrap();
-        assert!(text.contains("Only 2 series out of 3"));
+        assert!(text.contains("Only 1 series out of 3"));
     }
 
     #[test]
