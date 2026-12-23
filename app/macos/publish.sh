@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the macOS app and adds it to the release that the CI made for this branch.
+# Builds the macOS app and adds it to the release that the CI made for main.
 # This needs `gh`, signed in to an account that can write to the repository.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -9,11 +9,8 @@ fail() {
     exit 1
 }
 
-case $(git branch --show-current) in
-    main) tag=app-latest ;;
-    develop) tag=app-develop ;;
-    *) fail "Place-toi sur main ou develop." ;;
-esac
+tag=app-latest
+[ "$(git branch --show-current)" = main ] || fail "Place-toi sur main."
 [ -z "$(git status --porcelain)" ] || fail "Des changements ne sont pas commités."
 
 # The app must be the one of the other files, and of the image of the server.

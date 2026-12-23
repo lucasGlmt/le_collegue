@@ -23,16 +23,16 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 ## Développement
 
-On travaille sur la branche `develop`. La fusionner dans `main` met en ligne une nouvelle version. À chaque push sur l'une des deux, GitHub Actions (`.github/workflows/ci.yml`) vérifie le format, clippy et les tests, puis construit, démarre et publie l'image du conteneur pour arm64 et amd64 :
+On travaille sur la branche `develop`. À chaque push, GitHub Actions (`.github/workflows/ci.yml`) vérifie le format, clippy et les tests, comme pour les pull requests.
 
-| Branche | Image | App de bureau |
-|---|---|---|
-| `main` | `ghcr.io/lucasglmt/le_collegue:latest` | [app-latest](https://github.com/lucasGlmt/le_collegue/releases/tag/app-latest) |
-| `develop` | `ghcr.io/lucasglmt/le_collegue:develop` | [app-develop](https://github.com/lucasGlmt/le_collegue/releases/tag/app-develop) |
+Fusionner `develop` dans `main` met en ligne une nouvelle version. Après les mêmes vérifications, la CI construit, démarre et publie :
 
-L'app est construite en même temps pour Windows et Linux (x86-64). Rien n'est publié si l'une des deux, ou l'image, échoue.
+- l'image du conteneur, pour arm64 et amd64 : `ghcr.io/lucasglmt/le_collegue:latest`
+- l'app de bureau, pour Windows et Linux (x86-64) : [app-latest](https://github.com/lucasGlmt/le_collegue/releases/tag/app-latest)
 
-L'app macOS se publie depuis un Mac (puce Apple), car GitHub manque souvent de machines pour elle. Une fois la CI terminée, sur le commit publié :
+Rien n'est publié si l'une d'elles échoue.
+
+L'app macOS se publie depuis un Mac (puce Apple), car GitHub manque souvent de machines pour elle. Une fois la CI terminée, sur `main` et au commit publié :
 
 ```bash
 just publish-macos
@@ -40,7 +40,7 @@ just publish-macos
 
 Chaque nouvelle publication retire l'app macOS précédente, qui ne correspondrait plus au serveur : il faut donc relancer cette commande.
 
-Chaque version de l'image a aussi une étiquette `sha-…`, du nom de son commit, pour y revenir. Les pull requests sont vérifiées et construites, mais pas publiées.
+Chaque version de l'image a aussi une étiquette `sha-…`, du nom de son commit, pour y revenir.
 
 ```bash
 cargo test --workspace

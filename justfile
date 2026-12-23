@@ -6,7 +6,7 @@ docker-build *options:
 app-macos:
     app/macos/build.sh
 
-# Fabrique l'app macOS et l'ajoute à la release de la branche, une fois la CI terminée
+# Fabrique l'app macOS et l'ajoute à la release, depuis main, une fois la CI terminée
 publish-macos:
     app/macos/publish.sh
 
