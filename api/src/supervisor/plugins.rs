@@ -4,6 +4,8 @@
 //! A colleague can also notify the human in private. A reply goes to the conversation
 //! with this colleague, whose answers are then sent back too, until the human writes
 //! there from the app.
+//!
+//! Other plugins give tools to colleagues, who only see them once they are set up.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +13,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use ::plugins::{Answer, Host, Incoming, Manifest, Network, Outgoing, Plugin, Problem};
+use ::plugins::{
+    Answer, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem, Tool,
+};
 use engine::{BoxError, Channel, Event, MissionStatus, Skill};
 use protocol::{PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
@@ -235,10 +239,22 @@ impl Supervisor {
             previous.is_stopped.store(true, Ordering::Release);
         }
 
+        if plugin.messenger().is_none() {
+            thread::spawn(move || runner.make_ready());
+            return;
+        }
         let receiver = Arc::clone(&runner);
-        thread::spawn(move || receiver.receive());
+        thread::spawn(move || {
+            if let Some(messenger) = receiver.plugin.messenger() {
+                receiver.receive(messenger);
+            }
+        });
         let started = SystemTime::now();
-        thread::spawn(move || runner.send(updates, started));
+        thread::spawn(move || {
+            if let Some(messenger) = runner.plugin.messenger() {
+                runner.send(messenger, updates, started);
+            }
+        });
     }
 }
 
@@ -262,7 +278,8 @@ fn check(manifest: &Manifest, settings: &Settings) -> Result<(), SupervisorError
     Ok(())
 }
 
-/// A plugin at work, in two threads: one waits for messages, the other sends them.
+/// A plugin at work. A messenger has two threads: one waits for messages, the other
+/// sends them.
 struct Runner {
     supervisor: Weak<Supervisor>,
     plugin: Arc<dyn Plugin>,
@@ -318,10 +335,24 @@ impl Runner {
         self.is_stopped.load(Ordering::Acquire)
     }
 
-    fn receive(&self) {
+    /// Checks that the plugin works, until it does.
+    fn make_ready(&self) {
         let mut pause = MIN_PAUSE;
         while !self.is_stopped() {
-            match self.receive_once() {
+            match self.plugin.test(&self.host) {
+                Ok(text) => return self.set_status(PluginStatus::On { text }),
+                Err(error) => {
+                    self.failed(&error);
+                    self.pause(&mut pause);
+                }
+            }
+        }
+    }
+
+    fn receive(&self, messenger: &dyn Messenger) {
+        let mut pause = MIN_PAUSE;
+        while !self.is_stopped() {
+            match self.receive_once(messenger) {
                 Ok(()) => pause = MIN_PAUSE,
                 Err(error) => {
                     self.failed(&error);
@@ -331,9 +362,9 @@ impl Runner {
         }
     }
 
-    fn receive_once(&self) -> Result<(), Problem> {
-        self.set_status(self.plugin.status(&self.host)?);
-        for Incoming { text, thread } in self.plugin.receive(&self.host)? {
+    fn receive_once(&self, messenger: &dyn Messenger) -> Result<(), Problem> {
+        self.set_status(messenger.status(&self.host)?);
+        for Incoming { text, thread } in messenger.receive(&self.host)? {
             let Some(supervisor) = self.supervisor.upgrade() else {
                 return Ok(());
             };
@@ -352,7 +383,7 @@ impl Runner {
                 Err(SupervisorError::Engine(_)) => refused(),
                 Err(error) => return Err(error.into()),
             };
-            self.plugin.tell(&self.host, &problem, thread.as_deref())?;
+            messenger.tell(&self.host, &problem, thread.as_deref())?;
         }
         Ok(())
     }
@@ -408,7 +439,7 @@ impl Runner {
     }
 
     /// Sends what is new in a conversation, if it is followed.
-    fn relay(&self, conversation: Uuid) {
+    fn relay(&self, messenger: &dyn Messenger, conversation: Uuid) {
         while let Some((colleague, author, news)) = self.news(conversation) {
             let thread = thread(colleague, None);
             for news in news {
@@ -419,11 +450,11 @@ impl Runner {
                             text,
                             thread: Some(&thread),
                         };
-                        self.plugin.send(&self.host, &message)
+                        messenger.send(&self.host, &message)
                     }
                     News::NeedsApproval => {
                         let text = needs_approval(&author);
-                        self.plugin.tell(&self.host, &text, Some(&thread))
+                        messenger.tell(&self.host, &text, Some(&thread))
                     }
                 });
             }
@@ -478,7 +509,7 @@ impl Runner {
     }
 
     /// Sends what colleagues write from now on.
-    fn send(&self, mut updates: Receiver<Update>, started: SystemTime) {
+    fn send(&self, messenger: &dyn Messenger, mut updates: Receiver<Update>, started: SystemTime) {
         // By time and author: a message may be older than one already sent, if its
         // author was slower.
         let mut seen = HashSet::new();
@@ -487,13 +518,15 @@ impl Runner {
                 Ok(_) if self.is_stopped() => return,
                 Ok(Update::General) => {}
                 Ok(Update::Mission { id }) => {
-                    self.relay(id);
+                    self.relay(messenger, id);
                     continue;
                 }
                 Ok(Update::Everything) => continue,
                 Err(RecvError::Lagged(_)) => {
                     let followed: Vec<_> = lock(&self.followed).keys().copied().collect();
-                    followed.into_iter().for_each(|id| self.relay(id));
+                    followed
+                        .into_iter()
+                        .for_each(|id| self.relay(messenger, id));
                 }
                 Err(RecvError::Closed) => return,
             }
@@ -517,7 +550,7 @@ impl Runner {
                         text: &text,
                         thread: None,
                     };
-                    self.insist(|| self.plugin.send(&self.host, &message));
+                    self.insist(|| messenger.send(&self.host, &message));
                 }
                 if self.is_stopped() {
                     return;
@@ -606,6 +639,7 @@ impl Supervisor {
             .plugins
             .all
             .iter()
+            .filter(|plugin| plugin.messenger().is_some())
             .map(|plugin| plugin.manifest().name)
             .collect();
         if names.is_empty() {
@@ -631,6 +665,7 @@ impl Supervisor {
         // Not locked while sending.
         let ready: Vec<_> = lock(&self.plugins.running)
             .values()
+            .filter(|runner| runner.plugin.messenger().is_some())
             .filter(|runner| matches!(*lock(&runner.status), PluginStatus::On { .. }))
             .cloned()
             .collect();
@@ -649,8 +684,11 @@ impl Supervisor {
         };
         let mut sent = Vec::new();
         let mut last_error = None;
-        for runner in ready {
-            match runner.plugin.send(&runner.host, &message) {
+        for runner in &ready {
+            let Some(messenger) = runner.plugin.messenger() else {
+                continue;
+            };
+            match messenger.send(&runner.host, &message) {
                 Ok(()) => sent.push(runner.host.manifest.name.clone()),
                 Err(error) => last_error = Some(error),
             }
@@ -659,6 +697,70 @@ impl Supervisor {
             Some(error) if sent.is_empty() => Err(error.to_string().into()),
             _ => Ok(format!("sent through {}", sent.join(" and "))),
         }
+    }
+}
+
+impl Supervisor {
+    /// The tools of all plugins. Colleagues only see those that are set up.
+    pub(super) fn plugin_skills(&self) -> Vec<Box<dyn Skill>> {
+        let mut skills: Vec<Box<dyn Skill>> = Vec::new();
+        for plugin in &self.plugins.all {
+            let id = plugin.manifest().id;
+            for tool in plugin.tools() {
+                skills.push(Box::new(PluginSkill {
+                    supervisor: self.itself.clone(),
+                    plugin: id.clone(),
+                    tool,
+                }));
+            }
+        }
+        skills
+    }
+}
+
+/// A tool of a plugin.
+struct PluginSkill {
+    supervisor: Weak<Supervisor>,
+    plugin: String,
+    tool: Tool,
+}
+
+impl PluginSkill {
+    /// The plugin, if it is set up.
+    fn runner(&self) -> Result<Arc<Runner>, BoxError> {
+        let supervisor = self.supervisor.upgrade().ok_or("the program is stopping")?;
+        let runner = lock(&supervisor.plugins.running).get(&self.plugin).cloned();
+        runner.ok_or_else(|| "this is not set up anymore".into())
+    }
+}
+
+impl Skill for PluginSkill {
+    fn name(&self) -> &str {
+        &self.tool.name
+    }
+
+    fn is_available(&self) -> bool {
+        self.runner().is_ok()
+    }
+
+    fn description(&self) -> &str {
+        &self.tool.description
+    }
+
+    fn requires_approval(&self) -> bool {
+        self.tool.requires_approval
+    }
+
+    fn check(&self, input: &str) -> Result<(), BoxError> {
+        let runner = self.runner()?;
+        let checked = runner.plugin.check(&self.tool.name, input);
+        checked.map_err(|error| error.to_string().into())
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, BoxError> {
+        let runner = self.runner()?;
+        let done = runner.plugin.run(&runner.host, &self.tool.name, input);
+        done.map_err(|error| error.to_string().into())
     }
 }
 
@@ -702,7 +804,16 @@ struct PluginHost {
 
 impl Host for PluginHost {
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
-        self.network.post(&self.manifest, &self.settings, url, body)
+        self.network
+            .ask(&self.manifest, &self.settings, url, Some(body))
+    }
+
+    fn get(&self, url: &str) -> Result<Answer, Problem> {
+        self.network.ask(&self.manifest, &self.settings, url, None)
+    }
+
+    fn account(&self) -> Result<String, Problem> {
+        Network::account(&self.manifest, &self.settings)
     }
 
     fn load(&self, key: &str) -> Result<Option<String>, Problem> {

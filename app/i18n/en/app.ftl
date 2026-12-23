@@ -181,6 +181,7 @@ approval = { $skill ->
     [create_file] { $name } asks to create this file:
     [replace_file] { $name } asks to change this file:
     [create_mission] { $name } suggests this new mission:
+    [add_event] { $name } asks to add this event to your calendar:
    *[other] { $name } asks to use { $skill } with this data:
 }
 approval-change-mission = { $name } suggests a new objective for "{ $mission }":
@@ -285,6 +286,8 @@ skill = { $name ->
     [pause_mission] Pause a mission
     [resume_mission] Resume a mission
     [cancel_mission] Stop a mission
+    [list_events] Check the calendar
+    [add_event] Add an event to the calendar
    *[other] { $name }
 }
 event-skill-succeeded = { $skill }: succeeded

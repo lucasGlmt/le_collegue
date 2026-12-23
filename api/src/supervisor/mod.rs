@@ -631,6 +631,7 @@ impl Supervisor {
         let mut skills = self.factory.skills(mission);
         if let Some(colleague) = mission.colleague_id() {
             skills.extend(self.notify_skill(colleague));
+            skills.extend(self.plugin_skills());
         }
         skills
     }

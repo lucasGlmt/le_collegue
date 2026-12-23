@@ -25,3 +25,19 @@ telegram-error-busy = ce bot est déjà utilisé par un autre programme
 telegram-error-slow = trop de messages envoyés à Telegram
 telegram-error-other = erreur { $status } de Telegram ({ $reason })
 telegram-error-not-linked = aucune conversation n'est reliée
+
+google-key = Clé du compte de service
+google-key-help = Le contenu du fichier JSON téléchargé depuis Google Cloud.
+google-error-key = clé invalide, collez tout le contenu du fichier JSON
+google-error-refused = clé refusée par Google
+
+calendar-description = Vos collègues consultent votre agenda et y ajoutent des événements avec votre accord.
+calendar-id = Adresse de l'agenda
+calendar-id-help = Votre adresse Gmail, pour votre agenda principal.
+calendar-ready = Accès à l'agenda « { $name } »
+calendar-read-only = Accès à l'agenda « { $name } », en lecture seule
+calendar-error-off = l'API Google Calendar n'est pas activée dans votre projet Google Cloud
+calendar-error-rights = accès refusé, vérifiez les droits de { $account } sur cet agenda
+calendar-error-not-shared = agenda introuvable, partagez-le avec { $account }
+calendar-error-slow = trop de demandes envoyées à Google
+calendar-error-other = erreur { $status } de Google ({ $reason })

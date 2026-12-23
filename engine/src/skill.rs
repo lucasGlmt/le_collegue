@@ -7,6 +7,11 @@ pub trait Skill: Send {
     /// Unique name, used by the brain to pick the skill.
     fn name(&self) -> &str;
 
+    /// Whether it can be used for now. The brain does not see it otherwise.
+    fn is_available(&self) -> bool {
+        true
+    }
+
     /// What the skill does and what input it expects, written for the brain.
     fn description(&self) -> &str;
 
@@ -43,6 +48,10 @@ pub trait Skill: Send {
 impl<S: Skill + ?Sized> Skill for Box<S> {
     fn name(&self) -> &str {
         (**self).name()
+    }
+
+    fn is_available(&self) -> bool {
+        (**self).is_available()
     }
 
     fn description(&self) -> &str {

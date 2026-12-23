@@ -7,7 +7,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 - `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort. On peut lui écrire à tout moment, ce qui le réveille
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
-- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et le connecteur Telegram
+- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram et Google Agenda
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
@@ -212,6 +212,17 @@ Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répon
 Pour écrire à un seul collègue, réponds à l'un de ses messages marqués « en privé », avec le geste « Répondre » de Telegram. Ta réponse arrive dans votre conversation privée, et la suite t'est envoyée sur Telegram jusqu'à ce que tu lui écrives depuis l'app. Un message écrit sans répondre va dans Général, donc à tous.
 
 Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
+
+### Google Agenda
+
+Tes collègues peuvent consulter ton agenda (« je suis libre quand jeudi ? ») et y ajouter des événements, avec ton accord à chaque fois. Ils y accèdent par un compte de service : un compte technique, gratuit, avec lequel tu partages l'agenda.
+
+1. Sur [Google Cloud](https://console.cloud.google.com), crée un projet, puis active [l'API Google Calendar](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com)
+2. Dans [Comptes de service](https://console.cloud.google.com/iam-admin/serviceaccounts), crée un compte, sans aucun rôle. Ouvre-le, puis Clés > Ajouter une clé > JSON : un fichier est téléchargé
+3. Dans [Google Agenda](https://calendar.google.com), ouvre les paramètres de ton agenda, puis partage-le avec l'adresse du compte (`client_email` dans le fichier). Choisis « Apporter des modifications aux événements », ou « Voir tous les détails » pour la lecture seule
+4. Dans l'app, Administration > Connecteurs > Google Calendar > « Configurer… » : ton adresse Gmail, puis tout le contenu du fichier. « Tester », puis « Enregistrer »
+
+Supprime ensuite le fichier : il donne accès à l'agenda. La clé est enregistrée dans la base du serveur. Le titre, le lieu et l'heure des événements consultés sont envoyés au fournisseur du modèle. Les collègues n'invitent personne, et ne modifient ni ne suppriment rien. Les heures sont celles du serveur (`TZ`).
 
 ### Dépenses
 

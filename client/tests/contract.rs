@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use plugins::{Host, Incoming, Manifest, Outgoing, Plugin, Problem, Telegram};
+use plugins::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Telegram};
 use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Text, Update};
 use server::Secret;
 use store::Store;
@@ -65,6 +65,12 @@ impl Plugin for FakeTelegram {
         Err(Problem(Text::untranslated("refused")))
     }
 
+    fn messenger(&self) -> Option<&dyn Messenger> {
+        Some(self)
+    }
+}
+
+impl Messenger for FakeTelegram {
     fn status(&self, host: &dyn Host) -> Result<PluginStatus, Problem> {
         host.save("is_kept", "yes")?;
         let text = Text::untranslated("ready");

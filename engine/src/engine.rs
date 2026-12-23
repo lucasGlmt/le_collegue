@@ -675,6 +675,10 @@ impl Engine {
     fn step(&mut self, now: SystemTime) {
         let missions = (self.missions)();
         let shared = self.mission.colleague_id().map(&self.shared);
+        let skills: Vec<_> = std::iter::zip(&self.skills, &self.infos)
+            .filter(|(skill, _)| skill.is_available())
+            .map(|(_, info)| info.clone())
+            .collect();
         let decision = self.brain.decide(&Context {
             now,
             colleague: self.colleague.as_ref(),
@@ -683,7 +687,7 @@ impl Engine {
             journal: &self.journal,
             memory: &self.memory,
             shared: &shared.unwrap_or_default(),
-            skills: &self.infos,
+            skills: &skills,
             min_sleep: self.limits.min_sleep,
         });
 

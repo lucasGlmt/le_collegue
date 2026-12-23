@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::i18n::{problem, text};
-use crate::{Host, Incoming, Manifest, Outgoing, Plugin, Problem, Setting};
+use crate::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Setting};
 
 /// How long Telegram waits for messages before answering, in seconds.
 const WAIT: u64 = 25;
@@ -199,6 +199,7 @@ impl Plugin for Telegram {
                 help: text!("telegram-key-help"),
                 kind: SettingKind::Secret,
             }],
+            google: None,
         }
     }
 
@@ -211,6 +212,12 @@ impl Plugin for Telegram {
         Ok(text!("telegram-tested", bot = bot.as_str()))
     }
 
+    fn messenger(&self) -> Option<&dyn Messenger> {
+        Some(self)
+    }
+}
+
+impl Messenger for Telegram {
     fn status(&self, host: &dyn Host) -> Result<PluginStatus, Problem> {
         let bot = match host.load(BOT)? {
             Some(bot) => bot,
@@ -340,6 +347,14 @@ mod tests {
     }
 
     impl Host for Fake {
+        fn get(&self, url: &str) -> Result<Answer, Problem> {
+            panic!("{url}")
+        }
+
+        fn account(&self) -> Result<String, Problem> {
+            panic!("it has none")
+        }
+
         fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
             let method = url
                 .strip_prefix("https://api.telegram.org/bot{token}/")

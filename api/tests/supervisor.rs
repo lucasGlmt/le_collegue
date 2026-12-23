@@ -1134,6 +1134,12 @@ impl plugins::Plugin for Pipe {
         Ok(Text::untranslated("tested"))
     }
 
+    fn messenger(&self) -> Option<&dyn plugins::Messenger> {
+        Some(self)
+    }
+}
+
+impl plugins::Messenger for Pipe {
     fn status(&self, _: &dyn plugins::Host) -> Result<PluginStatus, plugins::Problem> {
         Ok(PluginStatus::On {
             text: Text::untranslated("on"),
@@ -1199,6 +1205,20 @@ impl AgentFactory for Pipe {
                             input: text.replace("notify ", ""),
                         }
                     }
+                    Some(Event::HumanSaid { text, .. }) if text.starts_with("write") => {
+                        Decision::UseSkill {
+                            skill: "write_diary".into(),
+                            input: text.replace("write ", ""),
+                        }
+                    }
+                    Some(Event::HumanSaid { text, channel }) if text == "tools?" => Decision::Say {
+                        text: context
+                            .skills
+                            .iter()
+                            .any(|skill| skill.name == "write_diary")
+                            .to_string(),
+                        channel: *channel,
+                    },
                     Some(Event::HumanSaid { text, channel }) => Decision::Say {
                         text: format!("re {text}"),
                         channel: *channel,
@@ -1215,7 +1235,47 @@ impl AgentFactory for Pipe {
     }
 
     fn plugins(&self) -> Vec<Arc<dyn plugins::Plugin>> {
-        vec![Arc::new(self.clone())]
+        vec![Arc::new(self.clone()), Arc::new(Diary)]
+    }
+}
+
+/// Gives a tool, that writes what it is asked.
+struct Diary;
+
+impl plugins::Plugin for Diary {
+    fn manifest(&self) -> plugins::Manifest {
+        plugins::Manifest {
+            id: "diary".into(),
+            ..plugins::Telegram.manifest()
+        }
+    }
+
+    fn test(&self, _: &dyn plugins::Host) -> Result<Text, plugins::Problem> {
+        Ok(Text::untranslated("ready"))
+    }
+
+    fn tools(&self) -> Vec<plugins::Tool> {
+        vec![plugins::Tool {
+            name: "write_diary".into(),
+            description: String::new(),
+            requires_approval: true,
+        }]
+    }
+
+    fn check(&self, _: &str, input: &str) -> Result<(), plugins::Problem> {
+        match input {
+            "nonsense" => Err(plugins::Problem(Text::untranslated("unreadable"))),
+            _ => Ok(()),
+        }
+    }
+
+    fn run(
+        &self,
+        _: &dyn plugins::Host,
+        tool: &str,
+        input: &str,
+    ) -> Result<String, plugins::Problem> {
+        Ok(format!("{tool}: {input}"))
     }
 }
 
@@ -1333,6 +1393,56 @@ fn colleagues_notify_the_human_once_a_plugin_is_linked() {
     supervisor.delete_colleague(ada.colleague.id()).unwrap();
     hear("reply Still there?");
     assert!(sent(5)[4].starts_with("-: Message not delivered"));
+}
+
+#[test]
+fn colleagues_use_the_tools_of_plugins_once_set_up() {
+    let database = Database::new();
+    let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let id = ada.conversation.overview.mission.id();
+    let last = |text: &str| {
+        let from = supervisor.mission(id).unwrap().overview.journal_len;
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        // What follows the message.
+        eventually(|| supervisor.journal(id, from + 1, 1).unwrap().pop()).event
+    };
+    let sees_it = || match last("tools?") {
+        Event::AgentSaid { text, .. } => text == "true",
+        event => panic!("{event:?}"),
+    };
+    assert!(!sees_it());
+    assert!(matches!(last("write hello"), Event::SkillFailed { .. }));
+
+    let settings = [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("diary", settings).unwrap();
+    assert!(sees_it());
+    assert!(
+        matches!(last("write nonsense"), Event::SkillFailed { error, .. } if error == "unreadable")
+    );
+    assert!(matches!(
+        last("write hello"),
+        Event::ApprovalRequested { .. }
+    ));
+    let request = wait_for(&supervisor, id, is_awaiting_approval)
+        .pending_request()
+        .unwrap();
+    supervisor.act(id, Action::Approve { request }).unwrap();
+    eventually(|| {
+        let journal = supervisor.journal(id, request, 10).unwrap();
+        let is_done = |event: &Event| matches!(event, Event::SkillSucceeded { output, .. } if output == "write_diary: hello");
+        journal
+            .iter()
+            .any(|entry| is_done(&entry.event))
+            .then_some(())
+    });
+
+    supervisor.remove_plugin("diary").unwrap();
+    assert!(!sees_it());
 }
 
 #[test]

@@ -847,6 +847,35 @@ mod tests {
         assert!(is_off());
     }
 
+    #[gpui::test]
+    fn a_key_on_several_lines_is_pasted_whole(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "administration");
+        scroll_down(cx);
+        click(cx, "set-up-1");
+        let command = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let key = "{\n  \"client_email\": \"ada@example.com\",\n  \"private_key\": \"a\\nb\"\n}\n";
+        // The other field can't be copied.
+        click(cx, "setting-calendar");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(key.into()));
+        cx.simulate_keystrokes(&format!("{command}-v"));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("nothing".into()));
+        cx.simulate_keystrokes(&format!("{command}-a {command}-c"));
+        let pasted = cx.read_from_clipboard().unwrap().text().unwrap();
+        let without_spaces = |text: &str| text.split_whitespace().collect::<String>();
+        assert_eq!(without_spaces(&pasted), without_spaces(key));
+
+        click(cx, "setting-key");
+        cx.simulate_input("{}");
+        click(cx, "save-plugin");
+        let status = demo.administration().unwrap().plugins[1].status.clone();
+        assert!(matches!(status, protocol::PluginStatus::On { .. }));
+    }
+
     /// Shows the end of the administration.
     fn scroll_down(cx: &mut VisualTestContext) {
         let position = cx.debug_bounds("cap-0").unwrap().center();
