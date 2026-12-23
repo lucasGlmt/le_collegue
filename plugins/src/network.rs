@@ -3,16 +3,26 @@ use std::time::Duration;
 
 use serde_json::Value;
 use url::{Host, Url};
+use uuid::Uuid;
 
 use crate::google::{Key, Tokens};
 use crate::i18n::problem;
-use crate::{Answer, Manifest, Problem};
+use crate::{Answer, File, Manifest, Problem};
 
 /// Longer than what plugins wait for.
 const TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Size of the biggest answer, in bytes.
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
+
+/// What is sent with a request.
+#[derive(Debug, Clone, Copy)]
+pub enum Body<'a> {
+    /// JSON.
+    Json(&'a Value),
+    /// The fields of a form, then its file.
+    Form(&'a [(&'a str, &'a str)], &'a File),
+}
 
 /// Reaches sites on behalf of plugins.
 #[derive(Clone)]
@@ -41,8 +51,8 @@ impl Default for Network {
 }
 
 impl Network {
-    /// Does [`Host::post`](crate::Host::post) for a plugin with these settings, or
-    /// [`Host::get`](crate::Host::get) without a body.
+    /// Does [`Host::post`](crate::Host::post) or [`Host::upload`](crate::Host::upload)
+    /// for a plugin with these settings, or [`Host::get`](crate::Host::get) without a body.
     ///
     /// # Errors
     ///
@@ -52,7 +62,7 @@ impl Network {
         manifest: &Manifest,
         settings: &BTreeMap<String, String>,
         url: &str,
-        body: Option<&Value>,
+        body: Option<Body<'_>>,
     ) -> Result<Answer, Problem> {
         let (host, url) = address(manifest, settings, url)?;
         let google = manifest.google.as_ref();
@@ -72,7 +82,15 @@ impl Network {
                 if let Some(token) = token {
                     request = request.header("authorization", token);
                 }
-                request.send_json(body)
+                match body {
+                    Body::Json(body) => request.send_json(body),
+                    Body::Form(fields, file) => {
+                        let boundary = Uuid::new_v4().simple().to_string();
+                        let kind = format!("multipart/form-data; boundary={boundary}");
+                        let content = form(fields, file, &boundary);
+                        request.header("content-type", kind).send(&content)
+                    }
+                }
             }
             None => {
                 let request = self.agent.get(url.as_str());
@@ -110,6 +128,27 @@ impl Network {
         let name = manifest.google.as_ref().map_or("", |google| &google.key);
         Ok(Key::parse(key(settings, name))?.client_email)
     }
+}
+
+/// Writes a form. The boundary must not be in what it holds.
+fn form(fields: &[(&str, &str)], file: &File, boundary: &str) -> Vec<u8> {
+    let mut form = String::new();
+    for (name, value) in fields {
+        form.push_str(&format!(
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    let File {
+        field, name, kind, ..
+    } = file;
+    form.push_str(&format!(
+        "--{boundary}\r\ncontent-disposition: form-data; name=\"{field}\"; \
+         filename=\"{name}\"\r\ncontent-type: {kind}\r\n\r\n"
+    ));
+    let mut form = form.into_bytes();
+    form.extend_from_slice(&file.content);
+    form.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    form
 }
 
 fn key<'a>(settings: &'a BTreeMap<String, String>, name: &str) -> &'a str {
@@ -199,7 +238,7 @@ mod tests {
     use serde_json::json;
 
     use super::Network;
-    use crate::{Plugin, Prometheus, Telegram};
+    use crate::{File, Plugin, Prometheus, Telegram};
 
     fn address(url: &str, token: &str) -> Result<String, String> {
         let settings = [("token".to_owned(), token.to_owned())].into();
@@ -257,6 +296,22 @@ mod tests {
         ] {
             assert!(address(site, wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn forms_hold_fields_then_a_file() {
+        let file = File {
+            field: "photo",
+            name: "a.png",
+            kind: "image/png",
+            content: vec![0, 255],
+        };
+        let form = super::form(&[("chat_id", "7"), ("caption", "é")], &file, "b");
+        let expected = b"--b\r\ncontent-disposition: form-data; name=\"chat_id\"\r\n\r\n7\r\n\
+            --b\r\ncontent-disposition: form-data; name=\"caption\"\r\n\r\n\xc3\xa9\r\n\
+            --b\r\ncontent-disposition: form-data; name=\"photo\"; filename=\"a.png\"\r\n\
+            content-type: image/png\r\n\r\n\x00\xff\r\n--b--\r\n";
+        assert_eq!(form, expected);
     }
 
     #[test]

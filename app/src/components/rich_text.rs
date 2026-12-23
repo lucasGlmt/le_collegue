@@ -1,6 +1,10 @@
 use std::sync::Arc;
 
-use gpui::{ElementId, ImageSource, IntoElement, SharedString, StyleRefinement, Styled, Window};
+use chart::Chart;
+use gpui::{
+    App, ElementId, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StyleRefinement, Styled, Window, div, img, px,
+};
 use gpui_component::text::markdown_ast::Node;
 use gpui_component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView, TextViewStyle,
@@ -23,7 +27,8 @@ pub fn rich_text(id: ElementId, text: &str) -> impl IntoElement + use<> {
         .markdown_extensions(
             MarkdownExtensions::default()
                 .raw_html(false)
-                .plugin(ImageNames),
+                .plugin(ImageNames)
+                .plugin(Charts),
         )
         // Those that the plugin would miss.
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
@@ -56,6 +61,43 @@ impl MarkdownPlugin for ImageNames {
             name => tr!("image", name = name),
         };
         Some(MarkdownNode::new("image-name", ()).text(text))
+    }
+}
+
+/// Draws charts instead of showing their data.
+struct Charts;
+
+impl MarkdownPlugin for Charts {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &'static str {
+        "chart"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Code(code) = node else {
+            return None;
+        };
+        if code.lang.as_deref() != Some("chart") {
+            return None;
+        }
+        let chart = Chart::parse(&code.value).ok()?;
+        let image = Image::from_bytes(ImageFormat::Png, chart.png().ok()?);
+        Some(MarkdownNode::new("chart", Arc::new(image)).text(chart.title))
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let image = node.data::<Arc<Image>>().cloned();
+        // The image alone would take its own height once loaded.
+        let frame = div()
+            .debug_selector(|| "chart".into())
+            .relative()
+            .w_full()
+            .aspect_ratio(chart::WIDTH / chart::HEIGHT)
+            .children(image.map(|image| img(image).absolute().inset_0().size_full()));
+        div().w(px(chart::WIDTH)).max_w_full().child(frame)
     }
 }
 

@@ -26,7 +26,7 @@ use protocol::{PluginStatus, SettingKind, Text};
 use serde_json::Value;
 
 pub use calendar::Calendar;
-pub use network::Network;
+pub use network::{Body, Network};
 pub use prometheus::Prometheus;
 pub use telegram::Telegram;
 
@@ -269,6 +269,13 @@ pub trait Host {
     /// answer is not an error.
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem>;
 
+    /// Same as [`post`](Self::post), with a form that holds a file.
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn upload(&self, url: &str, fields: &[(&str, &str)], file: &File) -> Result<Answer, Problem>;
+
     /// The address of the account that signs requests, see [`Manifest::google`].
     ///
     /// # Errors
@@ -289,6 +296,19 @@ pub trait Host {
     ///
     /// If it can't be saved, or the plugin was stopped meanwhile.
     fn save(&self, key: &str, value: &str) -> Result<(), Problem>;
+}
+
+/// What is sent to a site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    /// The field of the form that holds it.
+    pub field: &'static str,
+    /// Its name.
+    pub name: &'static str,
+    /// What it is, such as `image/png`.
+    pub kind: &'static str,
+    /// What it holds.
+    pub content: Vec<u8>,
 }
 
 /// What a site answers.

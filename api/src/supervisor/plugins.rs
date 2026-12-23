@@ -15,7 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use ::plugins::{
-    Answer, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem, Signal, Tool,
+    Answer, Body, File, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem,
+    Signal, Tool,
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
 use protocol::{PluginSetting, PluginStatus, Text, Update};
@@ -968,6 +969,12 @@ struct PluginHost {
 
 impl Host for PluginHost {
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
+        self.network
+            .ask(&self.manifest, &self.settings, url, Some(Body::Json(body)))
+    }
+
+    fn upload(&self, url: &str, fields: &[(&str, &str)], file: &File) -> Result<Answer, Problem> {
+        let body = Body::Form(fields, file);
         self.network
             .ask(&self.manifest, &self.settings, url, Some(body))
     }

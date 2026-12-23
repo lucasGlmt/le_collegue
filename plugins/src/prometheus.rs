@@ -576,7 +576,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::Answer;
+    use crate::{Answer, File};
 
     /// Answers by the start of the path.
     struct Fake {
@@ -608,6 +608,10 @@ mod tests {
 
         fn post(&self, _: &str, _: &Value) -> Result<Answer, Problem> {
             panic!("only reads")
+        }
+
+        fn upload(&self, _: &str, _: &[(&str, &str)], _: &File) -> Result<Answer, Problem> {
+            panic!("nothing is uploaded")
         }
 
         fn account(&self) -> Result<String, Problem> {

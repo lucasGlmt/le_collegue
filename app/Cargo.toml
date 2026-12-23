@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+chart = { path = "../chart" }
 async-channel = "2.5.0"
 client = { path = "../client" }
 dirs = "6.0.0"

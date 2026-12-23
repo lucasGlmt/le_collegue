@@ -143,7 +143,13 @@ impl Demo {
 
         let conversation = &mut world.members[1].conversation;
         conversation.hear("Tu as fini le bilan des ventes ?", Channel::Private);
-        conversation.say("Presque : il me manque les chiffres de décembre. Tu les as ?");
+        conversation.say(
+            "Presque : il me manque les chiffres de décembre. Tu les as ?\n\n\
+             ```chart\n{\"type\": \"bar\", \"title\": \"Ventes du semestre\", \"unit\": \"€\", \
+             \"labels\": [\"Juil.\", \"Août\", \"Sept.\", \"Oct.\", \"Nov.\", \"Déc.\"], \
+             \"series\": [{\"name\": \"2025\", \"values\": [8200, 5100, 9400, 9900, 11200, 14800]}, \
+             {\"name\": \"2026\", \"values\": [9100, 5600, 10300, 12050, 13400, null]}]}\n```",
+        );
         conversation.idle();
 
         let mission = world.add(ada, "Surveille ma boîte mail et prépare des réponses");

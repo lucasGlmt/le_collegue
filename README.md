@@ -18,6 +18,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
   - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse.
 - `server` : ce dont l'API a besoin pour être servie sans risque : jeton, adresse d'écoute, noms de domaine acceptés
 - `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients
+- `chart` : les graphiques des messages, dessinés de la même façon dans l'app et sur Telegram, avec la police [Inter](chart/fonts/Inter-LICENSE)
 - `client` : de quoi appeler l'API en Rust, et une fausse API (`Demo`) aux données inventées
 - `app` : l'app de bureau, en gpui
 
@@ -211,7 +212,7 @@ Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répon
 
 Pour écrire à un seul collègue, réponds à l'un de ses messages marqués « en privé », avec le geste « Répondre » de Telegram. Ta réponse arrive dans votre conversation privée, et la suite t'est envoyée sur Telegram jusqu'à ce que tu écrives depuis l'app. Un message écrit sans répondre va dans Général, donc à tous.
 
-Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
+Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Les graphiques y sont envoyés en images. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
 
 ### Google Agenda
 
@@ -228,7 +229,7 @@ Supprime ensuite le fichier : il donne accès à l'agenda. La clé est enregistr
 
 Tes collègues peuvent chercher une métrique, l'interroger en PromQL et consulter les alertes, sans rien pouvoir modifier. Dans l'app, Administration > Connecteurs > Prometheus > « Configurer… » : son adresse, telle que le serveur du Collègue la voit, comme `http://10.0.0.1:9090`. Si les deux tournent dans des conteneurs du même réseau Docker, c'est `http://prometheus:9090`. Les mots de passe ne sont pas pris en charge.
 
-- « Chaque matin à 9 h, résume l'utilisation de mon logiciel »
+- « Chaque matin à 9 h, résume l'utilisation de mon logiciel, avec un graphique »
 - « Quand une alerte se déclenche, cherche la cause et préviens-moi »
 
 Les seuils restent dans Prometheus : sans [règles d'alerte](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/), aucun réveil. Alertmanager n'est pas nécessaire. Les métriques consultées sont envoyées au fournisseur du modèle.

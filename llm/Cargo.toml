@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+chart = { path = "../chart" }
 engine = { path = "../engine" }
 jiff = "1.1.1"
 serde = { version = "1.0.230", features = ["derive"] }

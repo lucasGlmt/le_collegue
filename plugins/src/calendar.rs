@@ -502,6 +502,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::File;
 
     struct Fake {
         answer: Answer,
@@ -525,6 +526,10 @@ mod tests {
         fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
             self.asked.borrow_mut().push((url.into(), body.clone()));
             Ok(self.answer.clone())
+        }
+
+        fn upload(&self, _: &str, _: &[(&str, &str)], _: &File) -> Result<Answer, Problem> {
+            panic!("nothing is uploaded")
         }
 
         fn account(&self) -> Result<String, Problem> {

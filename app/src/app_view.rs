@@ -625,6 +625,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn charts_are_drawn_in_messages(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        click(cx, "channel-2");
+        assert!(cx.debug_bounds("chart").is_none());
+        click(cx, "channel-1");
+        let chart = cx.debug_bounds("chart").unwrap().size;
+        let ratio = chart.width / chart.height;
+        assert!(
+            (ratio - chart::WIDTH / chart::HEIGHT).abs() < 0.02,
+            "{chart:?}"
+        );
+    }
+
+    #[gpui::test]
     fn replies_are_seen_coming(cx: &mut TestAppContext) {
         let (_, _, cx) = open_app(cx);
         let mut is_replying = |channel| {
