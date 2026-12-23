@@ -606,6 +606,16 @@ impl Supervisor {
                     min_sleep: MIN_SLEEP,
                     ..Limits::default()
                 });
+        } else {
+            let store = Arc::clone(&self.store);
+            engine = engine.with_shared_memory(move |colleague| {
+                lock(&store)
+                    .colleague_notes(colleague)
+                    .unwrap_or_else(|error| {
+                        tracing::error!(%error, "can't read what a colleague knows");
+                        Memory::default()
+                    })
+            });
         }
         for skill in skills {
             engine = engine

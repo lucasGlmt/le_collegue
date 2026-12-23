@@ -4,6 +4,7 @@ mod app_view;
 mod colleague_form;
 mod components;
 mod labels;
+mod memory_dialog;
 mod route;
 mod screens;
 mod state;

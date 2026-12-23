@@ -101,6 +101,16 @@ impl Demo {
         world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
 
         let conversation = &mut world.members[0].conversation;
+        conversation.note(
+            "Style des mails",
+            "Des mails courts, qui vont droit au but. Signer « Lucie ».",
+            Author::Agent,
+        );
+        conversation.note(
+            "Disponibilités",
+            "Jamais de rendez-vous avant 10 h ni le vendredi après-midi.",
+            Author::Human,
+        );
         conversation.hear(
             "Salut Ada, surveille mes mails et réponds pour jeudi",
             Channel::Private,

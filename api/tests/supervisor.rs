@@ -949,3 +949,65 @@ fn colleague_is_deleted_while_it_creates_a_mission() {
     let is_orphan = |view: &MissionView| view.overview.mission.colleague_id().is_none();
     assert!(missions.iter().all(is_orphan));
 }
+
+/// Notes what the human writes. A mission says what it knows when requested.
+fn remember(context: &Context<'_>) -> Decision {
+    let last = context.journal.last().map(|entry| &entry.event);
+    let known = || context.shared.iter().map(|(_, note)| note.text.as_str());
+    match last {
+        Some(Event::HumanSaid { text, .. }) if context.mission.is_conversation() => {
+            Decision::SaveNote {
+                title: "Style".into(),
+                text: text.clone(),
+            }
+        }
+        Some(Event::HumanSaid { .. }) => Decision::Say {
+            text: format!("I know: {}", known().collect::<Vec<_>>().join(", ")),
+            channel: Channel::Private,
+        },
+        _ if context.mission.is_conversation() => Decision::Wait,
+        _ => sleep(context),
+    }
+}
+
+#[test]
+fn missions_know_what_their_colleague_was_told() {
+    let database = Database::new();
+    let supervisor = database.start(remember);
+    let mission = activate(&supervisor);
+    let ada = supervisor.colleagues().unwrap().remove(0);
+    let bob = supervisor.create_colleague("Bob", "").unwrap();
+    let talk = |view: &api::ColleagueView| view.conversation.overview.mission.id();
+    let ask = || {
+        let from = supervisor.mission(mission).unwrap().overview.journal_len;
+        tell(&supervisor, mission, "What do you know?");
+        let journal = supervisor.journal(mission, from, 100).unwrap();
+        let said = journal.into_iter().find_map(|entry| match entry.event {
+            Event::AgentSaid { text, .. } => Some(text),
+            _ => None,
+        });
+        said.unwrap()
+    };
+    wait_for(&supervisor, mission, is_sleeping);
+    assert_eq!(ask(), "I know: ");
+    tell(&supervisor, talk(&ada), "Be brief");
+    tell(&supervisor, talk(&bob), "Be formal");
+    assert_eq!(ask(), "I know: Be brief");
+
+    // What the human corrects is known at once.
+    let note = Action::SaveNote {
+        title: "Style".into(),
+        text: "Be very brief".into(),
+    };
+    supervisor.act(talk(&ada), note).unwrap();
+    assert_eq!(ask(), "I know: Be very brief");
+    let note = Action::DeleteNote {
+        title: "Style".into(),
+    };
+    supervisor.act(talk(&ada), note).unwrap();
+    assert_eq!(ask(), "I know: ");
+
+    let bob_id = bob.colleague.id();
+    supervisor.assign(mission, Some(bob_id)).unwrap();
+    assert_eq!(ask(), "I know: Be formal");
+}

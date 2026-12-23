@@ -304,10 +304,11 @@ impl Render for MissionScreen {
             .on_click(cx.listener(|this, _, _, cx| cx.emit(Navigate(this.back))));
 
         let place = match self.back {
-            Route::Channel(_) => "Journal et notes",
+            Route::Channel(_) => "Journal",
             _ => "Mission",
         };
 
+        let is_conversation = matches!(self.back, Route::Channel(_));
         let state = self.state.read(cx);
         let error = state.error().map(error_alert);
         let is_loading = state.details().is_none() && error.is_none();
@@ -316,7 +317,8 @@ impl Render for MissionScreen {
                 .gap_6()
                 .child(self.header(&details.mission, cx))
                 .children(self.request(&details.mission, cx))
-                .children((!details.notes.is_empty()).then(|| {
+                // Those of a conversation have their own dialog.
+                .children((!is_conversation && !details.notes.is_empty()).then(|| {
                     v_flex()
                         .gap_3()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Notes"))

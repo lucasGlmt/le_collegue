@@ -53,6 +53,10 @@ pub struct Context<'a> {
     pub journal: &'a [Entry],
     /// The notes to keep in mind.
     pub memory: &'a Memory,
+    /// In a mission, the notes of the conversation with its colleague: what it
+    /// knows about the human, whatever the mission. They can't be changed from
+    /// there.
+    pub shared: &'a Memory,
     /// The skills that can be used.
     pub skills: &'a [SkillInfo],
     /// Shortest sleep allowed: a shorter one is extended.

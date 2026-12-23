@@ -5,7 +5,9 @@ use client::Error;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use protocol::{Action, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Report, State};
+use protocol::{
+    Action, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Note, Report, State,
+};
 use uuid::Uuid;
 
 pub fn status(status: MissionStatus) -> &'static str {
@@ -228,6 +230,29 @@ pub fn error(error: &Error) -> String {
 }
 
 pub const WRITE: &str = "Écris un message";
+
+pub const MEMORY_HELP: &str = "Pris en compte dans votre conversation et dans toutes ses missions. Ce que tu lui dis de durable s'ajoute tout seul.";
+
+pub fn knows_nothing(name: &str) -> String {
+    format!("Rien pour l'instant. Dis à {name} ce qui compte pour toi, ou ajoute-le ici.")
+}
+
+pub fn note_help(name: &str) -> String {
+    format!("{name} suivra ce que tu écris ici, sans pouvoir le changer.")
+}
+
+/// Who wrote a note of a colleague, and when.
+pub fn remembered(note: &Note, name: &str) -> String {
+    let time = time(note.updated_at);
+    match note.author {
+        Author::Agent => format!("Noté par {name} le {time}"),
+        Author::Human => format!("Écrit par toi le {time}"),
+    }
+}
+
+pub fn too_long(what: &str, max: usize) -> String {
+    format!("{what} est trop long : {max} caractères au maximum.")
+}
 
 pub const INSTRUCTIONS_EXAMPLE: &str = "Tu es comptable. Vérifie chaque chiffre deux fois.";
 

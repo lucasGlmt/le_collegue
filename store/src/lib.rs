@@ -351,6 +351,27 @@ impl Store {
         notes(&self.connection, &mission_id.to_string())
     }
 
+    /// The notes of the conversation with a colleague: what it knows whatever its
+    /// missions. Empty if it is not stored.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn colleague_notes(&self, colleague_id: Uuid) -> Result<Memory, StoreError> {
+        let conversation: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT id FROM missions WHERE colleague_id = ?1 AND is_conversation = 1",
+                [colleague_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match conversation {
+            Some(id) => notes(&self.connection, &id),
+            None => Ok(Memory::default()),
+        }
+    }
+
     /// Saves what the human wrote to all colleagues. This does not give it to
     /// them.
     ///

@@ -468,6 +468,59 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_a_colleague_knows_is_changed(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let id = demo.colleagues().unwrap()[0].conversation.id;
+        let notes = || {
+            let notes = demo.notes(id).unwrap().into_iter();
+            notes
+                .map(|note| (note.title, note.text))
+                .collect::<Vec<_>>()
+        };
+        let before = notes();
+        assert_eq!(before.len(), 2);
+        click(cx, "channel-0");
+        click(cx, "actions");
+        click(cx, "memory");
+
+        click(cx, "add-note");
+        cx.simulate_input("Ville");
+        click(cx, "note-text");
+        cx.simulate_input("Lyon");
+        click(cx, "cancel-note");
+        assert_eq!(notes(), before);
+        click(cx, "add-note");
+        cx.simulate_input("Ville");
+        click(cx, "note-text");
+        cx.simulate_input("Lille");
+        click(cx, "save-note");
+        assert_eq!(notes()[2], ("Ville".into(), "Lille".into()));
+
+        // One is not replaced by mistake.
+        click(cx, "add-note");
+        cx.simulate_input("Ville");
+        click(cx, "note-text");
+        cx.simulate_input("Paris");
+        click(cx, "save-note");
+        assert_eq!(notes()[2].1, "Lille");
+        click(cx, "cancel-note");
+
+        click(cx, "edit-note-2");
+        cx.simulate_input("Oui, ");
+        click(cx, "save-note");
+        assert_eq!(notes()[2].1.replace("Oui,", "").trim(), "Lille");
+
+        click(cx, "delete-note-2");
+        click(cx, "cancel");
+        assert_eq!(notes().len(), 3);
+        click(cx, "delete-note-2");
+        click(cx, "confirm");
+        assert_eq!(notes(), before);
+        // The dialog is still open.
+        assert!(cx.debug_bounds("add-note").is_some());
+    }
+
+    #[gpui::test]
     fn messages_are_read_once_seen(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         let unread = || {

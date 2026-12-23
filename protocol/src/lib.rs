@@ -45,6 +45,13 @@ pub struct NewColleague {
 /// Longest instructions, in characters.
 pub const MAX_INSTRUCTIONS: usize = 4_000;
 
+/// Most notes that an agent keeps in mind.
+pub const MAX_NOTES: usize = 20;
+/// Longest title of a note, in characters.
+pub const MAX_NOTE_TITLE: usize = 80;
+/// Longest text of a note, in characters.
+pub const MAX_NOTE_TEXT: usize = 1_000;
+
 /// The role of a colleague and how to behave, in its conversation and all its
 /// missions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

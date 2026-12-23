@@ -24,12 +24,15 @@ use crate::components::{
     Arrival, Message, confirm, entrance, error_alert, message, presence, raw_text, toast,
     toast_error, toast_warning, top_bar,
 };
+use crate::memory_dialog::MemoryDialog;
 use crate::route::{Navigate, Route};
 use crate::state::{Line, Live, Missions, Notice, Place, Thread, Unsent};
 use crate::{labels, theme as colors};
 
 /// A channel, where the human writes to one or all colleagues.
 pub struct ChannelScreen {
+    api: Arc<dyn Api>,
+    live: Entity<Live>,
     thread: Entity<Thread>,
     /// Knows the names of colleagues.
     missions: Entity<Missions>,
@@ -57,7 +60,7 @@ impl ChannelScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let thread = cx.new(|cx| Thread::new(api, live, place, cx));
+        let thread = cx.new(|cx| Thread::new(Arc::clone(&api), live, place, cx));
         cx.observe_in(&thread, window, |this, _, window, cx| {
             this.show_lines(cx);
             this.mark_read(window, cx);
@@ -97,6 +100,8 @@ impl ChannelScreen {
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
         Self {
+            api,
+            live: live.clone(),
             thread,
             missions,
             draft,
@@ -309,12 +314,17 @@ impl ChannelScreen {
                         },
                     ))
                     .item(item(
-                        "journal",
-                        "Journal et notes",
-                        |_, place, _, id, _, cx| {
-                            cx.emit(Navigate(Route::Conversation { id, place }));
+                        "memory",
+                        "Mémoire",
+                        |this, place, _, id, window, cx| {
+                            let name = channel_name(place, &this.missions, cx).to_string();
+                            let api = Arc::clone(&this.api);
+                            MemoryDialog::open(api, &this.live, id, name, window, cx);
                         },
                     ))
+                    .item(item("journal", "Journal", |_, place, _, id, _, cx| {
+                        cx.emit(Navigate(Route::Conversation { id, place }));
+                    }))
                     .separator()
                     .item(item(
                         "delete",

@@ -20,6 +20,11 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
 }
 
 const _: () = assert!(protocol::MAX_INSTRUCTIONS == engine::MAX_INSTRUCTIONS);
+const _: () = assert!(
+    protocol::MAX_NOTES == engine::memory::MAX_NOTES
+        && protocol::MAX_NOTE_TITLE == engine::memory::MAX_TITLE
+        && protocol::MAX_NOTE_TEXT == engine::memory::MAX_TEXT
+);
 
 fn describe(view: ColleagueView) -> Colleague {
     Colleague {

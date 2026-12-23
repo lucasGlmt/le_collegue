@@ -131,6 +131,8 @@ pub struct Engine {
     colleague: Option<Colleague>,
     /// Lists the other missions of the colleague.
     missions: Box<dyn Fn() -> Vec<MissionBrief> + Send>,
+    /// Reads what a colleague knows, whatever the mission.
+    shared: Box<dyn Fn(Uuid) -> Memory + Send>,
     brain: Box<dyn Brain>,
     skills: Vec<Box<dyn Skill>>,
     /// Same order as `skills`. Read once, so that a skill can't change its name
@@ -178,6 +180,7 @@ impl Engine {
             mission,
             colleague: None,
             missions: Box::new(Vec::new),
+            shared: Box::new(|_| Memory::default()),
             brain: Box::new(brain),
             skills: Vec::new(),
             infos: Vec::new(),
@@ -221,6 +224,15 @@ impl Engine {
         missions: impl Fn() -> Vec<MissionBrief> + Send + 'static,
     ) -> Self {
         self.missions = Box::new(missions);
+        self
+    }
+
+    /// Lets the agent see what its colleague knows whatever the mission: the notes
+    /// of its conversation, read before each decision. `shared` is given the id
+    /// of the colleague, which may change. Meant for missions, not for
+    /// conversations.
+    pub fn with_shared_memory(mut self, shared: impl Fn(Uuid) -> Memory + Send + 'static) -> Self {
+        self.shared = Box::new(shared);
         self
     }
 
@@ -621,6 +633,7 @@ impl Engine {
     /// Asks the brain for one decision and applies it.
     fn step(&mut self, now: SystemTime) {
         let missions = (self.missions)();
+        let shared = self.mission.colleague_id().map(&self.shared);
         let decision = self.brain.decide(&Context {
             now,
             colleague: self.colleague.as_ref(),
@@ -628,6 +641,7 @@ impl Engine {
             missions: &missions,
             journal: &self.journal,
             memory: &self.memory,
+            shared: &shared.unwrap_or_default(),
             skills: &self.infos,
             min_sleep: self.limits.min_sleep,
         });
