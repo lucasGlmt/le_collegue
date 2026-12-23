@@ -15,6 +15,7 @@ mod calendar;
 mod google;
 mod i18n;
 mod network;
+mod rich;
 mod telegram;
 
 use std::error::Error;

@@ -10,6 +10,7 @@ base64 = "0.22.1"
 i18n-embed = { version = "0.16.0", features = ["fluent-system", "rust-embed"] }
 i18n-embed-fl = "0.10.1"
 jiff = { version = "1.1.1", features = ["serde"] }
+markdown = "1.0.0"
 protocol = { path = "../protocol" }
 rust-embed = { version = "8.14.0", features = ["debug-embed"] }
 serde = { version = "1.0.230", features = ["derive"] }

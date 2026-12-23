@@ -5443,6 +5443,7 @@ dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
  "jiff 1.1.1",
+ "markdown",
  "protocol",
  "rust-embed",
  "serde",

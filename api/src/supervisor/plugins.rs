@@ -716,8 +716,8 @@ impl Supervisor {
             description: format!(
                 "Sends a message to the human on their phone, through {}. Use it when they ask to \
                  be notified or told there, or if something can't wait for them to open the app. \
-                 The input is the message, in plain text without Markdown: it must be clear on \
-                 its own. Your name is added to it. If they reply there, you get it in your \
+                 The input is the message, clear on its own. Simple Markdown is shown: bold, \
+                 lists, links, but no tables. Your name is added to it. If they reply there, you get it in your \
                  private conversation with them, and what you write in it is sent there too.",
                 names.join(" or ")
             ),
