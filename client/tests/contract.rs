@@ -142,6 +142,14 @@ fn check_channels(api: &dyn Api) {
     assert!(api.missions().unwrap().is_empty());
     assert!(api.general().unwrap().is_empty());
 
+    // Nobody has written yet, but this must be accepted.
+    let now = jiff::Timestamp::now();
+    assert_eq!((ada.unread, api.general_unread().unwrap()), (0, 0));
+    api.mark_general_read(now).unwrap();
+    api.mark_read(ada.id, now).unwrap();
+    let nobody = Uuid::new_v4();
+    assert_eq!(code(api.mark_read(nobody, now)), "unknown_colleague");
+
     let id = bob.conversation.id;
     assert_eq!(code(api.act(id, &Action::Cancel)), "invalid_transition");
     let delivery = api.announce("Bonjour").unwrap();

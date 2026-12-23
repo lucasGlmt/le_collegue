@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
-use protocol::{Colleague, Mission, Update};
+use protocol::{Colleague, Mission};
 use uuid::Uuid;
 
 use super::{Live, ask, is_waiting};
@@ -11,6 +11,7 @@ use super::{Live, ask, is_waiting};
 pub struct Missions {
     api: Arc<dyn Api>,
     colleagues: Vec<Colleague>,
+    general_unread: usize,
     /// `None` until they are known.
     missions: Option<Vec<Mission>>,
     error: Option<Error>,
@@ -18,17 +19,14 @@ pub struct Missions {
     _refresh: Task<()>,
 }
 
-type Snapshot = (Vec<Colleague>, Vec<Mission>);
+type Snapshot = (Vec<Colleague>, usize, Vec<Mission>);
 
 impl Missions {
     pub fn new(api: Arc<dyn Api>, live: &Entity<Live>, cx: &mut Context<Self>) -> Self {
         // Holds at most one wake-up: enough, as everything is asked again.
         let (wake, woken) = async_channel::bounded(1);
-        cx.subscribe(live, move |_, _, update, _| match update {
-            Update::Everything | Update::Mission { .. } => {
-                let _ = wake.try_send(());
-            }
-            Update::General => {}
+        cx.subscribe(live, move |_, _, _, _| {
+            let _ = wake.try_send(());
         })
         .detach();
 
@@ -44,6 +42,7 @@ impl Missions {
         Self {
             api,
             colleagues: Vec::new(),
+            general_unread: 0,
             missions: None,
             error: None,
             _refresh: refresh,
@@ -69,6 +68,11 @@ impl Missions {
         &self.colleagues
     }
 
+    /// How many messages of the general channel are unread.
+    pub fn general_unread(&self) -> usize {
+        self.general_unread
+    }
+
     pub fn colleague_name(&self, id: Uuid) -> Option<&str> {
         let colleague = self
             .colleagues
@@ -84,13 +88,14 @@ impl Missions {
 
     fn fetch(&self, cx: &Context<Self>) -> Task<Result<Snapshot, Error>> {
         ask(&self.api, cx, |api| {
-            Ok((api.colleagues()?, api.missions()?))
+            Ok((api.colleagues()?, api.general_unread()?, api.missions()?))
         })
     }
 
     fn apply(&mut self, snapshot: Result<Snapshot, Error>, cx: &mut Context<Self>) {
         match snapshot {
-            Ok((colleagues, missions)) => {
+            Ok((colleagues, general_unread, missions)) => {
+                self.general_unread = general_unread;
                 self.colleagues = colleagues;
                 self.missions = Some(missions);
                 self.error = None;
@@ -106,6 +111,8 @@ impl Missions {
 mod tests {
     use client::{Demo, Http};
     use gpui::{AppContext, TestAppContext};
+
+    use protocol::Update;
 
     use super::*;
 

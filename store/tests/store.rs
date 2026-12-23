@@ -224,8 +224,10 @@ fn databases_of_previous_versions_can_still_be_read() {
         .save(at(1, 1), Author::Human, "tone", "poli, s'il te plaît")
         .unwrap();
     assert_eq!(v2, expected);
-    let v3 = check_fixture(include_str!("fixtures/v3.sql"), new_events);
+    let v3 = check_fixture(include_str!("fixtures/v3.sql"), new_events.clone());
     assert_eq!(v3, expected);
+    let v4 = check_fixture(include_str!("fixtures/v4.sql"), new_events);
+    assert_eq!(v4, expected);
 }
 
 #[test]
@@ -270,6 +272,8 @@ fn conversations_of_version_3_can_still_be_read() {
     );
     // The latest ones.
     assert_eq!(store.general(1).unwrap(), general[1..]);
+    // They were seen with the previous version.
+    assert!(store.unread().unwrap().is_empty());
 }
 
 #[test]
@@ -396,4 +400,51 @@ fn notes_are_saved_replaced_and_deleted() {
     save(&Memory::default());
 
     assert_eq!(store.notes(Uuid::new_v4()).unwrap(), Memory::default());
+}
+
+#[test]
+fn messages_of_agents_are_unread_until_marked() {
+    let (_database, mut store, other) = setup();
+    let ada = other.colleague_id();
+    let said = |seconds, channel| Entry {
+        at: at(seconds, 5),
+        event: Event::AgentSaid {
+            text: "Hi".into(),
+            channel,
+        },
+    };
+    let heard = Entry {
+        at: at(4, 0),
+        event: Event::HumanSaid {
+            text: "Hi".into(),
+            channel: Channel::Private,
+        },
+    };
+    let future = SystemTime::now() + Duration::from_secs(3600);
+    let general = Entry {
+        at: future,
+        ..said(0, Channel::General)
+    };
+    let journal = vec![
+        said(1, Channel::Private),
+        said(2, Channel::Private),
+        said(3, Channel::Private),
+        heard,
+        general,
+    ];
+    let conversation = Mission::conversation(ada, "Help").unwrap();
+    store
+        .save(&Snapshot::new(conversation, State::Idle, journal))
+        .unwrap();
+    // Missions have no channel.
+    let journal = vec![said(1, Channel::Private)];
+    store
+        .save(&Snapshot::new(other, State::Ready, journal))
+        .unwrap();
+    assert_eq!(store.unread().unwrap(), [(Some(ada), 3), (None, 1)].into());
+
+    store.mark_read(Some(ada), at(2, 5)).unwrap();
+    store.mark_read(Some(ada), at(1, 5)).unwrap();
+    store.mark_read(None, future).unwrap();
+    assert_eq!(store.unread().unwrap(), [(Some(ada), 1)].into());
 }

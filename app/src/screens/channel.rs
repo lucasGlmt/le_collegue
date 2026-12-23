@@ -26,6 +26,8 @@ pub struct ChannelScreen {
     scroller: Entity<MessageScrollerState>,
     /// Those that `scroller` knows.
     lines: Vec<Line>,
+    /// Whether this screen is the current one.
+    is_shown: bool,
 }
 
 impl EventEmitter<Navigate> for ChannelScreen {}
@@ -40,7 +42,12 @@ impl ChannelScreen {
         cx: &mut Context<Self>,
     ) -> Self {
         let thread = cx.new(|cx| Thread::new(api, live, place, cx));
-        cx.observe(&thread, |this, _, cx| this.show_lines(cx))
+        cx.observe_in(&thread, window, |this, _, window, cx| {
+            this.show_lines(cx);
+            this.mark_read(window, cx);
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| this.mark_read(window, cx))
             .detach();
         cx.subscribe_in(&thread, window, |this, _, Unsent(text), window, cx| {
             this.draft.update(cx, |draft, cx| {
@@ -74,12 +81,28 @@ impl ChannelScreen {
             draft,
             scroller,
             lines: Vec::new(),
+            is_shown: false,
         }
     }
 
-    /// Puts the cursor in the text field.
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+    /// Must be called when this becomes the current screen: messages are then
+    /// read, and the cursor is in the text field.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_shown = true;
         self.draft.update(cx, |draft, cx| draft.focus(window, cx));
+        self.mark_read(window, cx);
+    }
+
+    /// Must be called when another screen replaces this one.
+    pub fn leave(&mut self) {
+        self.is_shown = false;
+    }
+
+    /// Unless the human can't see messages.
+    fn mark_read(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.is_shown && window.is_window_active() {
+            self.thread.update(cx, |thread, cx| thread.mark_read(cx));
+        }
     }
 
     /// Only replaces lines that changed, not to move the others.

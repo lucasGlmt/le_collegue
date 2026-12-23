@@ -105,6 +105,8 @@ pub struct ColleagueView {
     pub colleague: Colleague,
     /// The mission that never ends where the human writes to it.
     pub conversation: MissionView,
+    /// How many of its messages there are unread.
+    pub unread: usize,
 }
 
 /// How many updates a slow subscriber can be late, before it misses some.
@@ -197,6 +199,7 @@ impl Supervisor {
         Ok(ColleagueView {
             colleague,
             conversation,
+            unread: 0,
         })
     }
 
@@ -215,6 +218,7 @@ impl Supervisor {
         let colleagues = self.store().colleagues()?;
         let mut conversations = self.store().missions()?;
         conversations.retain(|overview| overview.mission.is_conversation());
+        let unread = self.store().unread()?;
 
         let views = colleagues.into_iter().filter_map(|colleague| {
             let index = conversations
@@ -222,6 +226,7 @@ impl Supervisor {
                 // One that is being created may have none yet.
                 .position(|overview| overview.mission.colleague_id() == colleague.id())?;
             Some(ColleagueView {
+                unread: unread.get(&Some(colleague.id())).copied().unwrap_or(0),
                 colleague,
                 conversation: self.view(conversations.swap_remove(index)),
             })
@@ -277,6 +282,49 @@ impl Supervisor {
             text: text.into(),
         };
         Ok((message, recipients))
+    }
+
+    /// How many messages of the general channel are unread.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Store`].
+    pub fn general_unread(&self) -> Result<usize, SupervisorError> {
+        Ok(self.store().unread()?.get(&None).copied().unwrap_or(0))
+    }
+
+    /// Remembers that the general channel is read until this time.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Store`].
+    pub fn mark_general_read(&self, until: SystemTime) -> Result<usize, SupervisorError> {
+        // What is yet to come can't be read.
+        self.store().mark_read(None, until.min(SystemTime::now()))?;
+        self.publish(Update::General);
+        self.general_unread()
+    }
+
+    /// Remembers that the conversation with a colleague is read until this time.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownColleague`] or [`SupervisorError::Store`].
+    pub fn mark_read(
+        &self,
+        colleague: Uuid,
+        until: SystemTime,
+    ) -> Result<ColleagueView, SupervisorError> {
+        let until = until.min(SystemTime::now());
+        self.store().mark_read(Some(colleague), until)?;
+        let mut colleagues = self.colleagues()?.into_iter();
+        let view = colleagues
+            .find(|view| view.colleague.id() == colleague)
+            .ok_or(SupervisorError::UnknownColleague(colleague))?;
+        self.publish(Update::Mission {
+            id: view.conversation.overview.mission.id(),
+        });
+        Ok(view)
     }
 
     /// The last `limit` messages of the general channel, oldest first.

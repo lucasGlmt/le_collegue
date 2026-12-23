@@ -12,6 +12,7 @@
 mod demo;
 mod http;
 
+use jiff::Timestamp;
 use protocol::{Action, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note, Update};
 use thiserror::Error;
 use uuid::Uuid;
@@ -73,6 +74,15 @@ pub trait Api: Send + Sync {
 
     /// The latest messages of the general channel, oldest first.
     fn general(&self) -> Result<Vec<GeneralMessage>, Error>;
+
+    /// How many messages of the general channel are unread.
+    fn general_unread(&self) -> Result<usize, Error>;
+
+    /// Remembers that the general channel is read until this time.
+    fn mark_general_read(&self, until: Timestamp) -> Result<(), Error>;
+
+    /// Remembers that the conversation with a colleague is read until this time.
+    fn mark_read(&self, colleague: Uuid, until: Timestamp) -> Result<(), Error>;
 
     /// Writes to all colleagues, or to those that are named, such as `@Ada`.
     fn announce(&self, text: &str) -> Result<Delivery, Error>;

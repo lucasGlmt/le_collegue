@@ -45,6 +45,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/colleagues/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark a conversation as read
+         * @description It remains so for all apps, even once restarted.
+         */
+        post: operations["mark_conversation_read"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/general": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the general channel */
+        get: operations["get_general"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/general/messages": {
         parameters: {
             query?: never;
@@ -65,6 +102,26 @@ export interface paths {
          *     step.
          */
         post: operations["send_general_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/general/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark the general channel as read
+         * @description It remains so for all apps, even once restarted.
+         */
+        post: operations["mark_general_read"];
         delete?: never;
         options?: never;
         head?: never;
@@ -269,6 +326,8 @@ export interface components {
             id: string;
             /** @example Ada */
             name: string;
+            /** @description How many of its messages in this conversation are unread. */
+            unread: number;
         };
         /** @description A message that was sent to the general channel. */
         Delivery: {
@@ -374,6 +433,11 @@ export interface components {
             /** @enum {string} */
             type: "completed";
         };
+        /** @description The channel shared with all colleagues. */
+        GeneralChannel: {
+            /** @description How many messages of colleagues are unread. */
+            unread: number;
+        };
         /** @description A message of the general channel. */
         GeneralMessage: {
             /** Format: date-time */
@@ -441,6 +505,14 @@ export interface components {
             title: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        /** @description What the human has read. */
+        ReadMark: {
+            /**
+             * Format: date-time
+             * @description Time of the last message read. An earlier one than before changes nothing.
+             */
+            until: string;
         };
         /** @description What the agent is doing, or waiting for. */
         State: {
@@ -562,6 +634,60 @@ export interface operations {
             };
         };
     };
+    mark_conversation_read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the colleague */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadMark"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Colleague"];
+                };
+            };
+            /** @description Unknown colleague */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_general: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralChannel"];
+                };
+            };
+        };
+    };
     list_general_messages: {
         parameters: {
             query?: {
@@ -621,6 +747,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    mark_general_read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadMark"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralChannel"];
                 };
             };
         };

@@ -23,6 +23,7 @@ struct World {
     members: Vec<Member>,
     missions: Vec<Simulated>,
     general: Vec<GeneralMessage>,
+    general_read: Timestamp,
     watchers: Vec<Sender<Update>>,
 }
 
@@ -31,13 +32,30 @@ struct Member {
     id: Uuid,
     name: String,
     conversation: Simulated,
+    read: Timestamp,
 }
 
 impl Member {
+    fn unread(&self) -> usize {
+        let journal = self.conversation.journal.iter();
+        journal
+            .filter(|entry| {
+                matches!(
+                    entry.event,
+                    Event::AgentSaid {
+                        channel: Channel::Private,
+                        ..
+                    }
+                ) && entry.at > self.read
+            })
+            .count()
+    }
+
     fn describe(&self) -> Colleague {
         Colleague {
             id: self.id,
             name: self.name.clone(),
+            unread: self.unread(),
             conversation: self.conversation.mission.clone(),
         }
     }
@@ -159,6 +177,7 @@ impl World {
             id,
             name: name.into(),
             conversation,
+            read: Timestamp::UNIX_EPOCH,
         };
         let colleague = member.describe();
         self.members.push(member);
@@ -505,6 +524,33 @@ impl Api for Demo {
         Ok(world.general[start..].to_vec())
     }
 
+    fn general_unread(&self) -> Result<usize, Error> {
+        let world = self.world();
+        let is_unread =
+            |message: &&GeneralMessage| message.author.is_some() && message.at > world.general_read;
+        Ok(world.general.iter().filter(is_unread).count())
+    }
+
+    fn mark_general_read(&self, until: Timestamp) -> Result<(), Error> {
+        let mut world = self.world();
+        world.general_read = world.general_read.max(until.min(Timestamp::now()));
+        world.publish(Update::General);
+        Ok(())
+    }
+
+    fn mark_read(&self, colleague: Uuid, until: Timestamp) -> Result<(), Error> {
+        let mut world = self.world();
+        let member = world
+            .members
+            .iter_mut()
+            .find(|member| member.id == colleague)
+            .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))?;
+        member.read = member.read.max(until.min(Timestamp::now()));
+        let id = member.conversation.mission.id;
+        world.publish(Update::Mission { id });
+        Ok(())
+    }
+
     fn announce(&self, text: &str) -> Result<Delivery, Error> {
         check_message(text)?;
         let mut world = self.world();
@@ -526,5 +572,22 @@ impl Api for Demo {
         let mission = simulated.mission.clone();
         world.publish(Update::Mission { id });
         Ok(mission)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_are_unread_until_marked() {
+        let demo = Demo::new();
+        let marcel = demo.colleagues().unwrap()[1].clone();
+        let start = (marcel.unread, demo.general_unread().unwrap());
+        assert_eq!(start, (2, 4));
+        demo.mark_read(marcel.id, Timestamp::now()).unwrap();
+        demo.mark_general_read(Timestamp::now()).unwrap();
+        assert_eq!(demo.colleagues().unwrap()[1].unread, 0);
+        assert_eq!(demo.general_unread().unwrap(), 0);
     }
 }

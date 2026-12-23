@@ -69,7 +69,7 @@ Pour l'utiliser avec la vraie API, lancée à côté (voir plus bas), qui partag
 cargo run -p app
 ```
 
-L'app s'ouvre sur le canal Général. Chaque collègue a son canal, avec un point orange s'il attend ton accord. Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver ».
+L'app s'ouvre sur le canal Général. Chaque collègue a son canal, avec un point orange s'il attend ton accord. Le nombre à côté d'un canal compte les messages non lus : l'API les retient, même quand l'app est fermée. Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver ».
 
 Dans `app/src` :
 

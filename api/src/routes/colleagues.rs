@@ -1,23 +1,27 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{Colleague, ErrorBody, NewColleague};
+use protocol::{Colleague, ErrorBody, NewColleague, ReadMark};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use super::error::ApiError;
-use super::extract::Json;
+use super::extract::{Json, Path};
 use super::missions::schema::mission;
-use super::{Shared, blocking};
+use super::{Shared, blocking, system_time};
 use crate::ColleagueView;
+use uuid::Uuid;
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
-    OpenApiRouter::new().routes(routes!(list, create))
+    OpenApiRouter::new()
+        .routes(routes!(list, create))
+        .routes(routes!(mark_read))
 }
 
 fn describe(view: ColleagueView) -> Colleague {
     Colleague {
         id: view.colleague.id(),
         name: view.colleague.name().into(),
+        unread: view.unread,
         conversation: mission(&view.conversation),
     }
 }
@@ -60,4 +64,32 @@ async fn create(
     })
     .await?;
     Ok((StatusCode::CREATED, axum::Json(describe(colleague))))
+}
+
+/// Mark a conversation as read
+///
+/// It remains so for all apps, even once restarted.
+#[utoipa::path(
+    post,
+    path = "/{id}/read",
+    tag = "colleagues",
+    operation_id = "mark_conversation_read",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    request_body = ReadMark,
+    responses(
+        (status = OK, body = Colleague),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown colleague", body = ErrorBody),
+    )
+)]
+async fn mark_read(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(mark): Json<ReadMark>,
+) -> Result<axum::Json<Colleague>, ApiError> {
+    let until = system_time(mark.until);
+    let colleague = blocking(supervisor, move |supervisor| {
+        supervisor.mark_read(id, until)
+    })
+    .await?;
+    Ok(axum::Json(describe(colleague)))
 }

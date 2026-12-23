@@ -35,6 +35,8 @@ pub struct Thread {
     is_loading_older: bool,
     /// Whether nobody got the last message.
     is_unheard: bool,
+    /// Time of the last message marked as read.
+    read_until: Option<Timestamp>,
     wake: async_channel::Sender<()>,
     /// Stops when dropped.
     _refresh: Task<()>,
@@ -118,6 +120,7 @@ impl Thread {
             is_acting: false,
             is_loading_older: false,
             is_unheard: false,
+            read_until: None,
             wake,
             _refresh: refresh,
         }
@@ -163,6 +166,39 @@ impl Thread {
     /// Whether the beginning of the conversation is not shown.
     pub fn has_older(&self) -> bool {
         !self.is_loading_older && self.first_position().is_some_and(|position| position > 0)
+    }
+
+    /// Tells the API that what is shown is read.
+    pub fn mark_read(&mut self, cx: &mut Context<Self>) {
+        let last = self.lines.iter().rev().find_map(|line| match line {
+            Line::Message {
+                author: Some(_),
+                at,
+                ..
+            } => *at,
+            _ => None,
+        });
+        if last <= self.read_until {
+            return;
+        }
+        let previous = self.read_until;
+        self.read_until = last;
+        let (Some(until), place) = (last, self.place) else {
+            return;
+        };
+
+        let marked = ask(&self.api, cx, move |api| match place {
+            Place::General => api.mark_general_read(until),
+            Place::Private { colleague, .. } => api.mark_read(colleague, until),
+        });
+        cx.spawn(async move |this, cx| {
+            if marked.await.is_err() {
+                // Tried again when something changes. This fails if the channel
+                // was closed.
+                let _ = this.update(cx, |this, _| this.read_until = previous);
+            }
+        })
+        .detach();
     }
 
     /// Sends a message once the previous ones are.

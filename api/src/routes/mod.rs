@@ -124,6 +124,11 @@ fn timestamp(time: SystemTime) -> Timestamp {
     Timestamp::try_from(time).unwrap_or(Timestamp::MAX)
 }
 
+/// The store has nothing before the epoch.
+fn system_time(time: Timestamp) -> SystemTime {
+    SystemTime::try_from(time.max(Timestamp::UNIX_EPOCH)).unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
 /// Runs a blocking call to the supervisor without blocking the server.
 async fn blocking<T: Send + 'static>(
     supervisor: Shared,

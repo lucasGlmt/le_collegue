@@ -35,6 +35,7 @@
 
 mod migrations;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
@@ -350,6 +351,65 @@ impl Store {
         }
         messages.reverse();
         Ok(messages)
+    }
+
+    /// Number of messages of agents that the human has not read, by colleague, or
+    /// `None` for the general channel. Those without any are left out.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn unread(&self) -> Result<HashMap<Option<Uuid>, usize>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "WITH said AS (
+                 SELECT colleague_id, at, is_conversation,
+                     json_extract(event, '$.agent_said.channel') = 'general' AS is_general
+                 FROM journal JOIN missions ON missions.id = mission_id
+                 WHERE kind = 'agent_said'
+             )
+             SELECT colleague_id, COUNT(*)
+             FROM said JOIN colleagues ON colleagues.id = colleague_id
+             WHERE is_conversation = 1 AND is_general IS NOT 1 AND at > read_until
+             GROUP BY colleague_id
+             UNION ALL
+             SELECT NULL, COUNT(*) FROM said
+             WHERE is_general = 1 AND at > (SELECT read_until FROM general_channel)
+             HAVING COUNT(*) > 0",
+        )?;
+        let mut rows = statement.query([])?;
+
+        let mut unread = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let colleague: Option<String> = row.get(0)?;
+            unread.insert(serde_json::from_value(colleague.into())?, row.get(1)?);
+        }
+        Ok(unread)
+    }
+
+    /// Remembers that the human read what a colleague wrote in its conversation,
+    /// or the general channel if it is `None`, until this time. An earlier time
+    /// than before changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::TimeOutOfRange`].
+    pub fn mark_read(
+        &mut self,
+        colleague: Option<Uuid>,
+        until: SystemTime,
+    ) -> Result<(), StoreError> {
+        let until = to_nanos(until)?;
+        match colleague {
+            Some(id) => self.connection.execute(
+                "UPDATE colleagues SET read_until = MAX(read_until, ?1) WHERE id = ?2",
+                params![until, id.to_string()],
+            )?,
+            None => self.connection.execute(
+                "UPDATE general_channel SET read_until = MAX(read_until, ?1)",
+                [until],
+            )?,
+        };
+        Ok(())
     }
 
     /// A mission without its journal. `None` if it is not stored.

@@ -17,6 +17,8 @@ pub struct Colleague {
     pub id: Uuid,
     #[cfg_attr(feature = "openapi", schema(example = "Ada"))]
     pub name: String,
+    /// How many of its messages in this conversation are unread.
+    pub unread: usize,
     /// The private conversation with it: a mission that never ends. Messages are
     /// in its journal. Write there with the action `say`.
     pub conversation: Mission,
@@ -281,6 +283,23 @@ pub enum Channel {
     Private,
     /// Shared by the human and all colleagues.
     General,
+}
+
+/// The channel shared with all colleagues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct GeneralChannel {
+    /// How many messages of colleagues are unread.
+    pub unread: usize,
+}
+
+/// What the human has read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ReadMark {
+    /// Time of the last message read. An earlier one than before changes nothing.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub until: Timestamp,
 }
 
 /// A message of the general channel.

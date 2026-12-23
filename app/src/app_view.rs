@@ -9,10 +9,10 @@ use gpui::{
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 
-use crate::labels;
 use crate::route::{Navigate, Route};
 use crate::screens::{ChannelScreen, MissionScreen, MissionsScreen};
 use crate::state::{Live, Missions, Place, is_waiting};
+use crate::{labels, theme as colors};
 
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
@@ -41,7 +41,7 @@ impl AppView {
             let api = Arc::clone(&api);
             ChannelScreen::new(api, &live, missions.clone(), Place::General, window, cx)
         });
-        general.update(cx, |general, cx| general.focus(window, cx));
+        general.update(cx, |general, cx| general.enter(window, cx));
         let (screen, navigation) = show(general.clone(), window, cx);
         Self {
             api,
@@ -55,6 +55,9 @@ impl AppView {
     }
 
     fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        for channel in self.channels.values() {
+            channel.update(cx, |channel, _| channel.leave());
+        }
         let (screen, navigation) = self.open(route, window, cx);
         self.route = route;
         self.screen = screen;
@@ -86,7 +89,7 @@ impl AppView {
                     cx.new(|cx| ChannelScreen::new(api, live, missions, place, window, cx))
                 });
                 let screen = screen.clone();
-                screen.update(cx, |screen, cx| screen.focus(window, cx));
+                screen.update(cx, |screen, cx| screen.enter(window, cx));
                 show(screen, window, cx)
             }
         }
@@ -97,6 +100,7 @@ impl AppView {
         let general = self.link(
             "general",
             "Général".into(),
+            missions.general_unread(),
             false,
             Route::Channel(Place::General),
             cx,
@@ -115,6 +119,7 @@ impl AppView {
                 self.link(
                     &name,
                     colleague.name.clone(),
+                    colleague.unread,
                     is_waiting,
                     Route::Channel(place),
                     cx,
@@ -122,7 +127,7 @@ impl AppView {
             })
             .collect();
         let label = labels::missions_link(missions.waiting());
-        let missions = self.link("missions", label, false, Route::Missions, cx);
+        let missions = self.link("missions", label, 0, false, Route::Missions, cx);
 
         v_flex()
             .w(px(220.0))
@@ -155,11 +160,13 @@ impl AppView {
             .child(missions)
     }
 
-    /// A line of the sidebar, with a dot if the human is expected there.
+    /// A line of the sidebar, with the number of unread messages, and a dot if
+    /// the human is expected there.
     fn link(
         &self,
         name: &str,
         label: String,
+        unread: usize,
         is_waiting: bool,
         route: Route,
         cx: &Context<Self>,
@@ -185,7 +192,16 @@ impl AppView {
             .cursor_pointer()
             .hover(move |style| style.bg(highlight))
             .on_click(cx.listener(move |this, _, window, cx| this.navigate(route, window, cx)))
-            .child(div().min_w_0().truncate().child(label))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children((unread > 0).then(|| {
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_full()
+                    .bg(colors::human_message())
+                    .text_xs()
+                    .child(unread.to_string())
+            }))
             .children(is_waiting.then(|| {
                 div()
                     .flex_none()
@@ -326,5 +342,36 @@ mod tests {
         click(cx, "back");
         let route = view.read_with(cx, |view, _| view.route);
         assert!(matches!(route, Route::Channel(Place::Private { .. })));
+    }
+
+    #[gpui::test]
+    fn messages_are_read_once_seen(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let unread = || {
+            let marcel = demo.colleagues().unwrap()[1].unread;
+            (demo.general_unread().unwrap(), marcel)
+        };
+        // Behind other windows, nothing is seen.
+        assert_eq!(unread(), (4, 2));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(unread(), (0, 2));
+
+        cx.deactivate_window();
+        click(cx, "channel-1");
+        assert_eq!(unread(), (0, 2));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(unread(), (0, 0));
+
+        // General is loaded, but another channel is shown.
+        demo.announce("Du nouveau ?").unwrap();
+        let live = view.read_with(cx, |view, _| view.live.clone());
+        live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+        cx.run_until_parked();
+        // Ada waits for an approval, and does not reply.
+        assert_eq!(unread(), (2, 0));
+        click(cx, "general");
+        assert_eq!(unread(), (0, 0));
     }
 }

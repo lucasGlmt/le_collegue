@@ -3,9 +3,10 @@ use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use protocol::{
-    Action, Colleague, Delivery, ErrorBody, GeneralMessage, JournalPage, Mission, NewColleague,
-    NewMessage, NewMission, Note, Update,
+    Action, Colleague, Delivery, ErrorBody, GeneralChannel, GeneralMessage, JournalPage, Mission,
+    NewColleague, NewMessage, NewMission, Note, ReadMark, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -145,6 +146,21 @@ impl Api for Http {
 
     fn general(&self) -> Result<Vec<GeneralMessage>, Error> {
         self.get("/general/messages")
+    }
+
+    fn general_unread(&self) -> Result<usize, Error> {
+        let general: GeneralChannel = self.get("/general")?;
+        Ok(general.unread)
+    }
+
+    fn mark_general_read(&self, until: Timestamp) -> Result<(), Error> {
+        self.post::<GeneralChannel>("/general/read", &ReadMark { until })
+            .map(drop)
+    }
+
+    fn mark_read(&self, colleague: Uuid, until: Timestamp) -> Result<(), Error> {
+        let path = format!("/colleagues/{colleague}/read");
+        self.post::<Colleague>(&path, &ReadMark { until }).map(drop)
     }
 
     fn announce(&self, text: &str) -> Result<Delivery, Error> {

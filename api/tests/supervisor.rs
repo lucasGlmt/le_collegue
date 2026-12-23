@@ -430,3 +430,35 @@ fn changes_are_published_until_the_end() {
     );
     assert!(supervisor.subscribe().is_none());
 }
+
+#[test]
+fn replies_are_unread_until_marked() {
+    let database = Database::new();
+    let supervisor = database.start(echo);
+    let ada = supervisor.create_colleague("Ada").unwrap();
+    let id = ada.colleague.id();
+    let conversation = ada.conversation.overview.mission.id();
+    let say = Action::Say {
+        text: "Hi".into(),
+        channel: Channel::Private,
+    };
+    supervisor.act(conversation, say).unwrap();
+    supervisor.announce("Hello").unwrap();
+    let unread = || {
+        (
+            supervisor.colleagues().unwrap()[0].unread,
+            supervisor.general_unread().unwrap(),
+        )
+    };
+    eventually(|| (unread() == (1, 1)).then_some(()));
+
+    // Only what is already written can be read.
+    let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+    assert_eq!(supervisor.mark_read(id, later).unwrap().unread, 0);
+    assert_eq!(unread(), (0, 1));
+    assert_eq!(supervisor.mark_general_read(later).unwrap(), 0);
+    supervisor.announce("Hello").unwrap();
+    eventually(|| (unread() == (0, 1)).then_some(()));
+
+    assert!(supervisor.mark_read(Uuid::new_v4(), later).is_err());
+}

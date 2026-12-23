@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{Delivery, ErrorBody, GeneralMessage, NewMessage};
+use protocol::{Delivery, ErrorBody, GeneralChannel, GeneralMessage, NewMessage, ReadMark};
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
@@ -8,13 +8,16 @@ use utoipa_axum::routes;
 
 use super::error::ApiError;
 use super::extract::{Json, Query};
-use super::{Shared, blocking, timestamp};
+use super::{Shared, blocking, system_time, timestamp};
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
-    OpenApiRouter::new().routes(routes!(list, send))
+    OpenApiRouter::new()
+        .routes(routes!(get))
+        .routes(routes!(mark_read))
+        .routes(routes!(list, send))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -30,6 +33,42 @@ fn describe(message: store::GeneralMessage) -> GeneralMessage {
         author: message.author,
         text: message.text,
     }
+}
+
+/// Get the general channel
+#[utoipa::path(
+    get,
+    path = "/",
+    tag = "general",
+    operation_id = "get_general",
+    responses((status = OK, body = GeneralChannel))
+)]
+async fn get(State(supervisor): State<Shared>) -> Result<axum::Json<GeneralChannel>, ApiError> {
+    let unread = blocking(supervisor, |supervisor| supervisor.general_unread()).await?;
+    Ok(axum::Json(GeneralChannel { unread }))
+}
+
+/// Mark the general channel as read
+///
+/// It remains so for all apps, even once restarted.
+#[utoipa::path(
+    post,
+    path = "/read",
+    tag = "general",
+    operation_id = "mark_general_read",
+    request_body = ReadMark,
+    responses((status = OK, body = GeneralChannel))
+)]
+async fn mark_read(
+    State(supervisor): State<Shared>,
+    Json(mark): Json<ReadMark>,
+) -> Result<axum::Json<GeneralChannel>, ApiError> {
+    let until = system_time(mark.until);
+    let unread = blocking(supervisor, move |supervisor| {
+        supervisor.mark_general_read(until)
+    })
+    .await?;
+    Ok(axum::Json(GeneralChannel { unread }))
 }
 
 /// Read the general channel
