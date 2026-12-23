@@ -15,7 +15,7 @@ pub struct Missions {
     /// `None` until they are known.
     missions: Option<Vec<Mission>>,
     error: Option<Error>,
-    /// Changes when a colleague is added or deleted: what was asked before that is
+    /// Changes when a colleague is added, changed or deleted: what was asked before that is
     /// outdated.
     revision: usize,
     /// Stops when dropped.
@@ -86,12 +86,12 @@ impl Missions {
         self.general_unread
     }
 
+    pub fn colleague(&self, id: Uuid) -> Option<&Colleague> {
+        self.colleagues.iter().find(|colleague| colleague.id == id)
+    }
+
     pub fn colleague_name(&self, id: Uuid) -> Option<&str> {
-        let colleague = self
-            .colleagues
-            .iter()
-            .find(|colleague| colleague.id == id)?;
-        Some(&colleague.name)
+        Some(&self.colleague(id)?.name)
     }
 
     /// Whatever the case, as in mentions.
@@ -105,15 +105,36 @@ impl Missions {
     pub fn create_colleague(
         &self,
         name: String,
+        instructions: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<Colleague, Error>> {
-        let created = ask(&self.api, cx, move |api| api.create_colleague(&name));
+        self.save(cx, move |api| api.create_colleague(&name, &instructions))
+    }
+
+    /// Replaces the instructions of a colleague.
+    pub fn instruct(
+        &self,
+        id: Uuid,
+        instructions: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Colleague, Error>> {
+        self.save(cx, move |api| api.instruct(id, &instructions))
+    }
+
+    fn save(
+        &self,
+        cx: &mut Context<Self>,
+        save: impl FnOnce(&dyn Api) -> Result<Colleague, Error> + Send + 'static,
+    ) -> Task<Result<Colleague, Error>> {
+        let saved = ask(&self.api, cx, save);
         cx.spawn(async move |this, cx| {
-            let colleague = created.await?;
+            let colleague = saved.await?;
             // Fails if the app was closed.
             let _ = this.update(cx, |this, cx| {
-                if !this.colleagues.iter().any(|known| known.id == colleague.id) {
-                    this.colleagues.push(colleague.clone());
+                let mut known = this.colleagues.iter_mut();
+                match known.find(|known| known.id == colleague.id) {
+                    Some(known) => *known = colleague.clone(),
+                    None => this.colleagues.push(colleague.clone()),
                 }
                 this.revision += 1;
                 cx.notify();
@@ -195,7 +216,7 @@ mod tests {
             assert!(missions.sorted().unwrap().is_empty());
         });
 
-        let ada = demo.create_colleague("Ada").unwrap();
+        let ada = demo.create_colleague("Ada", "").unwrap();
         demo.create_mission(ada.id, "Test").unwrap();
         live.update(cx, |_, cx| cx.emit(Update::Everything));
         cx.run_until_parked();

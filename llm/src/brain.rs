@@ -1,7 +1,9 @@
 use std::time::{Duration, SystemTime};
 
 use engine::memory::{MAX_NOTES, MAX_TEXT as MAX_NOTE};
-use engine::{Author, BoxError, Brain, Channel, Context, Decision, Entry, Event};
+use engine::{
+    Author, BoxError, Brain, Channel, Context, Decision, Entry, Event, MissionStatus, Report, State,
+};
 use jiff::{Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +24,9 @@ You are woken up regularly, and whenever the human writes to you. Each time, cho
 next action by calling one tool. \
 You will be called again with its result in the journal.
 
+- \"you\" tells who you are. Its instructions, if any, come from the human: keep the role, the \
+methods and the tone they describe in everything you do. If the objective or a message of the human \
+says otherwise, it wins.
 - Look at the journal first: don't repeat what is already done. In particular, don't run a \
 skill again if you already have its result since you woke up, unless you expect a new one.
 - The journal is not your memory: you only see its end, and what you read today will be out of your \
@@ -55,11 +60,23 @@ const MISSION: &str = "
 You carry out a mission:
 - Complete it only once its objective is reached for good. An ongoing mission \
 (\"keep\", \"watch\", \"every day\"...) is never complete: sleep between rounds.
+- \"requested\" in the journal is what the human asked about this mission in your conversation with \
+them. Do it right away, even if it is not time yet or was already done today, and tell them the \
+result with send_message, even if nothing is new. Then go back to your usual pace.
 - Ask the human only when you can't progress without them: you are blocked until they answer.";
 
 const CONVERSATION: &str = "
 
 You are in a conversation that never ends, where the human tells you over time what they need:
+- \"missions\" are yours too: lasting tasks that you carry out besides this conversation, each with \
+its own journal and notes. To the human, you are one and the same person: speak of them as your own \
+work. When they ask for something that one of these missions covers, even in vague words (\"your \
+mission\", \"the news\" when a mission is about some news), they mean this mission: run it with \
+run_mission, once, instead of doing something similar yourself. It tells them the result itself: \
+then wait for a message, there is nothing to check later. Do the same to pass on an answer or an \
+instruction about it. If several could fit, ask which one.
+- \"mission_reported\" is what a mission told the human: they already read it here, so don't repeat \
+it, but use it to answer them.
 - Carry out what they asked, one thing after the other. Keep in your notes what remains to be done \
 or watched, and delete it once it is done.
 - When something must be done or checked later, sleep until then. When nothing is left to do, wait \
@@ -72,7 +89,7 @@ message calls for no reply. Anything else you write goes to \"private\".";
 
 /// A [`Brain`] that asks an [`Llm`] what to do.
 ///
-/// The mission, the skills, the notes and the journal, including skill inputs and outputs,
+/// The colleague and its instructions, the mission, the skills, the notes and the journal, including skill inputs and outputs,
 /// are sent to the provider. Only the last 50 journal entries are, and their
 /// texts are cut after 4000 characters. Times are given in the system's time
 /// zone.
@@ -147,14 +164,50 @@ fn situation(context: &Context<'_>, time_zone: &TimeZone) -> Result<String, BoxE
         .map(|entry| describe(entry, time_zone))
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(serde_json::to_string_pretty(&json!({
+    let mut situation = json!({
         "now": format_time(context.now, time_zone)?,
         "objective": context.mission.objective(),
         "skills": skills,
         "notes": notes,
         "older_journal_entries_omitted": omitted,
         "journal": journal,
-    }))?)
+    });
+    if context.mission.is_conversation() {
+        let missions = context.missions.iter().map(|mission| {
+            Ok(json!({
+                "id": mission.id,
+                "objective": mission.objective,
+                "state": describe_state(&mission.state, time_zone)?,
+            }))
+        });
+        situation["missions"] = missions.collect::<Result<Vec<_>, BoxError>>()?.into();
+    }
+    if let Some(colleague) = context.colleague {
+        situation["you"] = json!({
+            "name": colleague.name(),
+            "instructions": colleague.instructions(),
+        });
+    }
+    Ok(serde_json::to_string_pretty(&situation)?)
+}
+
+fn describe_state(state: &State, time_zone: &TimeZone) -> Result<String, jiff::Error> {
+    Ok(match state {
+        State::Ready => "working".into(),
+        State::Sleeping { until } => format!("sleeping until {}", format_time(*until, time_zone)?),
+        State::AwaitingApproval { skill, .. } => {
+            format!("waiting for the human to approve {skill:?}")
+        }
+        State::AwaitingAnswer { question } => {
+            format!("waiting for the human to answer: {question}")
+        }
+        State::Idle => "waiting for a message".into(),
+        State::Unassigned => "given to nobody".into(),
+        State::Inactive(MissionStatus::Draft | MissionStatus::Pending) => {
+            "not started: the human has to".into()
+        }
+        State::Inactive(status) => status.to_string(),
+    })
 }
 
 fn describe(entry: &Entry, time_zone: &TimeZone) -> Result<Value, BoxError> {
@@ -190,6 +243,26 @@ fn describe(entry: &Entry, time_zone: &TimeZone) -> Result<Value, BoxError> {
         }
         Event::HumanSaid { text, channel } => {
             json!({ "event": "human_said", "channel": channel_name(*channel), "text": text })
+        }
+        Event::Requested { text } => json!({ "event": "requested", "text": text }),
+        Event::MissionReported {
+            mission,
+            objective,
+            report,
+        } => {
+            let (kind, text) = match report {
+                Report::Said { text } => ("said", text),
+                Report::Asked { question } => ("asked", question),
+                Report::NeedsApproval { skill } => ("needs_approval_to_use", skill),
+                Report::Completed { summary } => ("completed", summary),
+            };
+            json!({
+                "event": "mission_reported",
+                "mission": mission,
+                "objective": objective,
+                "report": kind,
+                "text": text,
+            })
         }
         Event::AgentSaid { text, channel } => {
             json!({ "event": "agent_said", "channel": channel_name(*channel), "text": text })
@@ -435,7 +508,7 @@ fn decision(call: ToolCall, now: SystemTime) -> Result<Decision, LlmError> {
 mod tests {
     use std::time::UNIX_EPOCH;
 
-    use engine::{Colleague, Memory, Mission, SkillInfo};
+    use engine::{Colleague, Memory, Mission, MissionBrief, SkillInfo};
 
     use super::*;
 
@@ -472,7 +545,9 @@ mod tests {
     fn describe_situation(journal: &[Entry]) -> Value {
         let context = Context {
             now: UNIX_EPOCH + Duration::from_secs(3600),
+            colleague: None,
             mission: &mission(),
+            missions: &[],
             journal,
             memory: &memory(Author::Human),
             skills: &skills(),
@@ -544,12 +619,77 @@ mod tests {
     }
 
     #[test]
+    fn model_knows_who_it_is() {
+        let ada = Colleague::new("Ada")
+            .and_then(|ada| ada.with_instructions("Be formal"))
+            .unwrap();
+        let context = Context {
+            now: UNIX_EPOCH,
+            colleague: Some(&ada),
+            mission: &mission(),
+            missions: &[],
+            journal: &[],
+            memory: &Memory::default(),
+            skills: &[],
+            min_sleep: Duration::from_secs(60),
+        };
+        let situation = situation(&context, &TimeZone::UTC).unwrap();
+        let situation: Value = serde_json::from_str(&situation).unwrap();
+        let expected = json!({ "name": "Ada", "instructions": "Be formal" });
+        assert_eq!(situation["you"], expected);
+    }
+
+    #[test]
+    fn conversation_knows_the_other_missions() {
+        let conversation = Mission::conversation(mission().colleague_id().unwrap(), "Help");
+        let watch = MissionBrief {
+            id: mission().id(),
+            objective: "Watch the Rust blog".into(),
+            state: State::Sleeping {
+                until: UNIX_EPOCH + Duration::from_secs(3600),
+            },
+        };
+        let reported = Entry {
+            at: UNIX_EPOCH,
+            event: Event::MissionReported {
+                mission: watch.id,
+                objective: watch.objective.clone(),
+                report: Report::Said {
+                    text: "Rust 2 is out".into(),
+                },
+            },
+        };
+        let context = Context {
+            now: UNIX_EPOCH,
+            colleague: None,
+            mission: &conversation.unwrap(),
+            missions: std::slice::from_ref(&watch),
+            journal: &[reported],
+            memory: &Memory::default(),
+            skills: &[],
+            min_sleep: Duration::from_secs(60),
+        };
+        let situation = situation(&context, &TimeZone::UTC).unwrap();
+        let situation: Value = serde_json::from_str(&situation).unwrap();
+        let expected = json!([{
+            "id": watch.id,
+            "objective": "Watch the Rust blog",
+            "state": "sleeping until Thursday 1970-01-01 01:00 +00:00",
+        }]);
+        assert_eq!(situation["missions"], expected);
+        assert_eq!(situation["journal"][0]["event"], "mission_reported");
+        assert_eq!(situation["journal"][0]["text"], "Rust 2 is out");
+    }
+
+    #[test]
     fn use_skill_is_only_offered_when_there_are_skills() {
         let memory = memory(Author::Agent);
         let offered = |skills: &[SkillInfo]| {
             let context = Context {
                 now: UNIX_EPOCH,
+                colleague: None,
                 mission: &mission(),
+                missions: &[],
                 journal: &[],
                 memory: &memory,
                 skills,
@@ -583,7 +723,9 @@ mod tests {
         let offered = |mission: &Mission| -> Vec<String> {
             let context = Context {
                 now: UNIX_EPOCH,
+                colleague: None,
                 mission,
+                missions: &[],
                 journal: &[],
                 memory: &Memory::default(),
                 skills: &[],
@@ -614,7 +756,9 @@ mod tests {
         let offered = |memory: &Memory| {
             let context = Context {
                 now: UNIX_EPOCH,
+                colleague: None,
                 mission: &mission(),
+                missions: &[],
                 journal: &[],
                 memory,
                 skills: &[],

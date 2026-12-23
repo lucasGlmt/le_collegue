@@ -2,7 +2,9 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::{BoxError, Channel, Entry, Memory, Mission, SkillInfo};
+use uuid::Uuid;
+
+use crate::{BoxError, Channel, Colleague, Entry, Memory, Mission, SkillInfo, State};
 
 /// Chooses what an agent does next, typically by asking an LLM.
 ///
@@ -24,13 +26,29 @@ impl<B: Brain + ?Sized> Brain for Box<B> {
     }
 }
 
+/// A mission that the colleague carries out besides a conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissionBrief {
+    /// See [`Mission::id`].
+    pub id: Uuid,
+    /// See [`Mission::objective`].
+    pub objective: String,
+    /// What it is doing.
+    pub state: State,
+}
+
 /// Everything a [`Brain`] knows when deciding.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
     /// Current time.
     pub now: SystemTime,
+    /// The colleague that the agent embodies, if it was
+    /// [introduced](crate::Engine::introduce).
+    pub colleague: Option<&'a Colleague>,
     /// The mission to carry out.
     pub mission: &'a Mission,
+    /// In a conversation, the other missions of the colleague.
+    pub missions: &'a [MissionBrief],
     /// What happened so far, oldest first.
     pub journal: &'a [Entry],
     /// The notes to keep in mind.

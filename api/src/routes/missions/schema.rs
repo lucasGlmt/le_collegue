@@ -2,7 +2,7 @@
 //! describes the parameters of the routes.
 
 use protocol::{
-    Action, Author, Channel, Entry, Event, JournalPage, Mission, MissionStatus, Note, State,
+    Action, Author, Channel, Entry, Event, JournalPage, Mission, MissionStatus, Note, Report, State,
 };
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -206,6 +206,16 @@ fn event(event: engine::Event) -> Event {
             text,
             channel: channel(from),
         },
+        E::Requested { text } => Event::Requested { text },
+        E::MissionReported {
+            mission,
+            objective,
+            report: from,
+        } => Event::MissionReported {
+            mission,
+            objective,
+            report: report(from),
+        },
         E::AgentSaid {
             text,
             channel: from,
@@ -225,6 +235,17 @@ fn event(event: engine::Event) -> Event {
         E::Assigned { colleague } => Event::Assigned { colleague },
         E::Unassigned => Event::Unassigned,
         E::Completed { summary } => Event::Completed { summary },
+    }
+}
+
+fn report(report: engine::Report) -> Report {
+    use engine::Report as R;
+
+    match report {
+        R::Said { text } => Report::Said { text },
+        R::Asked { question } => Report::Asked { question },
+        R::NeedsApproval { skill } => Report::NeedsApproval { skill },
+        R::Completed { summary } => Report::Completed { summary },
     }
 }
 

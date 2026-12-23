@@ -4,8 +4,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use engine::{Colleague, Engine, Skill, State};
+use engine::{Colleague, Engine, Report, Skill, State};
 use store::StoreError;
+use uuid::Uuid;
 
 use super::{Action, SupervisorError};
 
@@ -18,6 +19,16 @@ type ActionResult = Result<(), SupervisorError>;
 /// What a worker can be asked.
 pub(super) enum Order {
     Act(Action),
+    /// Tells the agent what changed about its colleague.
+    Introduce(Colleague),
+    /// Passes on what the human asked in the conversation.
+    Request(String),
+    /// Adds to a conversation what a mission told the human.
+    Report {
+        mission: Uuid,
+        objective: String,
+        report: Report,
+    },
     /// Gives the mission to a colleague, or to nobody, with the skills it needs.
     Assign {
         colleague: Option<Colleague>,
@@ -35,6 +46,19 @@ impl Order {
     fn apply(self, engine: &mut Engine, now: SystemTime) -> ActionResult {
         match self {
             Self::Act(action) => action.apply(engine, now),
+            Self::Introduce(colleague) => {
+                engine.introduce(colleague);
+                Ok(())
+            }
+            Self::Request(text) => Ok(engine.request(now, text)?),
+            Self::Report {
+                mission,
+                objective,
+                report,
+            } => {
+                engine.report(now, mission, objective, report);
+                Ok(())
+            }
             Self::Assign { colleague, skills } => {
                 engine.replace_skills(skills)?;
                 engine.assign(now, colleague.as_ref())?;

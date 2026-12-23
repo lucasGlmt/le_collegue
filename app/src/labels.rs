@@ -3,7 +3,7 @@
 use client::Error;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use protocol::{Action, Author, Event, Mission, MissionStatus, State};
+use protocol::{Action, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Report, State};
 
 pub fn status(status: MissionStatus) -> &'static str {
     match status {
@@ -94,6 +94,20 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         Event::HumanAsked { question } => ("Question posée".into(), vec![question]),
         Event::HumanAnswered { answer, .. } => ("Réponse reçue".into(), vec![answer]),
         Event::HumanSaid { text, .. } => ("Ton message".into(), vec![text]),
+        Event::Requested { text } => ("Demandé dans la conversation".into(), vec![text]),
+        Event::MissionReported {
+            objective, report, ..
+        } => match report {
+            Report::Said { text } => (mission(objective), vec![text]),
+            Report::Asked { question } => (mission(objective), vec![question]),
+            Report::NeedsApproval { skill } => (
+                format!("{} : accord demandé pour {skill}", mission(objective)),
+                vec![],
+            ),
+            Report::Completed { summary } => {
+                (format!("{} : terminée", mission(objective)), vec![summary])
+            }
+        },
         Event::AgentSaid { text, .. } => ("Message de l'agent".into(), vec![text]),
         Event::NoteSaved { title, text } => (format!("Note écrite : {title}"), vec![text]),
         Event::NoteDeleted { title } => (format!("Note supprimée : {title}"), vec![]),
@@ -106,6 +120,32 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         Event::Unassigned => ("Retirée à son collègue".into(), vec![]),
         Event::Completed { summary } => ("Mission terminée".into(), vec![summary]),
     }
+}
+
+/// Names a mission in a few words.
+pub fn mission(objective: &str) -> String {
+    const MAX: usize = 50;
+    let line = objective.lines().next().unwrap_or_default();
+    match line.char_indices().nth(MAX) {
+        Some((end, _)) => format!("Mission : {}…", line[..end].trim_end()),
+        None => format!("Mission : {line}"),
+    }
+}
+
+/// What a mission says in the channel of its colleague.
+pub fn report(report: &Report) -> String {
+    match report {
+        Report::Said { text } => text.clone(),
+        Report::Asked { question } => question.clone(),
+        Report::NeedsApproval { skill } => {
+            format!("J'ai besoin de ton accord pour utiliser {skill}.")
+        }
+        Report::Completed { summary } => format!("Mission terminée. {summary}"),
+    }
+}
+
+pub fn conversation(name: &str) -> String {
+    format!("Conversation avec {name}")
 }
 
 pub fn author(author: Author) -> &'static str {
@@ -135,6 +175,14 @@ pub fn missions_link(waiting: usize) -> String {
 }
 
 pub const WRITE: &str = "Écris un message (Maj + Entrée pour aller à la ligne)";
+
+pub const INSTRUCTIONS_EXAMPLE: &str = "Tu es comptable. Vérifie chaque chiffre deux fois.";
+
+pub const INSTRUCTIONS_HELP: &str = "Facultatif. Qui il est et comment il travaille, partout. Pour une tâche à faire ou à répéter, crée plutôt une mission.";
+
+pub fn instructions_too_long(length: usize) -> String {
+    format!("Trop long : {length} caractères, pour {MAX_INSTRUCTIONS} au maximum.")
+}
 
 pub fn name_taken(name: &str) -> String {
     format!("{name} existe déjà.")

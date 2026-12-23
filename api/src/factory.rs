@@ -33,30 +33,6 @@ impl AgentFactory for LlmFactory {
         };
         skills.extend(self.web.skills());
         skills.extend(self.mail.iter().flat_map(Mail::skills));
-        skills.push(Box::new(Notify));
         skills
-    }
-}
-
-/// Leaves a message to the human in the logs and in the journal.
-struct Notify;
-
-impl Skill for Notify {
-    fn name(&self) -> &str {
-        "notify"
-    }
-
-    fn description(&self) -> &str {
-        "Leaves a short message to the human, without waiting for an answer. \
-         The input is the message."
-    }
-
-    fn requires_approval(&self) -> bool {
-        false
-    }
-
-    fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        tracing::info!(message = input, "notification");
-        Ok("message left".into())
     }
 }

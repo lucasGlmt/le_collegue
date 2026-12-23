@@ -55,7 +55,10 @@ pub trait Api: Send + Sync {
     fn colleagues(&self) -> Result<Vec<Colleague>, Error>;
 
     /// Adds a colleague, to which one can write in its conversation.
-    fn create_colleague(&self, name: &str) -> Result<Colleague, Error>;
+    fn create_colleague(&self, name: &str, instructions: &str) -> Result<Colleague, Error>;
+
+    /// Replaces the role of a colleague and how to behave.
+    fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error>;
 
     /// Deletes a colleague and its conversation. Its missions are kept, without
     /// any colleague.

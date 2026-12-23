@@ -6,7 +6,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use protocol::{
     Action, Assignment, Colleague, Delivery, ErrorBody, GeneralChannel, GeneralMessage,
-    JournalPage, Mission, NewColleague, NewMessage, NewMission, Note, ReadMark, Update,
+    Instructions, JournalPage, Mission, NewColleague, NewMessage, NewMission, Note, ReadMark,
+    Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -83,6 +84,14 @@ impl Http {
             .header("authorization", &self.authorization);
         read(request.send_json(body))
     }
+
+    fn put<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, Error> {
+        let request = self
+            .agent
+            .put(format!("{}{path}", self.base))
+            .header("authorization", &self.authorization);
+        read(request.send_json(body))
+    }
 }
 
 /// Reads the error of a response that is not a success.
@@ -115,9 +124,18 @@ impl Api for Http {
         self.get("/colleagues")
     }
 
-    fn create_colleague(&self, name: &str) -> Result<Colleague, Error> {
-        let name = name.into();
-        self.post("/colleagues", &NewColleague { name })
+    fn create_colleague(&self, name: &str, instructions: &str) -> Result<Colleague, Error> {
+        let new = NewColleague {
+            name: name.into(),
+            instructions: instructions.into(),
+        };
+        self.post("/colleagues", &new)
+    }
+
+    fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error> {
+        let instructions = instructions.into();
+        let path = format!("/colleagues/{id}/instructions");
+        self.put(&path, &Instructions { instructions })
     }
 
     fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {
@@ -145,13 +163,10 @@ impl Api for Http {
     }
 
     fn assign(&self, id: Uuid, colleague: Option<Uuid>) -> Result<Mission, Error> {
-        let request = self
-            .agent
-            .put(format!("{}/missions/{id}/colleague", self.base))
-            .header("authorization", &self.authorization);
-        read(request.send_json(Assignment {
+        let assignment = Assignment {
             colleague_id: colleague,
-        }))
+        };
+        self.put(&format!("/missions/{id}/colleague"), &assignment)
     }
 
     fn journal(&self, id: Uuid, from: usize) -> Result<JournalPage, Error> {

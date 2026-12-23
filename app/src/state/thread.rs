@@ -4,7 +4,7 @@ use std::sync::Arc;
 use client::{Api, Error};
 use gpui::{Context, Entity, EventEmitter, Task};
 use jiff::Timestamp;
-use protocol::{Action, Channel, Entry, Event, GeneralMessage, Mission, State, Update};
+use protocol::{Action, Channel, Entry, Event, GeneralMessage, Mission, Report, State, Update};
 use uuid::Uuid;
 
 use super::{Live, ask};
@@ -59,6 +59,14 @@ pub enum Line {
         /// `None` while it is being sent.
         at: Option<Timestamp>,
         text: String,
+    },
+    /// What a mission of the colleague says.
+    Report {
+        author: Uuid,
+        at: Timestamp,
+        mission: Uuid,
+        objective: String,
+        report: Report,
     },
     /// Something else that the agent did.
     Activity(Entry),
@@ -176,6 +184,7 @@ impl Thread {
                 at,
                 ..
             } => *at,
+            Line::Report { at, .. } => Some(*at),
             _ => None,
         });
         if last <= self.read_until {
@@ -453,6 +462,17 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
             channel: Channel::Private,
             text,
         } => Some(message(Some(colleague), text)),
+        Event::MissionReported {
+            mission,
+            objective,
+            report,
+        } => Some(Line::Report {
+            author: colleague,
+            at: entry.at,
+            mission: *mission,
+            objective: objective.clone(),
+            report: report.clone(),
+        }),
         Event::HumanSaid { .. }
         | Event::AgentSaid { .. }
         | Event::NoteSaved { .. }
@@ -465,6 +485,7 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
         | Event::ApprovalRequested { .. }
         | Event::ApprovalGranted { .. }
         | Event::ApprovalDenied { .. }
+        | Event::Requested { .. }
         | Event::HumanAsked { .. }
         | Event::HumanAnswered { .. }
         | Event::BrainFailed { .. }
@@ -523,6 +544,7 @@ mod tests {
                         format!("{author}: {text}{sending}")
                     }
                     Line::Activity(_) => "activity".into(),
+                    Line::Report { .. } => "report".into(),
                 })
                 .collect()
         })
@@ -531,7 +553,7 @@ mod tests {
     #[gpui::test]
     fn message_is_shown_while_it_is_sent(cx: &mut TestAppContext) {
         let demo = Arc::new(Demo::empty());
-        demo.create_colleague("Ada").unwrap();
+        demo.create_colleague("Ada", "").unwrap();
         for place in [Place::General, private(&demo, 0)] {
             let (thread, _) = open(demo.clone(), place, cx);
             thread.update(cx, |thread, cx| {
@@ -598,7 +620,7 @@ mod tests {
     #[gpui::test]
     fn long_conversation_is_read_by_parts(cx: &mut TestAppContext) {
         let demo = Arc::new(Demo::empty());
-        demo.create_colleague("Ada").unwrap();
+        demo.create_colleague("Ada", "").unwrap();
         let place @ Place::Private { conversation, .. } = private(&demo, 0) else {
             unreachable!()
         };

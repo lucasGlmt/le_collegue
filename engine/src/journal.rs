@@ -3,6 +3,7 @@
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 /// A dated [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +23,21 @@ pub enum Channel {
     Private,
     /// Shared by the human and all agents.
     General,
+}
+
+/// What a mission tells the human, through the conversation of its colleague.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)] // Fields are self-explanatory.
+pub enum Report {
+    /// It wrote a message.
+    Said { text: String },
+    /// It waits for an answer.
+    Asked { question: String },
+    /// It waits for an approval, which can't be given by a message.
+    NeedsApproval { skill: String },
+    /// It is over.
+    Completed { summary: String },
 }
 
 /// Something that happened during a mission.
@@ -60,6 +76,15 @@ pub enum Event {
         text: String,
         #[serde(default)]
         channel: Channel,
+    },
+    /// The human asked something about this mission in the conversation with its
+    /// colleague, who passed it on.
+    Requested { text: String },
+    /// In a conversation: a mission of the colleague told the human something.
+    MissionReported {
+        mission: Uuid,
+        objective: String,
+        report: Report,
     },
     /// The agent wrote to the human.
     AgentSaid {

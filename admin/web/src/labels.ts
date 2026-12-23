@@ -56,6 +56,21 @@ export function commands(status: MissionStatus): Command[] {
   }
 }
 
+type Report = Extract<Entry['event'], { type: 'mission_reported' }>['report']
+
+function describeReport(report: Report): string {
+  switch (report.type) {
+    case 'said':
+      return report.text
+    case 'asked':
+      return report.question
+    case 'needs_approval':
+      return `Attend ton accord pour utiliser ${report.skill}`
+    case 'completed':
+      return report.summary
+  }
+}
+
 /** A title, and what it is about if there is something to say. */
 export function describeEvent(event: Entry['event']): { title: string; details: string[] } {
   switch (event.type) {
@@ -75,6 +90,10 @@ export function describeEvent(event: Entry['event']): { title: string; details: 
       return { title: 'Réponse reçue', details: [event.answer] }
     case 'human_said':
       return { title: 'Ton message', details: [event.text] }
+    case 'requested':
+      return { title: 'Demandé dans la conversation', details: [event.text] }
+    case 'mission_reported':
+      return { title: `Mission : ${event.objective}`, details: [describeReport(event.report)] }
     case 'agent_said':
       return { title: "Message de l'agent", details: [event.text] }
     case 'note_saved':

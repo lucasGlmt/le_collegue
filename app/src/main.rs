@@ -1,9 +1,9 @@
 //! The desktop app. See the README for how it is organised.
 
 mod app_view;
+mod colleague_form;
 mod components;
 mod labels;
-mod new_colleague;
 mod route;
 mod screens;
 mod state;

@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{Colleague, ErrorBody, NewColleague, ReadMark};
+use protocol::{Colleague, ErrorBody, Instructions, NewColleague, ReadMark};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -15,13 +15,17 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(delete))
+        .routes(routes!(instruct))
         .routes(routes!(mark_read))
 }
+
+const _: () = assert!(protocol::MAX_INSTRUCTIONS == engine::MAX_INSTRUCTIONS);
 
 fn describe(view: ColleagueView) -> Colleague {
     Colleague {
         id: view.colleague.id(),
         name: view.colleague.name().into(),
+        instructions: view.colleague.instructions().into(),
         unread: view.unread,
         conversation: mission(&view.conversation),
     }
@@ -61,10 +65,42 @@ async fn create(
     Json(new): Json<NewColleague>,
 ) -> Result<(StatusCode, axum::Json<Colleague>), ApiError> {
     let colleague = blocking(supervisor, move |supervisor| {
-        supervisor.create_colleague(&new.name)
+        supervisor.create_colleague(&new.name, &new.instructions)
     })
     .await?;
     Ok((StatusCode::CREATED, axum::Json(describe(colleague))))
+}
+
+/// Instruct a colleague
+///
+/// Replaces its role and how to behave, in its conversation and all its
+/// missions. It follows them from its next decision, without being woken up.
+#[utoipa::path(
+    put,
+    path = "/{id}/instructions",
+    tag = "colleagues",
+    operation_id = "instruct_colleague",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    request_body = Instructions,
+    responses(
+        (status = OK, body = Colleague),
+        (
+            status = UNPROCESSABLE_ENTITY,
+            description = "Unknown colleague, or instructions too long",
+            body = ErrorBody
+        ),
+    )
+)]
+async fn instruct(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(new): Json<Instructions>,
+) -> Result<axum::Json<Colleague>, ApiError> {
+    let colleague = blocking(supervisor, move |supervisor| {
+        supervisor.instruct(id, &new.instructions)
+    })
+    .await?;
+    Ok(axum::Json(describe(colleague)))
 }
 
 /// Delete a colleague

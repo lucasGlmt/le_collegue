@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::components::{error_alert, journal, notes, raw_text, status_tag};
 use crate::labels;
 use crate::route::{Navigate, Route};
-use crate::state::{Live, Missions, OpenMission, is_over};
+use crate::state::{Live, Missions, OpenMission, Place, is_over};
 
 /// A mission, where the human replies to its agent.
 pub struct MissionScreen {
@@ -98,9 +98,18 @@ impl MissionScreen {
         let command = labels::command(mission.status)
             .map(|(label, actions)| self.button("command", label, actions, cx));
 
+        let title = match self.back {
+            // Its objective is not something that the human wrote.
+            Route::Channel(Place::Private { colleague, .. }) => {
+                let name = self.missions.read(cx).colleague_name(colleague);
+                labels::conversation(name.unwrap_or("ce collègue"))
+            }
+            _ => mission.objective.clone(),
+        };
+
         v_flex()
             .gap_2()
-            .child(div().text_2xl().child(mission.objective.clone()))
+            .child(div().text_2xl().child(title))
             .child(
                 h_flex()
                     .gap_3()

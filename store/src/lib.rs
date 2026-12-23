@@ -128,16 +128,22 @@ impl Store {
         Ok(Self { connection })
     }
 
-    /// Adds a colleague, or updates its name.
+    /// Adds a colleague, or updates its name and instructions.
     ///
     /// # Errors
     ///
     /// Any error from SQLite.
     pub fn save_colleague(&mut self, colleague: &Colleague) -> Result<(), StoreError> {
         self.connection.execute(
-            "INSERT INTO colleagues (id, name) VALUES (?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name",
-            params![colleague.id().to_string(), colleague.name()],
+            "INSERT INTO colleagues (id, name, instructions) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET
+                 name = excluded.name,
+                 instructions = excluded.instructions",
+            params![
+                colleague.id().to_string(),
+                colleague.name(),
+                colleague.instructions(),
+            ],
         )?;
         Ok(())
     }
@@ -150,7 +156,7 @@ impl Store {
     pub fn colleagues(&self) -> Result<Vec<Colleague>, StoreError> {
         let mut statement = self
             .connection
-            .prepare("SELECT id, name FROM colleagues ORDER BY rowid")?;
+            .prepare("SELECT id, name, instructions FROM colleagues ORDER BY rowid")?;
         let mut rows = statement.query([])?;
 
         let mut colleagues = Vec::new();
@@ -158,6 +164,7 @@ impl Store {
             colleagues.push(serde_json::from_value(json!({
                 "id": row.get::<_, String>(0)?,
                 "name": row.get::<_, String>(1)?,
+                "instructions": row.get::<_, String>(2)?,
             }))?);
         }
         Ok(colleagues)
@@ -390,7 +397,7 @@ impl Store {
     }
 
     /// Number of messages of agents that the human has not read, by colleague, or
-    /// `None` for the general channel. Those without any are left out.
+    /// `None` for the general channel. What missions report counts as one. Those without any are left out.
     ///
     /// # Errors
     ///
@@ -404,8 +411,15 @@ impl Store {
                  WHERE kind = 'agent_said' AND colleague_id IS NOT NULL
              )
              SELECT colleague_id, COUNT(*)
-             FROM said JOIN colleagues ON colleagues.id = colleague_id
-             WHERE is_conversation = 1 AND is_general IS NOT 1 AND at > read_until
+             FROM (
+                 SELECT colleague_id, at FROM said
+                 WHERE is_conversation = 1 AND is_general IS NOT 1
+                 UNION ALL
+                 SELECT colleague_id, at
+                 FROM journal JOIN missions ON missions.id = mission_id
+                 WHERE kind = 'mission_reported' AND colleague_id IS NOT NULL
+             ) JOIN colleagues ON colleagues.id = colleague_id
+             WHERE at > read_until
              GROUP BY colleague_id
              UNION ALL
              SELECT NULL, COUNT(*) FROM said

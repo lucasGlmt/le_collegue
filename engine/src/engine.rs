@@ -5,10 +5,11 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::{
     Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory, MemoryError,
-    Mission, MissionError, MissionStatus, Skill, SkillInfo, Snapshot,
+    Mission, MissionBrief, MissionError, MissionStatus, Report, Skill, SkillInfo, Snapshot,
 };
 
 /// Longest message that a human can write, in characters.
@@ -126,6 +127,10 @@ pub enum State {
 /// ```
 pub struct Engine {
     mission: Mission,
+    /// Not in the snapshot: it lives apart from its missions.
+    colleague: Option<Colleague>,
+    /// Lists the other missions of the colleague.
+    missions: Box<dyn Fn() -> Vec<MissionBrief> + Send>,
     brain: Box<dyn Brain>,
     skills: Vec<Box<dyn Skill>>,
     /// Same order as `skills`. Read once, so that a skill can't change its name
@@ -171,6 +176,8 @@ impl Engine {
 
         Self {
             mission,
+            colleague: None,
+            missions: Box::new(Vec::new),
             brain: Box::new(brain),
             skills: Vec::new(),
             infos: Vec::new(),
@@ -205,6 +212,28 @@ impl Engine {
         self.infos.push(info);
         self.skills.push(Box::new(skill));
         Ok(self)
+    }
+
+    /// Lets the agent see the other missions of its colleague, listed before each
+    /// decision. Meant for conversations.
+    pub fn with_missions(
+        mut self,
+        missions: impl Fn() -> Vec<MissionBrief> + Send + 'static,
+    ) -> Self {
+        self.missions = Box::new(missions);
+        self
+    }
+
+    /// Tells the agent who it is, or what changed about it: it takes it into
+    /// account at its next decision, without being woken up.
+    ///
+    /// This is not part of the snapshot, and must be done again after
+    /// [`restore`](Self::restore). It is ignored if the mission is in charge of
+    /// someone else.
+    pub fn introduce(&mut self, colleague: Colleague) {
+        if self.mission.colleague_id() == Some(colleague.id()) {
+            self.colleague = Some(colleague);
+        }
     }
 
     /// Replaces all skills, if none has the same name as another.
@@ -375,14 +404,50 @@ impl Engine {
         channel: Channel,
         text: impl Into<String>,
     ) -> Result<(), EngineError> {
+        let text = text.into();
+        check_message(&text)?;
+        self.hear(now, Event::HumanSaid { text, channel })
+    }
+
+    /// Same as [`say`](Self::say), for what the human asked elsewhere: in the
+    /// conversation with the colleague in charge of this mission.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::InvalidMessage`] or [`EngineError::MissionOver`].
+    pub fn request(&mut self, now: SystemTime, text: impl Into<String>) -> Result<(), EngineError> {
+        let text = text.into();
+        check_message(&text)?;
+        self.hear(now, Event::Requested { text })
+    }
+
+    /// Adds to a conversation what another mission of the colleague told the
+    /// human. The agent knows it from its next decision, without being woken up.
+    pub fn report(
+        &mut self,
+        now: SystemTime,
+        mission: Uuid,
+        objective: impl Into<String>,
+        report: Report,
+    ) {
+        let objective = objective.into();
+        self.log(
+            now,
+            Event::MissionReported {
+                mission,
+                objective,
+                report,
+            },
+        );
+    }
+
+    /// Logs a message, and wakes up the agent to read it.
+    fn hear(&mut self, now: SystemTime, message: Event) -> Result<(), EngineError> {
         let status = self.mission.status();
         if status.is_terminal() {
             return Err(EngineError::MissionOver(status));
         }
-        let text = text.into();
-        check_message(&text)?;
-
-        self.log(now, Event::HumanSaid { text, channel });
+        self.log(now, message);
         if !matches!(self.state, State::AwaitingApproval { .. }) {
             self.state = State::Ready;
         }
@@ -470,6 +535,7 @@ impl Engine {
         if self.mission.colleague_id() == previous {
             return Ok(());
         }
+        self.colleague = colleague.cloned();
 
         if matches!(self.state, State::AwaitingApproval { .. }) {
             self.state = State::Ready;
@@ -535,9 +601,12 @@ impl Engine {
 
     /// Asks the brain for one decision and applies it.
     fn step(&mut self, now: SystemTime) {
+        let missions = (self.missions)();
         let decision = self.brain.decide(&Context {
             now,
+            colleague: self.colleague.as_ref(),
             mission: &self.mission,
+            missions: &missions,
             journal: &self.journal,
             memory: &self.memory,
             skills: &self.infos,

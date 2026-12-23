@@ -81,6 +81,10 @@ cargo run -p app
 
 L'app s'ouvre sur le canal Général. Chaque collègue a son canal, avec un point orange s'il attend ton accord. Le nombre à côté d'un canal compte les messages non lus : l'API les retient, même quand l'app est fermée. Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver ».
 
+Le bouton « + » ajoute un collègue, avec son nom, son rôle et ses consignes. Il les suit dans sa conversation et dans toutes ses missions. Le bouton « Configurer » de son canal les modifie : elles comptent dès sa prochaine décision.
+
+Un collègue connaît ses missions. Demande-lui dans son canal d'en exécuter une ou de répondre à sa question : il la réveille tout de suite. Ce que ses missions t'écrivent, te demandent ou terminent arrive dans ce même canal, avec un lien vers la mission. Seuls les accords se donnent sur la mission elle-même.
+
 Dans `app/src` :
 
 - `screens` : un fichier par écran. Un écran affiche l'état et transforme les clics en actions

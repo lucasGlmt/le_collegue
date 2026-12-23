@@ -3,16 +3,17 @@ use std::sync::Arc;
 use client::{Api, Error};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ListAlignment, ParentElement, Render, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, div, px,
+    ListAlignment, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use protocol::{Action, Mission, MissionStatus, State};
 use uuid::Uuid;
 
+use crate::colleague_form::ColleagueForm;
 use crate::components::{error_alert, message, raw_text};
 use crate::labels;
 use crate::route::{Navigate, Route};
@@ -239,7 +240,20 @@ impl ChannelScreen {
         };
         let buttons = match place {
             Place::General => None,
-            Place::Private { conversation, .. } => Some([
+            Place::Private {
+                colleague,
+                conversation,
+            } => Some([
+                Button::new("configure")
+                    .debug_selector(|| "configure".into())
+                    .ghost()
+                    .label("Configurer")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let colleague = this.missions.read(cx).colleague(colleague).cloned();
+                        if colleague.is_some() {
+                            ColleagueForm::open(this.missions.clone(), colleague, window, cx);
+                        }
+                    })),
                 Button::new("journal")
                     .debug_selector(|| "journal".into())
                     .ghost()
@@ -303,7 +317,7 @@ impl ChannelScreen {
         MessageScroller::new("messages", self.scroller.clone(), move |index, _, cx| {
             let line = this
                 .upgrade()
-                .and_then(|this| this.read(cx).line(index, cx));
+                .and_then(|entity| entity.read(cx).line(index, &this, cx));
             div().w_full().px_6().py_1().children(line)
         })
         .with_row_style(StyleRefinement::default().pb(px(4.0)))
@@ -313,13 +327,40 @@ impl ChannelScreen {
         .into_any_element()
     }
 
-    fn line(&self, index: usize, cx: &App) -> Option<AnyElement> {
+    fn line(&self, index: usize, this: &WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
+        let name = |id| -> SharedString {
+            let name = self.missions.read(cx).colleague_name(id);
+            name.unwrap_or("Collègue").to_owned().into()
+        };
         Some(match self.lines.get(index)? {
+            Line::Report {
+                author,
+                at,
+                mission,
+                objective,
+                report,
+            } => {
+                let (this, mission) = (this.clone(), *mission);
+                let open = Button::new(("mission", index))
+                    .debug_selector(move || format!("report-{index}"))
+                    .link()
+                    .small()
+                    .label(labels::mission(objective))
+                    .on_click(move |_, _, cx| {
+                        // Fails if the channel was closed.
+                        let _ = this.update(cx, |_, cx| {
+                            cx.emit(Navigate(Route::Mission(mission)));
+                        });
+                    });
+                let text = labels::report(report).into();
+                v_flex()
+                    .items_start()
+                    .child(message(Some(name(*author)), Some(*at), text, cx))
+                    .child(open)
+                    .into_any_element()
+            }
             Line::Message { author, at, text } => {
-                let author = author.map(|id| {
-                    let name = self.missions.read(cx).colleague_name(id);
-                    name.unwrap_or("Collègue").to_owned().into()
-                });
+                let author = author.map(name);
                 message(author, *at, text.clone().into(), cx).into_any_element()
             }
             Line::Activity(entry) => {

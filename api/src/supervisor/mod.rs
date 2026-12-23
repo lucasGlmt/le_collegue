@@ -1,6 +1,7 @@
 //! Runs agents, without knowing how they are administered.
 
 mod action;
+mod missions;
 mod worker;
 
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub use action::Action;
+use missions::{OwnMissions, RunMission};
 use worker::{Order, Worker};
 
 /// How to behave in a conversation, given to colleagues instead of a mission.
@@ -119,7 +121,7 @@ const MAX_LATE_UPDATES: usize = 256;
 pub struct Supervisor {
     store: Arc<Mutex<Store>>,
     factory: Box<dyn AgentFactory>,
-    workers: Mutex<HashMap<Uuid, Worker>>,
+    workers: Arc<Mutex<HashMap<Uuid, Worker>>>,
     /// Held while missions are given to colleagues or these deleted, so that no
     /// mission is given to a deleted one.
     assigning: Mutex<()>,
@@ -143,7 +145,7 @@ impl Supervisor {
         let supervisor = Self {
             store: Arc::new(Mutex::new(store)),
             factory: Box::new(factory),
-            workers: Mutex::default(),
+            workers: Arc::default(),
             assigning: Mutex::default(),
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
         };
@@ -155,7 +157,9 @@ impl Supervisor {
             if overview.mission.status().is_terminal() {
                 continue;
             }
-            if let Some(snapshot) = supervisor.store().load(overview.mission.id())? {
+            // Not in the condition either: creating the engine reads the store.
+            let snapshot = supervisor.store().load(overview.mission.id())?;
+            if let Some(snapshot) = snapshot {
                 engines.push(supervisor.engine(snapshot)?);
             }
         }
@@ -196,8 +200,12 @@ impl Supervisor {
     /// # Errors
     ///
     /// Any [`SupervisorError`].
-    pub fn create_colleague(&self, name: &str) -> Result<ColleagueView, SupervisorError> {
-        let colleague = Colleague::new(name)?;
+    pub fn create_colleague(
+        &self,
+        name: &str,
+        instructions: &str,
+    ) -> Result<ColleagueView, SupervisorError> {
+        let colleague = Colleague::new(name)?.with_instructions(instructions)?;
         self.store().save_colleague(&colleague)?;
         let conversation = self.start_conversation(&colleague)?;
         Ok(ColleagueView {
@@ -205,6 +213,39 @@ impl Supervisor {
             conversation,
             unread: 0,
         })
+    }
+
+    /// Replaces the instructions of a colleague: its role and how to behave, in its
+    /// conversation and all its missions. It follows them from its next decision,
+    /// without being woken up.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownColleague`], [`SupervisorError::Colleague`] or
+    /// [`SupervisorError::Store`].
+    pub fn instruct(&self, id: Uuid, instructions: &str) -> Result<ColleagueView, SupervisorError> {
+        let _assigning = lock(&self.assigning);
+        let colleague = self.find_colleague(id)?.with_instructions(instructions)?;
+        self.store().save_colleague(&colleague)?;
+
+        let mut missions = self.store().missions()?;
+        missions.retain(|overview| overview.mission.colleague_id() == Some(id));
+        for overview in missions {
+            if let Some(worker) = self.workers().get(&overview.mission.id()) {
+                // No need to wait: orders are followed one after the other. An agent
+                // that stopped will read them when it restarts.
+                drop(worker.handle().send(Order::Introduce(colleague.clone())));
+            }
+        }
+        self.publish(Update::Everything);
+        self.colleague(id)
+    }
+
+    fn colleague(&self, id: Uuid) -> Result<ColleagueView, SupervisorError> {
+        let mut colleagues = self.colleagues()?.into_iter();
+        colleagues
+            .find(|view| view.colleague.id() == id)
+            .ok_or(SupervisorError::UnknownColleague(id))
     }
 
     /// Deletes a colleague and its conversation, including what it wrote in the
@@ -373,10 +414,7 @@ impl Supervisor {
     ) -> Result<ColleagueView, SupervisorError> {
         let until = until.min(SystemTime::now());
         self.store().mark_read(Some(colleague), until)?;
-        let mut colleagues = self.colleagues()?.into_iter();
-        let view = colleagues
-            .find(|view| view.colleague.id() == colleague)
-            .ok_or(SupervisorError::UnknownColleague(colleague))?;
+        let view = self.colleague(colleague)?;
         self.publish(Update::Mission {
             id: view.conversation.overview.mission.id(),
         });
@@ -542,14 +580,29 @@ impl Supervisor {
 
     fn engine(&self, snapshot: Snapshot) -> Result<Engine, SupervisorError> {
         let brain = self.factory.brain().map_err(SupervisorError::Factory)?;
-        let skills = self.factory.skills(snapshot.mission());
+        let mut skills = self.factory.skills(snapshot.mission());
         let is_conversation = snapshot.mission().is_conversation();
+        let colleague = match snapshot.mission().colleague_id() {
+            Some(id) => Some(self.find_colleague(id)?),
+            None => None,
+        };
         let mut engine = Engine::restore(snapshot, brain);
-        if is_conversation {
-            engine = engine.with_limits(Limits {
-                min_sleep: MIN_SLEEP,
-                ..Limits::default()
-            });
+        if let Some(colleague) = colleague {
+            engine.introduce(colleague);
+        }
+        if is_conversation && let Some(colleague) = engine.mission().colleague_id() {
+            let missions = OwnMissions {
+                colleague,
+                store: Arc::clone(&self.store),
+                workers: Arc::downgrade(&self.workers),
+            };
+            skills.push(Box::new(RunMission::new(missions.clone())));
+            engine = engine
+                .with_missions(move || missions.list())
+                .with_limits(Limits {
+                    min_sleep: MIN_SLEEP,
+                    ..Limits::default()
+                });
         }
         for skill in skills {
             engine = engine
@@ -562,6 +615,7 @@ impl Supervisor {
     fn spawn(&self, engine: Engine) {
         let id = engine.mission().id();
         let store = Arc::clone(&self.store);
+        let workers = Arc::downgrade(&self.workers);
         let updates = lock(&self.updates).clone();
         let mut known = engine.journal().len();
         let worker = Worker::spawn(engine, move |engine| {
@@ -569,6 +623,16 @@ impl Supervisor {
 
             let new = &engine.journal()[known..];
             known = engine.journal().len();
+            let mission = engine.mission();
+            if !mission.is_conversation() {
+                let reports: Vec<_> = new
+                    .iter()
+                    .filter_map(|entry| missions::report(&entry.event))
+                    .collect();
+                if !reports.is_empty() {
+                    missions::send_reports(mission, reports, &store, &workers);
+                }
+            }
             if let Some(updates) = &updates {
                 // They fail when nobody listens.
                 let _ = updates.send(Update::Mission { id });

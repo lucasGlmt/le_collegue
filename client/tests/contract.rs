@@ -73,7 +73,7 @@ fn wait_until_asleep(api: &dyn Api, id: Uuid) {
 
 fn check(api: &dyn Api) {
     assert!(api.missions().unwrap().is_empty());
-    let ada = api.create_colleague("Ada").unwrap();
+    let ada = api.create_colleague("Ada", "").unwrap();
     assert_eq!(ada.name, "Ada");
     assert_eq!(api.colleagues().unwrap(), std::slice::from_ref(&ada));
 
@@ -125,7 +125,7 @@ fn check(api: &dyn Api) {
     assert_eq!(code(api.act(id, &delete)), "unknown_note");
     assert_eq!(code(api.act(id, &note(" "))), "invalid_note");
     assert_eq!(code(api.mission(Uuid::nil())), "unknown_mission");
-    assert_eq!(code(api.create_colleague(" ")), "invalid_colleague");
+    assert_eq!(code(api.create_colleague(" ", "")), "invalid_colleague");
     assert_eq!(code(api.create_mission(ada.id, " ")), "invalid_mission");
     let unknown = api.create_mission(Uuid::nil(), "Test");
     assert_eq!(code(unknown), "unknown_colleague");
@@ -139,8 +139,8 @@ fn check(api: &dyn Api) {
 }
 
 fn check_assignments(api: &dyn Api) {
-    let ada = api.create_colleague("Ada").unwrap();
-    let bob = api.create_colleague("Bob").unwrap();
+    let ada = api.create_colleague("Ada", "").unwrap();
+    let bob = api.create_colleague("Bob", "").unwrap();
     let id = api.create_mission(ada.id, "Test").unwrap().id;
     api.act(id, &Action::Submit).unwrap();
 
@@ -187,12 +187,27 @@ fn assignments_behave_the_same() {
 
 /// Its agents always wait for a message, and never reply.
 fn check_channels(api: &dyn Api) {
-    let ada = api.create_colleague("Ada").unwrap();
-    let bob = api.create_colleague("Bob").unwrap();
+    let ada = api.create_colleague("Ada", "").unwrap();
+    let bob = api.create_colleague("Bob", "").unwrap();
     assert_eq!(ada.conversation.state, State::Idle);
     assert_eq!(ada.conversation.status, MissionStatus::Active);
     assert!(api.missions().unwrap().is_empty());
     assert!(api.general().unwrap().is_empty());
+
+    let eve = api.create_colleague("Eve", "Be brief").unwrap();
+    assert_eq!(eve.instructions, "Be brief");
+    assert_eq!(api.instruct(eve.id, "").unwrap().instructions, "");
+    let longest = "é".repeat(4_000);
+    let eve = api.instruct(eve.id, &longest).unwrap();
+    assert_eq!(eve.instructions, longest);
+    assert_eq!(api.colleagues().unwrap()[2], eve);
+    let longer = longest + "é";
+    assert_eq!(code(api.instruct(eve.id, &longer)), "invalid_colleague");
+    let refused = api.create_colleague("Max", &longer);
+    assert_eq!(code(refused), "invalid_colleague");
+    let unknown = api.instruct(Uuid::new_v4(), "");
+    assert_eq!(code(unknown), "unknown_colleague");
+    api.delete_colleague(eve.id).unwrap();
 
     // Nobody has written yet, but this must be accepted.
     let now = jiff::Timestamp::now();
@@ -283,12 +298,12 @@ fn demo_requests_can_be_replied_to() {
 }
 
 fn check_updates(api: &dyn Api) {
-    let id = api.create_colleague("Ada").unwrap().conversation.id;
+    let id = api.create_colleague("Ada", "").unwrap().conversation.id;
     let mut updates = api.updates().unwrap();
     assert_eq!(updates.next(), Some(Update::Everything));
     api.act(id, &Action::Pause).unwrap();
     assert_eq!(updates.next(), Some(Update::Mission { id }));
-    api.create_colleague("Bob").unwrap();
+    api.create_colleague("Bob", "").unwrap();
     assert_eq!(updates.next(), Some(Update::Everything));
 }
 

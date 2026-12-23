@@ -67,6 +67,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/colleagues/{id}/instructions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Instruct a colleague
+         * @description Replaces its role and how to behave, in its conversation and all its
+         *     missions. It follows them from its next decision, without being woken up.
+         */
+        put: operations["instruct_colleague"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/colleagues/{id}/read": {
         parameters: {
             query?: never;
@@ -376,6 +397,12 @@ export interface components {
             conversation: components["schemas"]["Mission"];
             /** Format: uuid */
             id: string;
+            /**
+             * @description Its role and how to behave, in this conversation and all its missions.
+             *     Empty if nothing was said.
+             * @example You are our accountant. Be formal.
+             */
+            instructions: string;
             /** @example Ada */
             name: string;
             /** @description How many of its messages in this conversation are unread. */
@@ -447,6 +474,17 @@ export interface components {
             /** @enum {string} */
             type: "human_said";
         } | {
+            text: string;
+            /** @enum {string} */
+            type: "requested";
+        } | {
+            /** Format: uuid */
+            mission: string;
+            objective: string;
+            report: components["schemas"]["Report"];
+            /** @enum {string} */
+            type: "mission_reported";
+        } | {
             channel: components["schemas"]["Channel"];
             text: string;
             /** @enum {string} */
@@ -509,6 +547,17 @@ export interface components {
             author?: string | null;
             text: string;
         };
+        /**
+         * @description The role of a colleague and how to behave, in its conversation and all its
+         *     missions.
+         */
+        Instructions: {
+            /**
+             * @description At most 4000 characters. Empty for none.
+             * @example You are our accountant. Be formal.
+             */
+            instructions: string;
+        };
         JournalPage: {
             entries: components["schemas"]["Entry"][];
             /** @description `from` of the next page. Null if this is the last one. */
@@ -538,6 +587,8 @@ export interface components {
         /** @enum {string} */
         MissionStatus: "draft" | "pending" | "active" | "paused" | "completed" | "cancelled";
         NewColleague: {
+            /** @description See [`Instructions`]. */
+            instructions?: string;
             /**
              * @description Can't be blank.
              * @example Ada
@@ -576,6 +627,24 @@ export interface components {
              * @description Time of the last message read. An earlier one than before changes nothing.
              */
             until: string;
+        };
+        /** @description What a mission tells the human, in the conversation of its colleague. */
+        Report: {
+            text: string;
+            /** @enum {string} */
+            type: "said";
+        } | {
+            question: string;
+            /** @enum {string} */
+            type: "asked";
+        } | {
+            skill: string;
+            /** @enum {string} */
+            type: "needs_approval";
+        } | {
+            summary: string;
+            /** @enum {string} */
+            type: "completed";
         };
         /** @description What the agent is doing, or waiting for. */
         State: {
@@ -719,6 +788,41 @@ export interface operations {
                 content?: never;
             };
             /** @description Unknown colleague */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    instruct_colleague: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the colleague */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Instructions"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Colleague"];
+                };
+            };
+            /** @description Unknown colleague, or instructions too long */
             422: {
                 headers: {
                     [name: string]: unknown;

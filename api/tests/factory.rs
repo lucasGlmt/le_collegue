@@ -45,7 +45,6 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
             ("list_mails", false),
             ("read_mail", false),
             ("send_mail", true),
-            ("notify", false),
         ]
     );
 }

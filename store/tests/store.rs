@@ -228,8 +228,12 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v3, expected);
     let v4 = check_fixture(include_str!("fixtures/v4.sql"), new_events.clone());
     assert_eq!(v4, expected);
-    let v5 = check_fixture(include_str!("fixtures/v5.sql"), new_events);
+    let v5 = check_fixture(include_str!("fixtures/v5.sql"), new_events.clone());
     assert_eq!(v5, expected);
+    let v6 = check_fixture(include_str!("fixtures/v6.sql"), new_events.clone());
+    assert_eq!(v6, expected);
+    let v7 = check_fixture(include_str!("fixtures/v7.sql"), new_events);
+    assert_eq!(v7, expected);
 }
 
 #[test]
@@ -509,4 +513,16 @@ fn missions_outlive_their_colleague_but_not_its_conversation() {
     let overview = store.mission(mission.id()).unwrap().unwrap();
     assert_eq!(overview.mission, mission);
     assert_eq!(overview.state, State::Ready);
+}
+
+#[test]
+fn instructions_of_a_colleague_are_replaced() {
+    let database = Database::new();
+    let mut store = database.open();
+    let mut ada = Colleague::new("Ada").unwrap();
+    for instructions in ["", "Be formal.\nIt's important", ""] {
+        ada = ada.with_instructions(instructions).unwrap();
+        store.save_colleague(&ada).unwrap();
+        assert_eq!(store.colleagues().unwrap(), std::slice::from_ref(&ada));
+    }
 }

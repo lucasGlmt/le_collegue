@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use jiff::{SignedDuration, Timestamp};
 use protocol::{
     Action, Author, Channel, Colleague, Delivery, Entry, Event, GeneralMessage, JournalPage,
-    Mission, MissionStatus, Note, State, Update,
+    MAX_INSTRUCTIONS, Mission, MissionStatus, Note, Report, State, Update,
 };
 use uuid::Uuid;
 
@@ -32,6 +32,7 @@ struct World {
 struct Member {
     id: Uuid,
     name: String,
+    instructions: String,
     conversation: Simulated,
     read: Timestamp,
 }
@@ -46,7 +47,7 @@ impl Member {
                     Event::AgentSaid {
                         channel: Channel::Private,
                         ..
-                    }
+                    } | Event::MissionReported { .. }
                 ) && entry.at > self.read
             })
             .count()
@@ -56,6 +57,7 @@ impl Member {
         Colleague {
             id: self.id,
             name: self.name.clone(),
+            instructions: self.instructions.clone(),
             unread: self.unread(),
             conversation: self.conversation.mission.clone(),
         }
@@ -81,9 +83,19 @@ impl Demo {
     /// With missions in all situations.
     pub fn new() -> Self {
         let mut world = World::default();
-        let ada = world.add_colleague("Ada").id;
-        let marcel = world.add_colleague("Marcel").id;
-        world.add_colleague("Zoé");
+        let ada = world
+            .add_colleague(
+                "Ada",
+                "Tu es mon assistante. Réponds en deux phrases au plus, et vouvoie mes clients.",
+            )
+            .id;
+        let marcel = world
+            .add_colleague(
+                "Marcel",
+                "Tu es comptable. Vérifie chaque chiffre deux fois.",
+            )
+            .id;
+        let zoe = world.add_colleague("Zoé", "").id;
 
         world.announce("Bonjour à tous ! Qui peut préparer la réunion de jeudi ?");
         world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
@@ -99,6 +111,9 @@ impl Demo {
             "send_mail",
             "To: zoe@example.com\nSubject: Re: Jeudi\n\nBonjour Zoé,\n\nJeudi à 10 h me convient.",
         );
+
+        let conversation = &mut world.members[2].conversation;
+        conversation.hear("Récupère les actualités", Channel::Private);
 
         let conversation = &mut world.members[1].conversation;
         conversation.hear("Tu as fini le bilan des ventes ?", Channel::Private);
@@ -123,9 +138,15 @@ impl Demo {
         let mission = world.add(marcel, "Prépare le bilan des ventes du trimestre");
         mission.start();
         mission.log(succeeded("list_files", "", "ventes-t3.csv\nventes-t4.csv"));
-        mission.ask("Dois-je comparer avec le même trimestre de l'an dernier ?");
+        let question = "Dois-je comparer avec le même trimestre de l'an dernier ?";
+        mission.ask(question);
+        let report = Report::Asked {
+            question: question.into(),
+        };
+        let event = mission.reported(report);
+        world.members[1].conversation.log(event);
 
-        let mission = world.add(ada, "Résume chaque matin l'actualité de Rust");
+        let mission = world.add(zoe, "Résume chaque matin l'actualité de Rust");
         mission.start();
         // Several pages of journal.
         for day in 1..=40 {
@@ -133,6 +154,10 @@ impl Demo {
             mission.log(succeeded("create_file", &format!("jour-{day}.md"), &output));
             mission.sleep();
         }
+        let event = mission.reported(Report::Said {
+            text: "Rien de neuf sur le blog de Rust depuis hier.".into(),
+        });
+        world.members[2].conversation.log(event);
 
         let mission = world.add(marcel, "Trie les factures du dossier");
         mission.start();
@@ -176,7 +201,7 @@ impl World {
         self.watchers.retain(|watcher| watcher.send(update).is_ok());
     }
 
-    fn add_colleague(&mut self, name: &str) -> Colleague {
+    fn add_colleague(&mut self, name: &str, instructions: &str) -> Colleague {
         let id = Uuid::new_v4();
         let objective = format!("Tu es {name}, un collègue de l'humain.");
         let mut conversation = Simulated::new(id, &objective);
@@ -185,6 +210,7 @@ impl World {
         let member = Member {
             id,
             name: name.into(),
+            instructions: instructions.into(),
             conversation,
             read: Timestamp::UNIX_EPOCH,
         };
@@ -295,6 +321,15 @@ impl Simulated {
             text: text.into(),
             channel: Channel::Private,
         });
+    }
+
+    /// What the conversation of its colleague shows.
+    fn reported(&self, report: Report) -> Event {
+        Event::MissionReported {
+            mission: self.mission.id,
+            objective: self.mission.objective.clone(),
+            report,
+        }
     }
 
     fn idle(&mut self) {
@@ -513,6 +548,16 @@ fn check_message(text: &str) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_instructions(instructions: &str) -> Result<(), Error> {
+    if instructions.chars().count() > MAX_INSTRUCTIONS {
+        return Err(refused(
+            "invalid_colleague",
+            "the instructions are too long",
+        ));
+    }
+    Ok(())
+}
+
 fn succeeded(skill: &str, input: &str, output: &str) -> Event {
     Event::SkillSucceeded {
         skill: skill.into(),
@@ -533,12 +578,23 @@ impl Api for Demo {
         Ok(self.world().members.iter().map(Member::describe).collect())
     }
 
-    fn create_colleague(&self, name: &str) -> Result<Colleague, Error> {
+    fn create_colleague(&self, name: &str, instructions: &str) -> Result<Colleague, Error> {
         if name.trim().is_empty() {
             return Err(refused("invalid_colleague", "a colleague needs a name"));
         }
+        check_instructions(instructions)?;
         let mut world = self.world();
-        let colleague = world.add_colleague(name);
+        let colleague = world.add_colleague(name, instructions);
+        world.publish(Update::Everything);
+        Ok(colleague)
+    }
+
+    fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error> {
+        let mut world = self.world();
+        let member = world.member(id)?;
+        check_instructions(instructions)?;
+        member.instructions = instructions.into();
+        let colleague = member.describe();
         world.publish(Update::Everything);
         Ok(colleague)
     }
@@ -678,7 +734,7 @@ mod tests {
         let demo = Demo::new();
         let marcel = demo.colleagues().unwrap()[1].clone();
         let start = (marcel.unread, demo.general_unread().unwrap());
-        assert_eq!(start, (2, 4));
+        assert_eq!(start, (3, 4));
         demo.mark_read(marcel.id, Timestamp::now()).unwrap();
         demo.mark_general_read(Timestamp::now()).unwrap();
         assert_eq!(demo.colleagues().unwrap()[1].unread, 0);

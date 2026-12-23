@@ -17,6 +17,13 @@ pub struct Colleague {
     pub id: Uuid,
     #[cfg_attr(feature = "openapi", schema(example = "Ada"))]
     pub name: String,
+    /// Its role and how to behave, in this conversation and all its missions.
+    /// Empty if nothing was said.
+    #[cfg_attr(
+        feature = "openapi",
+        schema(example = "You are our accountant. Be formal.")
+    )]
+    pub instructions: String,
     /// How many of its messages in this conversation are unread.
     pub unread: usize,
     /// The private conversation with it: a mission that never ends. Messages are
@@ -30,6 +37,25 @@ pub struct NewColleague {
     /// Can't be blank.
     #[cfg_attr(feature = "openapi", schema(example = "Ada"))]
     pub name: String,
+    /// See [`Instructions`].
+    #[serde(default)]
+    pub instructions: String,
+}
+
+/// Longest instructions, in characters.
+pub const MAX_INSTRUCTIONS: usize = 4_000;
+
+/// The role of a colleague and how to behave, in its conversation and all its
+/// missions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Instructions {
+    /// At most 4000 characters. Empty for none.
+    #[cfg_attr(
+        feature = "openapi",
+        schema(example = "You are our accountant. Be formal.")
+    )]
+    pub instructions: String,
 }
 
 /// An objective given to a colleague.
@@ -211,6 +237,27 @@ pub struct Entry {
     pub event: Event,
 }
 
+/// What a mission tells the human, in the conversation of its colleague.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Report {
+    Said {
+        text: String,
+    },
+    /// It waits for an answer.
+    Asked {
+        question: String,
+    },
+    /// It waits for an approval, to give on the mission itself.
+    NeedsApproval {
+        skill: String,
+    },
+    Completed {
+        summary: String,
+    },
+}
+
 /// Something that happened during a mission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -250,6 +297,17 @@ pub enum Event {
     HumanSaid {
         text: String,
         channel: Channel,
+    },
+    /// The human asked something about this mission in the conversation with its
+    /// colleague, who passed it on.
+    Requested {
+        text: String,
+    },
+    /// In a conversation: a mission of the colleague told the human something.
+    MissionReported {
+        mission: Uuid,
+        objective: String,
+        report: Report,
     },
     /// The agent wrote to the human.
     AgentSaid {

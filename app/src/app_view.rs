@@ -10,7 +10,7 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use protocol::Colleague;
 
-use crate::new_colleague::{Created, NewColleague};
+use crate::colleague_form::{ColleagueForm, Created};
 use crate::route::{Navigate, Route};
 use crate::screens::{ChannelScreen, MissionScreen, MissionsScreen};
 use crate::state::{Live, Missions, Place, is_waiting};
@@ -21,7 +21,6 @@ pub struct AppView {
     api: Arc<dyn Api>,
     live: Entity<Live>,
     missions: Entity<Missions>,
-    new_colleague: Entity<NewColleague>,
     route: Route,
     screen: AnyView,
     /// Listens to the screen.
@@ -44,16 +43,6 @@ impl AppView {
         })
         .detach();
 
-        let new_colleague = cx.new(|cx| NewColleague::new(missions.clone(), window, cx));
-        cx.subscribe_in(
-            &new_colleague,
-            window,
-            |this, _, Created(colleague), window, cx| {
-                this.navigate(Route::Channel(private(colleague)), window, cx);
-            },
-        )
-        .detach();
-
         let general = cx.new(|cx| {
             let api = Arc::clone(&api);
             ChannelScreen::new(api, &live, missions.clone(), Place::General, window, cx)
@@ -64,7 +53,6 @@ impl AppView {
             api,
             live,
             missions,
-            new_colleague,
             route: Route::Channel(Place::General),
             screen,
             _navigation: navigation,
@@ -189,12 +177,44 @@ impl AppView {
                         .size_full()
                         .gap_1()
                         .child(general)
-                        .child(self.new_colleague.clone())
+                        .child(self.colleagues_title(cx))
                         .children(colleagues)
                         .overflow_y_scrollbar(),
                 ),
             )
             .child(missions)
+    }
+
+    /// The title of the list of colleagues, with a button to add one.
+    fn colleagues_title(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let highlight = theme.sidebar_accent;
+        h_flex()
+            .flex_none()
+            .pt_3()
+            .pl_2()
+            .justify_between()
+            .text_color(theme.muted_foreground)
+            .child(div().text_xs().child("Collègues"))
+            .child(
+                div()
+                    .id("add-colleague")
+                    .debug_selector(|| "add-colleague".into())
+                    .px_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(highlight))
+                    .on_click(cx.listener(|this, _, window, cx| this.add_colleague(window, cx)))
+                    .child("+"),
+            )
+    }
+
+    fn add_colleague(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = ColleagueForm::open(self.missions.clone(), None, window, cx);
+        cx.subscribe_in(&form, window, |this, _, Created(colleague), window, cx| {
+            this.navigate(Route::Channel(private(colleague)), window, cx);
+        })
+        .detach();
     }
 
     /// A line of the sidebar, with the number of unread messages, and a dot if
@@ -285,6 +305,7 @@ impl Render for AppView {
 mod tests {
     use client::Demo;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
     use protocol::State;
 
     use super::*;
@@ -294,9 +315,14 @@ mod tests {
         let demo = Arc::new(Demo::new());
         let api = Arc::clone(&demo);
         let live = cx.new(|_| Live::silent());
-        let (view, cx) = cx.add_window_view(|window, cx| AppView::new(api, live, window, cx));
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| AppView::new(api, live, window, cx));
+            view = Some(app.clone());
+            Root::new(app, window, cx)
+        });
         cx.run_until_parked();
-        (demo, view, cx)
+        (demo, view.unwrap(), cx)
     }
 
     fn click(cx: &mut VisualTestContext, name: &'static str) {
@@ -397,14 +423,14 @@ mod tests {
             (demo.general_unread().unwrap(), marcel)
         };
         // Behind other windows, nothing is seen.
-        assert_eq!(unread(), (4, 2));
+        assert_eq!(unread(), (4, 3));
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        assert_eq!(unread(), (0, 2));
+        assert_eq!(unread(), (0, 3));
 
         cx.deactivate_window();
         click(cx, "channel-1");
-        assert_eq!(unread(), (0, 2));
+        assert_eq!(unread(), (0, 3));
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         assert_eq!(unread(), (0, 0));
@@ -429,15 +455,18 @@ mod tests {
         cx.run_until_parked();
         // There is already one with this name.
         assert_eq!(demo.colleagues().unwrap().len(), 3);
+        assert!(cx.debug_bounds("save-colleague").is_some());
 
-        click(cx, "add-colleague");
-        click(cx, "add-colleague");
         cx.simulate_keystrokes("backspace backspace backspace");
         cx.simulate_input("Léon");
+        click(cx, "instructions");
+        cx.simulate_input("Sois bref");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.simulate_input("et poli");
+        click(cx, "save-colleague");
         let leon = demo.colleagues().unwrap()[3].clone();
         assert_eq!(leon.name, "Léon");
+        assert_eq!(leon.instructions, "Sois bref\net poli");
         let route = view.read_with(cx, |view, _| view.route);
         assert_eq!(route, Route::Channel(private(&leon)));
 
@@ -446,6 +475,40 @@ mod tests {
         cx.run_until_parked();
         let leon = demo.colleagues().unwrap()[3].clone();
         assert_eq!(leon.conversation.journal_len, 3);
+    }
+
+    #[gpui::test]
+    fn a_mission_is_opened_from_what_it_reports(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        click(cx, "channel-2");
+        click(cx, "report-2");
+        let zoe = demo.colleagues().unwrap()[2].id;
+        let missions = demo.missions().unwrap();
+        let mission = missions
+            .iter()
+            .find(|mission| mission.colleague_id == Some(zoe));
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Mission(mission.unwrap().id));
+    }
+
+    #[gpui::test]
+    fn instructions_are_changed_unless_cancelled(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let instructions = || demo.colleagues().unwrap()[0].instructions.clone();
+        let before = instructions();
+        click(cx, "channel-0");
+        click(cx, "configure");
+        cx.simulate_input("Non. ");
+        click(cx, "cancel-colleague");
+        assert_eq!(instructions(), before);
+
+        click(cx, "configure");
+        cx.simulate_input("Oui. ");
+        click(cx, "save-colleague");
+        let after = instructions();
+        assert_ne!(after, before);
+        assert!(after.contains("Oui.") && !after.contains("Non."));
+        assert_eq!(after.replace("Oui.", "").trim(), before);
     }
 
     #[gpui::test]
