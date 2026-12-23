@@ -3,15 +3,16 @@ use std::sync::Arc;
 use client::Api;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use protocol::{Administration, ColleagueSpending, DaySpending, MissionSpending};
 
+use crate::app_view::SignOut;
 use crate::cap_form::CapForm;
-use crate::components::{Bar, bar_chart, error_alert, meter, top_bar};
+use crate::components::{Bar, bar_chart, confirm, error_alert, meter, top_bar};
 use crate::labels;
 use crate::route::{Navigate, Route};
 use crate::state::{Live, Missions, Overview};
@@ -24,21 +25,29 @@ pub struct AdministrationScreen {
     overview: Entity<Overview>,
     /// To name colleagues.
     missions: Entity<Missions>,
+    /// The address of the API.
+    server: SharedString,
 }
 
 impl EventEmitter<Navigate> for AdministrationScreen {}
+impl EventEmitter<SignOut> for AdministrationScreen {}
 
 impl AdministrationScreen {
     pub fn new(
         api: Arc<dyn Api>,
         live: &Entity<Live>,
         missions: Entity<Missions>,
+        server: SharedString,
         cx: &mut Context<Self>,
     ) -> Self {
         let overview = cx.new(|cx| Overview::new(api, live, cx));
         cx.observe(&overview, |_, _, cx| cx.notify()).detach();
         cx.observe(&missions, |_, _, cx| cx.notify()).detach();
-        Self { overview, missions }
+        Self {
+            overview,
+            missions,
+            server,
+        }
     }
 
     fn month(&self, known: &Administration, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -195,6 +204,51 @@ impl AdministrationScreen {
             )
     }
 
+    /// The title, and which API this is about.
+    fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        h_flex()
+            .w_full()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Administration"),
+            )
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.server.clone()),
+                    )
+                    .child(
+                        Button::new("sign-out")
+                            .debug_selector(|| "sign-out".into())
+                            .flex_none()
+                            .small()
+                            .label("Se déconnecter…")
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                let this = cx.entity();
+                                confirm(
+                                    "Se déconnecter ?",
+                                    labels::SIGN_OUT,
+                                    "Se déconnecter",
+                                    move |_, cx| this.update(cx, |_, cx| cx.emit(SignOut)),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+    }
+
     fn content(&self, known: &Administration, cx: &Context<Self>) -> impl IntoElement + use<> {
         let has_price = known.setup.price.is_some();
         let colleagues: Vec<_> = known
@@ -271,13 +325,7 @@ impl Render for AdministrationScreen {
         let is_loading = overview.known().is_none() && overview.error().is_none();
         v_flex()
             .size_full()
-            .child(top_bar(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Administration")
-                    .into_any_element(),
-                cx,
-            ))
+            .child(top_bar(self.header(cx).into_any_element(), cx))
             .child(
                 div().flex_1().min_h_0().child(
                     v_flex()

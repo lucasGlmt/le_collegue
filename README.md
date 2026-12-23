@@ -24,12 +24,14 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 On travaille sur la branche `develop`. La fusionner dans `main` met en ligne une nouvelle version. À chaque push sur l'une des deux, GitHub Actions (`.github/workflows/ci.yml`) vérifie le format, clippy et les tests, puis construit, démarre et publie l'image du conteneur pour arm64 et amd64 :
 
-| Branche | Image |
-|---|---|
-| `main` | `ghcr.io/lucasglmt/le_collegue:latest` |
-| `develop` | `ghcr.io/lucasglmt/le_collegue:develop` |
+| Branche | Image | App de bureau |
+|---|---|---|
+| `main` | `ghcr.io/lucasglmt/le_collegue:latest` | [app-latest](https://github.com/lucasGlmt/le_collegue/releases/tag/app-latest) |
+| `develop` | `ghcr.io/lucasglmt/le_collegue:develop` | [app-develop](https://github.com/lucasGlmt/le_collegue/releases/tag/app-develop) |
 
-Chaque version a aussi une étiquette `sha-…`, du nom de son commit, pour y revenir. Les pull requests sont vérifiées et construites, mais pas publiées.
+L'app est construite en même temps pour macOS (puce Apple), Windows et Linux (x86-64). Rien n'est publié si l'un des trois, ou l'image, échoue.
+
+Chaque version de l'image a aussi une étiquette `sha-…`, du nom de son commit, pour y revenir. Les pull requests sont vérifiées et construites, mais pas publiées.
 
 ```bash
 cargo test --workspace
@@ -74,15 +76,53 @@ Pour travailler sur l'interface sans API ni LLM, avec une mission inventée dans
 cargo run -p app -- --demo
 ```
 
-Pour l'utiliser avec la vraie API, lancée à côté (voir plus bas) :
+Pour l'utiliser avec la vraie API :
 
 ```bash
 cargo run -p app
 ```
 
+Au démarrage, l'app vérifie sa connexion, puis s'ouvre ou demande l'adresse du serveur et sa clé privée (l'`API_TOKEN` du serveur). Ce qui marche est retenu dans le trousseau du système. « Se déconnecter », dans Administration, l'en retire. Hors de cette machine, le serveur doit être en HTTPS avec un certificat reconnu : l'app refuse d'envoyer la clé autrement.
+
+### Installer l'app
+
+Télécharge-la depuis la version de la même branche que ton serveur (voir Développement). Ni adresse ni clé n'y sont incluses, et elle ne lit pas `.env` : chacun saisit les siennes.
+
+| Système | Fichier | Installation |
+|---|---|---|
+| macOS 13 ou plus, puce Apple | `.dmg` | Ouvre-le et glisse l'app dans Applications |
+| Windows 10 ou 11 | `.zip` | Extrais `le-collegue.exe` où tu veux, il n'y a rien à installer |
+| Ubuntu 24.04, Debian 13 ou plus récents | `.deb` | `sudo apt install ./le-collegue-linux-x86_64.deb` |
+| Autre Linux | `.tar.gz` | Copie le contenu de `usr` dans `~/.local` |
+
+Elle n'est pas signée par une identité vérifiée, ce qui est payant. Chaque système prévient donc à sa façon :
+
+- macOS la bloque à la première ouverture : autorise-la dans Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ». Après une mise à jour, il peut demander le mot de passe de la session pour lui rendre l'accès au trousseau
+- Windows affiche « Windows a protégé votre ordinateur » : clique sur « Informations complémentaires », puis « Exécuter quand même »
+
+`SHA256SUMS` permet de vérifier les fichiers. Sous Linux, un trousseau comme GNOME Keyring doit être présent, sinon la connexion est à saisir à chaque lancement.
+
+Pour la fabriquer toi-même, sur le système voulu :
+
+```bash
+just app-macos
+```
+
+```bash
+just app-linux
+```
+
+```bash
+just app-windows
+```
+
+### Réglages de développement
+
+En développement, `cargo run` lit `.env` et saute le formulaire si `API_TOKEN` y est. Ces variables, facultatives, passent avant le trousseau :
+
 | Variable | Rôle |
 |---|---|
-| `API_TOKEN` | Le même que pour l'API, obligatoire. Il ouvre tout : garde-le comme un mot de passe |
+| `API_TOKEN` | Le même que pour l'API. Il ouvre tout : garde-le comme un mot de passe |
 | `API_URL` | L'API si elle est sur un serveur, comme `https://collegue.example.com` |
 | `API_ADDRESS` | Sinon, son adresse sur cette machine, `127.0.0.1:3000` par défaut |
 
@@ -99,6 +139,7 @@ Dans `app/src` :
 - `screens` : un fichier par écran. Un écran affiche l'état et transforme les clics en actions
 - `components` : les morceaux d'écrans. Ils affichent ce qu'on leur donne, sans connaître ni l'API ni l'état
 - `state` : les données affichées. C'est le seul endroit qui appelle l'API, en arrière-plan
+- `shell.rs` : l'écran de démarrage, qui mène au formulaire de connexion ou à l'app
 - `theme.rs` : les couleurs, et `labels.rs` : les textes en français
 
 Pour ajouter un écran : un fichier dans `screens`, une variante dans `route.rs` et une ligne dans la fonction `open` de `app_view.rs`. Les boutons, champs et listes viennent de [gpui-component](https://gpui-kit.com).
@@ -178,9 +219,9 @@ collegue.example.com {
 }
 ```
 
-Ajoute `-e API_HOST=collegue.example.com` à la commande `docker run`, puis, sur ton ordinateur, `API_URL=https://collegue.example.com` et le même `API_TOKEN` dans le `.env` de l'app. Elle refuse d'envoyer le jeton ailleurs que sur cette machine sans HTTPS.
+Ajoute `-e API_HOST=collegue.example.com` à la commande `docker run`, puis connecte l'app à `collegue.example.com`.
 
-Sans nom de domaine, passe par un tunnel SSH, sans `API_URL` :
+Sans nom de domaine, passe par un tunnel SSH et connecte l'app à `localhost` :
 
 ```bash
 ssh -N -L 3000:127.0.0.1:3000 <serveur>

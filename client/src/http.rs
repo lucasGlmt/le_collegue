@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::{Api, Error, Updates};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Acting on a busy agent waits for the end of its current step.
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// Updates stop after this, and have to be asked again: a connection lost while
@@ -64,6 +65,22 @@ impl Http {
             base: format!("{origin}/v1"),
             authorization: format!("Bearer {token}"),
         })
+    }
+
+    /// Checks that the API answers and accepts the token, without waiting for long.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub fn check(&self) -> Result<(), Error> {
+        let request = self
+            .agent
+            .get(format!("{}/general", self.base))
+            .header("authorization", &self.authorization)
+            .config()
+            .timeout_global(Some(CHECK_TIMEOUT))
+            .build();
+        read::<GeneralChannel>(request.call()).map(drop)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {

@@ -234,7 +234,7 @@ pub fn error(error: &Error) -> String {
             "L'adresse de l'API est invalide. Hors de cette machine, elle doit commencer par https://.".into()
         },
         Error::Unreachable(_) => "L'API ne répond pas. Est-elle lancée ?".into(),
-        Error::Unauthorized => "L'API refuse le jeton : vérifie API_TOKEN.".into(),
+        Error::Unauthorized => "L'API refuse la clé privée : déconnecte-toi depuis Administration pour en changer.".into(),
         Error::Refused { message, .. } => format!("L'API a refusé : {message}"),
         Error::InvalidResponse(_) => {
             "Réponse incomprise : l'app et l'API n'ont peut-être pas la même version.".into()
@@ -318,6 +318,36 @@ pub fn setup(administration: &Administration) -> [(&'static str, String); 5] {
         ("Version de l'API", administration.version.clone()),
     ]
 }
+
+/// Why an API can't be used.
+pub fn connection(error: &Error, address: &str) -> String {
+    match error {
+        Error::InvalidAddress(_) => {
+            "Cette adresse n'est pas utilisable. Écris-la comme collegue.example.com.".into()
+        }
+        Error::Unreachable(_) if address.starts_with("https://") => format!(
+            "{address} ne répond pas. Vérifie l'adresse, ta connexion, et que ce serveur est bien en HTTPS avec un certificat reconnu."
+        ),
+        Error::Unreachable(_) => format!("{address} ne répond pas. L'API est-elle lancée ?"),
+        Error::Unauthorized => "Le serveur refuse cette clé privée.".into(),
+        Error::Refused { message, .. } => format!("Le serveur a refusé : {message}"),
+        Error::InvalidResponse(_) => format!(
+            "{address} répond, mais pas comme prévu : ce n'est pas l'API du Collègue, ou pas la même version."
+        ),
+    }
+}
+
+pub const ADDRESS_EXAMPLE: &str = "collegue.example.com";
+
+pub const SIGN_OUT: &str = "La clé privée est retirée du trousseau : il faudra la saisir à nouveau. Tes collègues continuent de travailler sur le serveur.";
+
+pub const KEYCHAIN_UNREADABLE: &str =
+    "Le trousseau n'a pas pu être lu : saisis à nouveau ta connexion.";
+
+pub const KEYCHAIN_UNWRITABLE: &str = "La connexion n'a pas pu être enregistrée dans le trousseau : il faudra la saisir au prochain lancement.";
+
+pub const KEYCHAIN_KEPT: &str =
+    "La clé privée n'a pas pu être retirée du trousseau : supprime « le-collegue » toi-même.";
 
 pub const WRITE: &str = "Écris un message";
 

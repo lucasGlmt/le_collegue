@@ -16,5 +16,8 @@ jiff = "1.1.1"
 protocol = { path = "../protocol" }
 uuid = "1.30.0"
 
+[build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }

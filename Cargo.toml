@@ -5,9 +5,11 @@ members = ["api", "app", "client", "engine", "llm", "protocol", "server", "skill
 [workspace.package]
 license = "Apache-2.0"
 
+[profile.release]
+strip = true
+
 # The program of the container: small rather than quick to build.
 [profile.container]
 inherits = "release"
 codegen-units = 1
 lto = "thin"
-strip = true

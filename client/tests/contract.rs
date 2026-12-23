@@ -292,6 +292,15 @@ fn failures_are_told_apart() {
 }
 
 #[test]
+fn connection_is_checked() {
+    with_api(|address| {
+        let check = |token| Http::new(address, token).unwrap().check();
+        assert_eq!(check(TOKEN), Ok(()));
+        assert_eq!(check("wrong"), Err(Error::Unauthorized));
+    });
+}
+
+#[test]
 fn token_is_only_sent_to_this_machine_or_encrypted() {
     for address in [
         "192.168.1.2:3000",

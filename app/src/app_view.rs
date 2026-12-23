@@ -5,8 +5,8 @@ use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AnyView, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
@@ -23,6 +23,8 @@ use crate::state::{Live, Missions, Place};
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
     api: Arc<dyn Api>,
+    /// The address of the API, to tell the human.
+    server: SharedString,
     live: Entity<Live>,
     missions: Entity<Missions>,
     route: Route,
@@ -33,10 +35,16 @@ pub struct AppView {
     channels: HashMap<Place, Entity<ChannelScreen>>,
 }
 
+/// Emitted when the human wants to use another API.
+pub struct SignOut;
+
+impl EventEmitter<SignOut> for AppView {}
+
 impl AppView {
     pub fn new(
         api: Arc<dyn Api>,
         live: Entity<Live>,
+        server: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -55,6 +63,7 @@ impl AppView {
         let (screen, navigation) = show(general.clone(), window, cx);
         Self {
             api,
+            server: server.into(),
             live,
             missions,
             route: Route::Channel(Place::General),
@@ -125,7 +134,11 @@ impl AppView {
             Route::Mission(id) => mission(id, Route::Missions, window, cx),
             Route::Conversation { id, place } => mission(id, Route::Channel(place), window, cx),
             Route::Administration => {
-                let screen = cx.new(|cx| AdministrationScreen::new(api, live, missions, cx));
+                let server = self.server.clone();
+                let screen =
+                    cx.new(|cx| AdministrationScreen::new(api, live, missions, server, cx));
+                cx.subscribe(&screen, |_, _, _: &SignOut, cx| cx.emit(SignOut))
+                    .detach();
                 show(screen, window, cx)
             }
             Route::Channel(place) => {
@@ -365,7 +378,7 @@ mod tests {
         let live = cx.new(|_| Live::silent());
         let mut view = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let app = cx.new(|cx| AppView::new(api, live, window, cx));
+            let app = cx.new(|cx| AppView::new(api, live, "Démo", window, cx));
             view = Some(app.clone());
             Root::new(app, window, cx)
         });
