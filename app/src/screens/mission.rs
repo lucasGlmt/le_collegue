@@ -15,11 +15,13 @@ use uuid::Uuid;
 use crate::components::{error_alert, journal, notes, raw_text, status_tag};
 use crate::labels;
 use crate::route::{Navigate, Route};
-use crate::state::OpenMission;
+use crate::state::{Live, OpenMission};
 
 /// A mission, where the human replies to its agent.
 pub struct MissionScreen {
     state: Entity<OpenMission>,
+    /// Where to go back.
+    back: Route,
     /// The answer to a question, or why something is denied.
     reply: Entity<InputState>,
     /// The request for which `reply` is written.
@@ -29,8 +31,15 @@ pub struct MissionScreen {
 impl EventEmitter<Navigate> for MissionScreen {}
 
 impl MissionScreen {
-    pub fn new(api: Arc<dyn Api>, id: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = cx.new(|cx| OpenMission::new(api, id, cx));
+    pub fn new(
+        api: Arc<dyn Api>,
+        live: &Entity<Live>,
+        id: Uuid,
+        back: Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state = cx.new(|cx| OpenMission::new(api, live, id, cx));
         cx.observe_in(&state, window, |this, state, window, cx| {
             // A reply must never be sent to another request.
             let request = state.read(cx).pending_request();
@@ -53,6 +62,7 @@ impl MissionScreen {
         cx.observe(&reply, |_, _, cx| cx.notify()).detach();
         Self {
             state,
+            back,
             reply,
             request: None,
         }
@@ -110,7 +120,7 @@ impl MissionScreen {
                 let approve = vec![Action::Approve { request }];
                 let deny = vec![Action::Deny { request, reason }];
                 (
-                    format!("L'agent veut utiliser {skill} avec exactement ceci :"),
+                    labels::approval(skill),
                     input,
                     vec![
                         self.button("approve", "Approuver", approve, cx).primary(),
@@ -161,8 +171,8 @@ impl Render for MissionScreen {
         let back = Button::new("back")
             .debug_selector(|| "back".into())
             .ghost()
-            .label("← Missions")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Missions))));
+            .label("← Retour")
+            .on_click(cx.listener(|this, _, _, cx| cx.emit(Navigate(this.back))));
 
         let state = self.state.read(cx);
         let error = state.error().map(error_alert);

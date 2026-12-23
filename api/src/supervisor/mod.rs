@@ -9,11 +9,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::{
-    BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Limits,
+    BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State,
 };
+use protocol::Update;
 use store::{GeneralMessage, MissionOverview, Store, StoreError};
 use thiserror::Error;
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub use action::Action;
@@ -105,6 +107,9 @@ pub struct ColleagueView {
     pub conversation: MissionView,
 }
 
+/// How many updates a slow subscriber can be late, before it misses some.
+const MAX_LATE_UPDATES: usize = 256;
+
 /// Runs an agent per mission, each in its own thread, and saves them.
 ///
 /// Its methods block, for as long as a decision of the brain for
@@ -113,6 +118,8 @@ pub struct Supervisor {
     store: Arc<Mutex<Store>>,
     factory: Box<dyn AgentFactory>,
     workers: Mutex<HashMap<Uuid, Worker>>,
+    /// `None` once stopped, to end subscriptions.
+    updates: Mutex<Option<broadcast::Sender<Update>>>,
 }
 
 impl Supervisor {
@@ -132,6 +139,7 @@ impl Supervisor {
             store: Arc::new(Mutex::new(store)),
             factory: Box::new(factory),
             workers: Mutex::default(),
+            updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
         };
 
         let mut engines = Vec::new();
@@ -159,6 +167,21 @@ impl Supervisor {
             }
         }
         Ok(supervisor)
+    }
+
+    /// Subscribes to what changes from now on. It ends when the supervisor
+    /// [stops](Self::stop). `None` if it already did.
+    pub fn subscribe(&self) -> Option<broadcast::Receiver<Update>> {
+        lock(&self.updates)
+            .as_ref()
+            .map(broadcast::Sender::subscribe)
+    }
+
+    fn publish(&self, update: Update) {
+        if let Some(updates) = &*lock(&self.updates) {
+            // It fails when nobody listens.
+            let _ = updates.send(update);
+        }
     }
 
     /// Adds a colleague and starts a conversation with it. It does nothing until
@@ -228,6 +251,7 @@ impl Supervisor {
 
         let at = SystemTime::now();
         self.store().save_announcement(at, text)?;
+        self.publish(Update::General);
 
         // Sent to all before waiting for any.
         let sent: Vec<_> = colleagues
@@ -290,6 +314,7 @@ impl Supervisor {
         let engine = self.engine(snapshot.clone())?;
         self.store().save(&snapshot)?;
         self.spawn(engine);
+        self.publish(Update::Everything);
         self.mission(id)
     }
 
@@ -368,6 +393,8 @@ impl Supervisor {
     /// Stops all agents, waiting up to `timeout` for the end of their current
     /// step. Returns whether they all stopped in time.
     pub fn stop(&self, timeout: Duration) -> bool {
+        // Agents have the other senders.
+        lock(&self.updates).take();
         let threads: Vec<_> = self
             .workers()
             .drain()
@@ -406,7 +433,22 @@ impl Supervisor {
     fn spawn(&self, engine: Engine) {
         let id = engine.mission().id();
         let store = Arc::clone(&self.store);
-        let worker = Worker::spawn(engine, move |engine| lock(&store).save(&engine.snapshot()));
+        let updates = lock(&self.updates).clone();
+        let mut known = engine.journal().len();
+        let worker = Worker::spawn(engine, move |engine| {
+            lock(&store).save(&engine.snapshot())?;
+
+            let new = &engine.journal()[known..];
+            known = engine.journal().len();
+            if let Some(updates) = &updates {
+                // They fail when nobody listens.
+                let _ = updates.send(Update::Mission { id });
+                if new.iter().any(is_general) {
+                    let _ = updates.send(Update::General);
+                }
+            }
+            Ok(())
+        });
 
         let mut workers = self.workers();
         workers.retain(|_, worker| worker.is_running());
@@ -427,6 +469,17 @@ impl Supervisor {
     fn workers(&self) -> MutexGuard<'_, HashMap<Uuid, Worker>> {
         lock(&self.workers)
     }
+}
+
+/// Whether an agent wrote in the general channel.
+fn is_general(entry: &Entry) -> bool {
+    matches!(
+        entry.event,
+        Event::AgentSaid {
+            channel: Channel::General,
+            ..
+        }
+    )
 }
 
 /// Locks even if another thread panicked: a transaction it left is cancelled.

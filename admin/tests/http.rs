@@ -165,6 +165,7 @@ async fn only_the_versioned_routes_are_reachable() {
     let cookie = client.cookie().await;
     for path in [
         "/api/docs",
+        "/api/v1/updates",
         "/api/v1/../docs",
         "/api/v1/%2e%2e/docs",
         "/api/@evil.com/v1/",

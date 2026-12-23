@@ -8,6 +8,7 @@ use std::time::Duration;
 use api::{Action, MissionView, Supervisor, SupervisorError};
 use common::{Database, eventually, send_ask_complete, sleep};
 use engine::{Channel, Context, Decision, EngineError, Event, MissionError, MissionStatus, State};
+use protocol::Update;
 use uuid::Uuid;
 
 /// Creates a mission and activates it.
@@ -399,4 +400,33 @@ fn announcement_reaches_all_active_colleagues_or_those_named() {
 
     assert!(supervisor.announce(" ").is_err());
     assert_eq!(supervisor.general(10).unwrap().len(), 5);
+}
+
+#[test]
+fn changes_are_published_until_the_end() {
+    let database = Database::new();
+    let supervisor = database.start(echo);
+    let ada = supervisor.create_colleague("Ada").unwrap();
+    let id = ada.conversation.overview.mission.id();
+    let mut updates = supervisor.subscribe().unwrap();
+
+    supervisor.announce("Hello").unwrap();
+    wait_for(&supervisor, id, is_idle);
+    assert!(supervisor.stop(Duration::from_secs(5)));
+
+    // This ends because subscriptions do, once agents are stopped.
+    let received: Vec<_> = std::iter::from_fn(|| updates.blocking_recv().ok()).collect();
+    let mission = Update::Mission { id };
+    assert_eq!(
+        received,
+        [
+            // The message is saved, received, replied to, then the agent waits.
+            Update::General,
+            mission,
+            mission,
+            Update::General,
+            mission,
+        ]
+    );
+    assert!(supervisor.subscribe().is_none());
 }

@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use client::{Api, Error};
-use gpui::{Context, Task};
-use protocol::{Colleague, Mission, State};
+use gpui::{Context, Entity, Task};
+use protocol::{Colleague, Mission, Update};
 use uuid::Uuid;
 
-use super::{REFRESH, ask};
+use super::{Live, ask, is_waiting};
 
 /// All missions, kept up to date.
 pub struct Missions {
@@ -21,17 +21,24 @@ pub struct Missions {
 type Snapshot = (Vec<Colleague>, Vec<Mission>);
 
 impl Missions {
-    pub fn new(api: Arc<dyn Api>, cx: &mut Context<Self>) -> Self {
+    pub fn new(api: Arc<dyn Api>, live: &Entity<Live>, cx: &mut Context<Self>) -> Self {
+        // Holds at most one wake-up: enough, as everything is asked again.
+        let (wake, woken) = async_channel::bounded(1);
+        cx.subscribe(live, move |_, _, update, _| match update {
+            Update::Everything | Update::Mission { .. } => {
+                let _ = wake.try_send(());
+            }
+            Update::General => {}
+        })
+        .detach();
+
         let refresh = cx.spawn(async move |this, cx| {
             while let Ok(snapshot) = this.update(cx, |this, cx| this.fetch(cx)) {
                 let snapshot = snapshot.await;
-                if this
-                    .update(cx, |this, cx| this.apply(snapshot, cx))
-                    .is_err()
-                {
+                let updated = this.update(cx, |this, cx| this.apply(snapshot, cx));
+                if updated.is_err() || woken.recv().await.is_err() {
                     break;
                 }
-                cx.background_executor().timer(REFRESH).await;
             }
         });
         Self {
@@ -55,6 +62,11 @@ impl Missions {
     pub fn waiting(&self) -> usize {
         let missions = self.missions.iter().flatten();
         missions.filter(|mission| is_waiting(mission)).count()
+    }
+
+    /// Oldest first.
+    pub fn colleagues(&self) -> &[Colleague] {
+        &self.colleagues
     }
 
     pub fn colleague_name(&self, id: Uuid) -> Option<&str> {
@@ -90,13 +102,6 @@ impl Missions {
     }
 }
 
-fn is_waiting(mission: &Mission) -> bool {
-    matches!(
-        mission.state,
-        State::AwaitingApproval { .. } | State::AwaitingAnswer { .. }
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use client::{Demo, Http};
@@ -107,7 +112,8 @@ mod tests {
     #[gpui::test]
     fn missions_are_refreshed(cx: &mut TestAppContext) {
         let demo = Arc::new(Demo::empty());
-        let missions = cx.new(|cx| Missions::new(demo.clone(), cx));
+        let live = cx.new(|_| Live::silent());
+        let missions = cx.new(|cx| Missions::new(demo.clone(), &live, cx));
         missions.read_with(cx, |missions, _| assert!(missions.sorted().is_none()));
         cx.run_until_parked();
         missions.read_with(cx, |missions, _| {
@@ -116,7 +122,7 @@ mod tests {
 
         let ada = demo.create_colleague("Ada").unwrap();
         demo.create_mission(ada.id, "Test").unwrap();
-        cx.background_executor.advance_clock(REFRESH);
+        live.update(cx, |_, cx| cx.emit(Update::Everything));
         cx.run_until_parked();
         missions.read_with(cx, |missions, _| {
             assert_eq!(missions.sorted().unwrap().len(), 1);
@@ -126,7 +132,8 @@ mod tests {
 
     #[gpui::test]
     fn those_that_wait_come_first(cx: &mut TestAppContext) {
-        let missions = cx.new(|cx| Missions::new(Arc::new(Demo::new()), cx));
+        let live = cx.new(|_| Live::silent());
+        let missions = cx.new(|cx| Missions::new(Arc::new(Demo::new()), &live, cx));
         cx.run_until_parked();
         missions.read_with(cx, |missions, _| {
             assert_eq!(missions.waiting(), 2);
@@ -139,7 +146,8 @@ mod tests {
     #[gpui::test]
     fn errors_are_kept(cx: &mut TestAppContext) {
         let nobody = Http::new("127.0.0.1:1", "token").unwrap();
-        let missions = cx.new(|cx| Missions::new(Arc::new(nobody), cx));
+        let live = cx.new(|_| Live::silent());
+        let missions = cx.new(|cx| Missions::new(Arc::new(nobody), &live, cx));
         cx.run_until_parked();
         missions.read_with(cx, |missions, _| {
             assert!(matches!(missions.error(), Some(Error::Unreachable(_))));

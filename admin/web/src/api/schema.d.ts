@@ -175,6 +175,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Watch what changes
+         * @description Server-sent events: the connection stays open, and tells what to read again
+         *     as soon as it changes. Each event holds an `Update`, as JSON.
+         */
+        get: operations["watch_updates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -449,6 +470,19 @@ export interface components {
         } | {
             /** @enum {string} */
             type: "inactive";
+        };
+        /** @description Something changed: what is known about it must be read again. */
+        Update: {
+            /** @enum {string} */
+            type: "everything";
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            type: "mission";
+        } | {
+            /** @enum {string} */
+            type: "general";
         };
     };
     responses: never;
@@ -813,6 +847,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    watch_updates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["Update"];
                 };
             };
         };

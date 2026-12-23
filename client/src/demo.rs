@@ -1,13 +1,14 @@
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use jiff::{SignedDuration, Timestamp};
 use protocol::{
     Action, Author, Channel, Colleague, Delivery, Entry, Event, GeneralMessage, JournalPage,
-    Mission, MissionStatus, Note, State,
+    Mission, MissionStatus, Note, State, Update,
 };
 use uuid::Uuid;
 
-use crate::{Api, Error};
+use crate::{Api, Error, Updates};
 
 const PAGE: usize = 50;
 const MAX_MESSAGE: usize = 4_000;
@@ -22,6 +23,7 @@ struct World {
     members: Vec<Member>,
     missions: Vec<Simulated>,
     general: Vec<GeneralMessage>,
+    watchers: Vec<Sender<Update>>,
 }
 
 #[derive(Debug)]
@@ -143,6 +145,10 @@ impl Demo {
 }
 
 impl World {
+    fn publish(&mut self, update: Update) {
+        self.watchers.retain(|watcher| watcher.send(update).is_ok());
+    }
+
     fn add_colleague(&mut self, name: &str) -> Colleague {
         let id = Uuid::new_v4();
         let objective = format!("Tu es {name}, un collègue de l'humain.");
@@ -447,7 +453,10 @@ impl Api for Demo {
         if name.trim().is_empty() {
             return Err(refused("invalid_colleague", "a colleague needs a name"));
         }
-        Ok(self.world().add_colleague(name))
+        let mut world = self.world();
+        let colleague = world.add_colleague(name);
+        world.publish(Update::Everything);
+        Ok(colleague)
     }
 
     fn missions(&self) -> Result<Vec<Mission>, Error> {
@@ -470,7 +479,9 @@ impl Api for Demo {
         if objective.trim().is_empty() {
             return Err(refused("invalid_mission", "a mission needs an objective"));
         }
-        Ok(world.add(colleague, objective).mission.clone())
+        let mission = world.add(colleague, objective).mission.clone();
+        world.publish(Update::Everything);
+        Ok(mission)
     }
 
     fn journal(&self, id: Uuid, from: usize) -> Result<JournalPage, Error> {
@@ -496,13 +507,24 @@ impl Api for Demo {
 
     fn announce(&self, text: &str) -> Result<Delivery, Error> {
         check_message(text)?;
-        Ok(self.world().announce(text))
+        let mut world = self.world();
+        let delivery = world.announce(text);
+        world.publish(Update::Everything);
+        Ok(delivery)
+    }
+
+    fn updates(&self) -> Result<Updates, Error> {
+        let (watcher, updates) = mpsc::channel();
+        self.world().watchers.push(watcher);
+        Ok(Box::new(std::iter::once(Update::Everything).chain(updates)))
     }
 
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {
         let mut world = self.world();
         let simulated = world.find(id)?;
         simulated.act(action.clone())?;
-        Ok(simulated.mission.clone())
+        let mission = simulated.mission.clone();
+        world.publish(Update::Mission { id });
+        Ok(mission)
     }
 }

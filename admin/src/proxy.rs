@@ -49,6 +49,10 @@ impl Api {
         let Some(url) = url.ok().filter(|url| url.path().starts_with("/v1/")) else {
             return server::error(StatusCode::NOT_FOUND, "not_found", "invalid path");
         };
+        // Answers are only copied once complete, and this one never is.
+        if url.path().trim_end_matches('/') == "/v1/updates" {
+            return server::error(StatusCode::NOT_FOUND, "not_found", "ask the API directly");
+        }
 
         let mut request = self
             .client

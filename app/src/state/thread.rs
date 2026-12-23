@@ -1,0 +1,585 @@
+use std::mem;
+use std::sync::Arc;
+
+use client::{Api, Error};
+use gpui::{Context, Entity, EventEmitter, Task};
+use jiff::Timestamp;
+use protocol::{Action, Channel, Entry, Event, GeneralMessage, Mission, State, Update};
+use uuid::Uuid;
+
+use super::{Live, ask};
+
+/// How much of a journal is read at once.
+const JOURNAL_LEN: usize = 200;
+
+/// Where messages are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// To all colleagues.
+    General,
+    /// To one of them, in its conversation.
+    Private { colleague: Uuid, conversation: Uuid },
+}
+
+/// The messages of a channel, kept up to date.
+pub struct Thread {
+    api: Arc<dyn Api>,
+    place: Place,
+    /// `None` until it is known.
+    content: Option<Content>,
+    lines: Vec<Line>,
+    outbox: Vec<Outgoing>,
+    error: Option<Error>,
+    action_error: Option<Error>,
+    is_acting: bool,
+    is_loading_older: bool,
+    /// Whether nobody got the last message.
+    is_unheard: bool,
+    wake: async_channel::Sender<()>,
+    /// Stops when dropped.
+    _refresh: Task<()>,
+}
+
+enum Content {
+    General(Vec<GeneralMessage>),
+    Private {
+        mission: Mission,
+        /// Without gap, but older ones may exist.
+        entries: Vec<Entry>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Line {
+    Message {
+        /// The colleague who wrote it, or `None` for the human.
+        author: Option<Uuid>,
+        /// `None` while it is being sent.
+        at: Option<Timestamp>,
+        text: String,
+    },
+    /// Something else that the agent did.
+    Activity(Entry),
+}
+
+/// A message of the human, until it is seen in the channel.
+struct Outgoing {
+    text: String,
+    /// When sending started.
+    since: Option<Timestamp>,
+    is_sent: bool,
+}
+
+/// Emitted with messages that could not be sent, not to lose them.
+pub struct Unsent(pub String);
+
+impl EventEmitter<Unsent> for Thread {}
+
+impl Thread {
+    pub fn new(
+        api: Arc<dyn Api>,
+        live: &Entity<Live>,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Holds at most one wake-up: enough, as everything is asked again.
+        let (wake, woken) = async_channel::bounded(1);
+        cx.subscribe(live, move |this, _, update, _| {
+            let is_concerned = match (update, place) {
+                (Update::Everything, _) | (Update::General, Place::General) => true,
+                (Update::Mission { id }, Place::Private { conversation, .. }) => {
+                    *id == conversation
+                }
+                _ => false,
+            };
+            if is_concerned {
+                this.refresh();
+            }
+        })
+        .detach();
+
+        let refresh = cx.spawn(async move |this, cx| {
+            while let Ok(content) = this.update(cx, |this, cx| this.fetch(cx)) {
+                let content = content.await;
+                let updated = this.update(cx, |this, cx| this.apply(content, cx));
+                if updated.is_err() || woken.recv().await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            api,
+            place,
+            content: None,
+            lines: Vec::new(),
+            outbox: Vec::new(),
+            error: None,
+            action_error: None,
+            is_acting: false,
+            is_loading_older: false,
+            is_unheard: false,
+            wake,
+            _refresh: refresh,
+        }
+    }
+
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Whether messages are known.
+    pub fn is_loaded(&self) -> bool {
+        self.content.is_some()
+    }
+
+    /// Oldest first.
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    /// The conversation, if it is known and this is a private channel.
+    pub fn mission(&self) -> Option<&Mission> {
+        match self.content.as_ref()? {
+            Content::General(_) => None,
+            Content::Private { mission, .. } => Some(mission),
+        }
+    }
+
+    /// Why the last message or action failed or, failing that, why messages may
+    /// be outdated.
+    pub fn error(&self) -> Option<&Error> {
+        self.action_error.as_ref().or(self.error.as_ref())
+    }
+
+    /// Whether an approval is in progress: others are ignored until it ends.
+    pub fn is_acting(&self) -> bool {
+        self.is_acting
+    }
+
+    pub fn is_unheard(&self) -> bool {
+        self.is_unheard
+    }
+
+    /// Whether the beginning of the conversation is not shown.
+    pub fn has_older(&self) -> bool {
+        !self.is_loading_older && self.first_position().is_some_and(|position| position > 0)
+    }
+
+    /// Sends a message once the previous ones are.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        let is_sending = self.outbox.iter().any(|message| !message.is_sent);
+        self.outbox.push(Outgoing {
+            text,
+            since: None,
+            is_sent: false,
+        });
+        self.action_error = None;
+        self.is_unheard = false;
+        self.update_lines();
+        cx.notify();
+        if !is_sending {
+            self.send_next(cx);
+        }
+    }
+
+    /// Goes on even if the channel is closed meanwhile.
+    fn send_next(&mut self, cx: &mut Context<Self>) {
+        let Some(message) = self.outbox.iter_mut().find(|message| !message.is_sent) else {
+            return;
+        };
+        message.since = Some(Timestamp::now());
+
+        let text = message.text.clone();
+        let place = self.place;
+        let heard = ask(&self.api, cx, move |api| match place {
+            Place::General => Ok(!api.announce(&text)?.recipients.is_empty()),
+            Place::Private { conversation, .. } => {
+                api.act(conversation, &Action::Say { text }).map(|_| true)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let heard = heard.await;
+            // Fails if the channel was closed.
+            let _ = this.update(cx, |this, cx| this.sent(heard, cx));
+        })
+        .detach();
+    }
+
+    fn sent(&mut self, heard: Result<bool, Error>, cx: &mut Context<Self>) {
+        match heard {
+            Ok(is_heard) => {
+                self.is_unheard = !is_heard;
+                if let Some(message) = self.outbox.iter_mut().find(|message| !message.is_sent) {
+                    message.is_sent = true;
+                }
+                self.refresh();
+                self.send_next(cx);
+            }
+            Err(error) => {
+                self.action_error = Some(error);
+                let (sent, unsent) = mem::take(&mut self.outbox)
+                    .into_iter()
+                    .partition(|message| message.is_sent);
+                self.outbox = sent;
+                let texts: Vec<_> = unsent.into_iter().map(|message| message.text).collect();
+                cx.emit(Unsent(texts.join("\n")));
+                self.update_lines();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Approves or denies what the agent asks.
+    pub fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        let Place::Private { conversation, .. } = self.place else {
+            return;
+        };
+        if self.is_acting {
+            return;
+        }
+        self.is_acting = true;
+        self.action_error = None;
+        cx.notify();
+
+        let result = ask(&self.api, cx, move |api| api.act(conversation, &action));
+        cx.spawn(async move |this, cx| {
+            let result = result.await;
+            // Fails if the channel was closed.
+            let _ = this.update(cx, |this, cx| {
+                this.is_acting = false;
+                match result {
+                    Ok(mission) => {
+                        // Not to offer the same buttons again meanwhile.
+                        if let Some(Content::Private { mission: known, .. }) = &mut this.content {
+                            *known = mission;
+                        }
+                    }
+                    Err(error) => this.action_error = Some(error),
+                }
+                this.refresh();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_older(&mut self, cx: &mut Context<Self>) {
+        let (Place::Private { conversation, .. }, Some(end), true) =
+            (self.place, self.first_position(), self.has_older())
+        else {
+            return;
+        };
+        self.is_loading_older = true;
+        cx.notify();
+
+        let older = ask(&self.api, cx, move |api| {
+            read(api, conversation, end.saturating_sub(JOURNAL_LEN), end)
+        });
+        cx.spawn(async move |this, cx| {
+            let older = older.await;
+            // Fails if the channel was closed.
+            let _ = this.update(cx, |this, cx| {
+                this.is_loading_older = false;
+                match (older, &mut this.content) {
+                    (Ok(older), Some(Content::Private { entries, .. })) => {
+                        entries.splice(0..0, older);
+                        this.update_lines();
+                    }
+                    (Err(error), _) => this.error = Some(error),
+                    (Ok(_), _) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn first_position(&self) -> Option<usize> {
+        match self.content.as_ref()? {
+            Content::General(_) => None,
+            Content::Private { entries, .. } => Some(entries.first()?.position),
+        }
+    }
+
+    /// Asks everything again, soon.
+    fn refresh(&self) {
+        // Fails if this is already planned.
+        let _ = self.wake.try_send(());
+    }
+
+    fn fetch(&self, cx: &Context<Self>) -> Task<Result<Content, Error>> {
+        // Journals only grow.
+        let known = match &self.content {
+            Some(Content::Private { entries, .. }) => entries.last().map(|last| last.position + 1),
+            _ => None,
+        };
+        let place = self.place;
+        ask(&self.api, cx, move |api| match place {
+            Place::General => Ok(Content::General(api.general()?)),
+            Place::Private { conversation, .. } => {
+                let mission = api.mission(conversation)?;
+                let end = mission.journal_len;
+                let start = known.unwrap_or(end.saturating_sub(JOURNAL_LEN));
+                let entries = read(api, conversation, start, end)?;
+                Ok(Content::Private { mission, entries })
+            }
+        })
+    }
+
+    fn apply(&mut self, content: Result<Content, Error>, cx: &mut Context<Self>) {
+        match content {
+            Ok(mut content) => {
+                if let (
+                    Some(Content::Private { entries: known, .. }),
+                    Content::Private { entries, .. },
+                ) = (&mut self.content, &mut content)
+                {
+                    known.append(entries);
+                    *entries = mem::take(known);
+                }
+                self.content = Some(content);
+                self.error = None;
+                self.update_lines();
+            }
+            // What is already known stays visible.
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn update_lines(&mut self) {
+        let mut lines: Vec<_> = match (&self.content, self.place) {
+            (Some(Content::General(messages)), _) => messages
+                .iter()
+                .map(|message| Line::Message {
+                    author: message.author,
+                    at: Some(message.at),
+                    text: message.text.clone(),
+                })
+                .collect(),
+            (Some(Content::Private { entries, .. }), Place::Private { colleague, .. }) => entries
+                .iter()
+                .filter_map(|entry| line(entry, colleague))
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        // Colleagues that are busy delay the end of sending, not the message.
+        let is_seen = |message: &Outgoing| {
+            lines.iter().rev().any(|line| {
+                matches!(line, Line::Message { author: None, at, text }
+                    if *text == message.text && message.since.is_some() && *at >= message.since)
+            })
+        };
+        self.outbox
+            .retain(|message| !(message.is_sent && is_seen(message)));
+        let sending: Vec<_> = self
+            .outbox
+            .iter()
+            .filter(|message| !is_seen(message))
+            .map(|message| Line::Message {
+                author: None,
+                at: None,
+                text: message.text.clone(),
+            })
+            .collect();
+        lines.extend(sending);
+        self.lines = lines;
+    }
+}
+
+/// Entries of a journal from `start` to `end`, excluded.
+fn read(api: &dyn Api, id: Uuid, start: usize, end: usize) -> Result<Vec<Entry>, Error> {
+    let mut entries = Vec::new();
+    let mut next = Some(start);
+    while let Some(from) = next.filter(|from| *from < end) {
+        let page = api.journal(id, from)?;
+        entries.extend(page.entries);
+        next = page.next;
+    }
+    entries.retain(|entry| entry.position < end);
+    Ok(entries)
+}
+
+/// What the private channel shows of an entry. The journal has the rest.
+fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
+    let message = |author, text: &str| Line::Message {
+        author,
+        at: Some(entry.at),
+        text: text.to_owned(),
+    };
+    match &entry.event {
+        Event::HumanSaid {
+            channel: Channel::Private,
+            text,
+        } => Some(message(None, text)),
+        Event::AgentSaid {
+            channel: Channel::Private,
+            text,
+        } => Some(message(Some(colleague), text)),
+        Event::HumanSaid { .. }
+        | Event::AgentSaid { .. }
+        | Event::NoteSaved { .. }
+        | Event::NoteDeleted { .. }
+        | Event::NoteRejected { .. }
+        | Event::Slept { .. }
+        | Event::Idled => None,
+        Event::SkillSucceeded { .. }
+        | Event::SkillFailed { .. }
+        | Event::ApprovalRequested { .. }
+        | Event::ApprovalGranted { .. }
+        | Event::ApprovalDenied { .. }
+        | Event::HumanAsked { .. }
+        | Event::HumanAnswered { .. }
+        | Event::BrainFailed { .. }
+        | Event::StepLimitReached
+        | Event::Completed { .. } => Some(Line::Activity(entry.clone())),
+    }
+}
+
+/// Whether the agent can't go on without the human.
+pub fn is_waiting(mission: &Mission) -> bool {
+    matches!(
+        mission.state,
+        State::AwaitingApproval { .. } | State::AwaitingAnswer { .. }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use client::{Demo, Http};
+    use gpui::{AppContext, TestAppContext};
+
+    use super::*;
+
+    fn open(
+        api: Arc<dyn Api>,
+        place: Place,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Thread>, Entity<Live>) {
+        let live = cx.new(|_| Live::silent());
+        let thread = cx.new(|cx| Thread::new(api, &live, place, cx));
+        cx.run_until_parked();
+        (thread, live)
+    }
+
+    fn private(demo: &Demo, index: usize) -> Place {
+        let colleague = demo.colleagues().unwrap().swap_remove(index);
+        Place::Private {
+            colleague: colleague.id,
+            conversation: colleague.conversation.id,
+        }
+    }
+
+    fn texts(thread: &Entity<Thread>, cx: &TestAppContext) -> Vec<String> {
+        thread.read_with(cx, |thread, _| {
+            let lines = thread.lines().iter();
+            lines
+                .map(|line| match line {
+                    Line::Message { author, at, text } => {
+                        let author = if author.is_some() { "agent" } else { "me" };
+                        let sending = if at.is_none() { "…" } else { "" };
+                        format!("{author}: {text}{sending}")
+                    }
+                    Line::Activity(_) => "activity".into(),
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn message_is_shown_while_it_is_sent(cx: &mut TestAppContext) {
+        let demo = Arc::new(Demo::empty());
+        demo.create_colleague("Ada").unwrap();
+        for place in [Place::General, private(&demo, 0)] {
+            let (thread, _) = open(demo.clone(), place, cx);
+            thread.update(cx, |thread, cx| {
+                thread.say("Un".into(), cx);
+                thread.say("Deux".into(), cx);
+            });
+            assert_eq!(texts(&thread, cx), ["me: Un…", "me: Deux…"]);
+            cx.run_until_parked();
+            let reply = "agent: Bien reçu, je m'en occupe.";
+            assert_eq!(texts(&thread, cx), ["me: Un", reply, "me: Deux", reply]);
+        }
+    }
+
+    #[gpui::test]
+    fn message_that_fails_is_given_back(cx: &mut TestAppContext) {
+        let nobody = Http::new("127.0.0.1:1", "token").unwrap();
+        let (thread, _) = open(Arc::new(nobody), Place::General, cx);
+        let unsent = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&unsent);
+        cx.update(|cx| {
+            cx.subscribe(&thread, move |_, Unsent(text), _| {
+                log.borrow_mut().push(text.clone());
+            })
+            .detach();
+        });
+        thread.update(cx, |thread, cx| {
+            thread.say("Un".into(), cx);
+            thread.say("Deux".into(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*unsent.borrow(), ["Un\nDeux"]);
+        assert!(texts(&thread, cx).is_empty());
+        thread.read_with(cx, |thread, _| assert!(thread.error().is_some()));
+    }
+
+    #[gpui::test]
+    fn message_without_recipient_is_reported(cx: &mut TestAppContext) {
+        let (thread, _) = open(Arc::new(Demo::empty()), Place::General, cx);
+        thread.update(cx, |thread, cx| thread.say("Hé ho".into(), cx));
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| assert!(thread.is_unheard()));
+    }
+
+    #[gpui::test]
+    fn request_is_approved_once(cx: &mut TestAppContext) {
+        let demo = Arc::new(Demo::new());
+        let (thread, _) = open(demo.clone(), private(&demo, 0), cx);
+        let request = thread.read_with(cx, |thread, _| match thread.mission().unwrap().state {
+            State::AwaitingApproval { request, .. } => request,
+            _ => panic!("Ada should wait"),
+        });
+        thread.update(cx, |thread, cx| {
+            thread.act(Action::Approve { request }, cx);
+            // Such as a double click.
+            thread.act(Action::Approve { request }, cx);
+        });
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert!(thread.error().is_none() && !thread.is_acting());
+            assert_eq!(thread.mission().unwrap().state, State::Idle);
+        });
+    }
+
+    #[gpui::test]
+    fn long_conversation_is_read_by_parts(cx: &mut TestAppContext) {
+        let demo = Arc::new(Demo::empty());
+        demo.create_colleague("Ada").unwrap();
+        let place @ Place::Private { conversation, .. } = private(&demo, 0) else {
+            unreachable!()
+        };
+        // Each one adds 3 entries, 2 of which are messages.
+        let say = |text: String| demo.act(conversation, &Action::Say { text }).unwrap();
+        for index in 0..100 {
+            say(index.to_string());
+        }
+        let (thread, live) = open(demo.clone(), place, cx);
+        assert!(texts(&thread, cx).len() < 140);
+
+        say("Nouveau".into());
+        live.update(cx, |_, cx| cx.emit(Update::Mission { id: conversation }));
+        thread.update(cx, |thread, cx| thread.load_older(cx));
+        cx.run_until_parked();
+        let texts = texts(&thread, cx);
+        assert_eq!(texts.len(), 202);
+        assert_eq!(texts[0], "me: 0");
+        assert_eq!(texts[200], "me: Nouveau");
+        thread.read_with(cx, |thread, _| assert!(!thread.has_older()));
+    }
+}

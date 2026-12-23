@@ -7,15 +7,17 @@ license.workspace = true
 [dependencies]
 axum = { version = "0.8.9", features = ["macros"] }
 engine = { version = "0.1.0", path = "../engine" }
+futures-util = { version = "0.3.34", default-features = false }
 jiff = { version = "1.1.1", features = ["serde"] }
 llm = { version = "0.1.0", path = "../llm" }
 protocol = { version = "0.1.0", path = "../protocol", features = ["openapi"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 server = { version = "0.1.0", path = "../server" }
 skills = { version = "0.1.0", path = "../skills" }
 store = { version = "0.1.0", path = "../store" }
 thiserror = "2.0.23"
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "signal", "sync"] }
 tower-http = { version = "0.7.1", features = ["trace"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
@@ -26,7 +28,6 @@ uuid = { version = "1.30.0", features = ["serde"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
-serde_json = "1.0.157"
 tokio = { version = "1.55.0", features = ["time"] }
 tower = { version = "0.5.3", features = ["util"] }
 uuid = { version = "1.30.0", features = ["v4"] }

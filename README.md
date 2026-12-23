@@ -12,6 +12,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
   - Chaque collègue a une conversation privée qui ne se termine jamais. Il s'y réveille au plus toutes les 15 minutes, ou dès qu'on lui écrit
   - Le canal Général (`/v1/general/messages`) écrit à tous les collègues actifs, ou seulement à ceux nommés, comme `@Ada`
+  - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse. L'admin ne le relaie pas : son interface s'actualise toutes les 3 secondes
 - `admin` : l'app web d'administration, un petit serveur qui sert l'interface (`admin/web`, en React et MUI) et relaie ses requêtes vers l'API
 - `server` : ce que ces deux serveurs ont en commun
 - `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients
@@ -67,6 +68,8 @@ Pour l'utiliser avec la vraie API, lancée à côté (voir plus bas), qui partag
 ```bash
 cargo run -p app
 ```
+
+L'app s'ouvre sur le canal Général. Chaque collègue a son canal, avec un point orange s'il attend ton accord. Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver ».
 
 Dans `app/src` :
 

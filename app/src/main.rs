@@ -19,6 +19,7 @@ use gpui::{
 use gpui_component::Root;
 
 use app_view::AppView;
+use state::Live;
 
 fn main() -> ExitCode {
     match connect() {
@@ -71,7 +72,8 @@ fn run(api: Arc<dyn Api>) {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let view = cx.new(|cx| AppView::new(api, window, cx));
+                    let live = cx.new(|cx| Live::new(Arc::clone(&api), cx));
+                    let view = cx.new(|cx| AppView::new(api, live, window, cx));
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             )

@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+async-channel = "2.5.0"
 client = { path = "../client" }
 dotenvy = "0.15.7"
 gpui = "0.3.0"

@@ -1,8 +1,16 @@
 use uuid::Uuid;
 
+use crate::state::Place;
+
 /// The screens of the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
+    Channel(Place),
+    /// The journal and notes of a private channel.
+    Conversation {
+        id: Uuid,
+        place: Place,
+    },
     Missions,
     Mission(Uuid),
 }

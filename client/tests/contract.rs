@@ -6,7 +6,7 @@ use std::time::Duration;
 use ::api::{AgentFactory, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use protocol::{Action, Author, Channel, Event, MissionStatus, State};
+use protocol::{Action, Author, Channel, Event, MissionStatus, State, Update};
 use server::Secret;
 use store::Store;
 use uuid::Uuid;
@@ -220,4 +220,34 @@ fn demo_requests_can_be_replied_to() {
     let page = demo.journal(missions[2].id, 0).unwrap();
     assert_eq!(page.next, Some(50));
     assert_eq!(demo.journal(missions[2].id, 50).unwrap().next, None);
+}
+
+fn check_updates(api: &dyn Api) {
+    let id = api.create_colleague("Ada").unwrap().conversation.id;
+    let mut updates = api.updates().unwrap();
+    assert_eq!(updates.next(), Some(Update::Everything));
+    api.act(id, &Action::Pause).unwrap();
+    assert_eq!(updates.next(), Some(Update::Mission { id }));
+    api.create_colleague("Bob").unwrap();
+    assert_eq!(updates.next(), Some(Update::Everything));
+}
+
+#[test]
+fn changes_are_pushed() {
+    check_updates(&Demo::empty());
+    with_api(|address| {
+        check_updates(&Http::new(address, TOKEN).unwrap());
+        let wrong = Http::new(address, "wrong").unwrap();
+        assert!(matches!(wrong.updates(), Err(Error::Unauthorized)));
+    });
+}
+
+/// The program could not stop otherwise.
+#[test]
+fn updates_end_with_the_api() {
+    let mut updates = None;
+    with_api(|address| {
+        updates = Some(Http::new(address, TOKEN).unwrap().updates().unwrap());
+    });
+    assert_eq!(updates.unwrap().last(), Some(Update::Everything));
 }

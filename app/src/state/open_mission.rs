@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use client::{Api, Error};
-use gpui::{Context, Task};
-use protocol::{Action, Entry, Mission, Note, State};
+use gpui::{Context, Entity, Task};
+use protocol::{Action, Entry, Mission, Note, State, Update};
 use uuid::Uuid;
 
-use super::{REFRESH, ask};
+use super::{Live, ask};
 
 /// Only the end of the journal is shown.
 const JOURNAL_LEN: usize = 50;
@@ -34,7 +34,17 @@ pub struct Details {
 }
 
 impl OpenMission {
-    pub fn new(api: Arc<dyn Api>, id: Uuid, cx: &mut Context<Self>) -> Self {
+    pub fn new(api: Arc<dyn Api>, live: &Entity<Live>, id: Uuid, cx: &mut Context<Self>) -> Self {
+        // Holds at most one wake-up: enough, as everything is asked again.
+        let (wake, woken) = async_channel::bounded(1);
+        let outdated = wake.clone();
+        cx.subscribe(live, move |_, _, update, _| {
+            if matches!(update, Update::Everything) || *update == (Update::Mission { id }) {
+                let _ = wake.try_send(());
+            }
+        })
+        .detach();
+
         let refresh = cx.spawn(async move |this, cx| {
             while let Ok((revision, details)) = this.update(cx, |this, cx| {
                 let details = ask(&this.api, cx, move |api| fetch(api, id));
@@ -44,12 +54,13 @@ impl OpenMission {
                 let updated = this.update(cx, |this, cx| {
                     if this.revision == revision {
                         this.apply(details, cx);
+                    } else {
+                        let _ = outdated.try_send(());
                     }
                 });
-                if updated.is_err() {
+                if updated.is_err() || woken.recv().await.is_err() {
                     break;
                 }
-                cx.background_executor().timer(REFRESH).await;
             }
         });
         Self {
@@ -151,16 +162,25 @@ fn fetch(api: &dyn Api, id: Uuid) -> Result<Details, Error> {
 #[cfg(test)]
 mod tests {
     use client::Demo;
-    use gpui::{AppContext, Entity, TestAppContext};
+    use gpui::{AppContext, TestAppContext};
     use protocol::MissionStatus;
 
     use super::*;
 
-    fn open(demo: &Arc<Demo>, index: usize, cx: &mut TestAppContext) -> Entity<OpenMission> {
+    fn open_live(
+        demo: &Arc<Demo>,
+        index: usize,
+        cx: &mut TestAppContext,
+    ) -> (Entity<OpenMission>, Entity<Live>) {
         let id = demo.missions().unwrap()[index].id;
-        let mission = cx.new(|cx| OpenMission::new(demo.clone(), id, cx));
+        let live = cx.new(|_| Live::silent());
+        let mission = cx.new(|cx| OpenMission::new(demo.clone(), &live, id, cx));
         cx.run_until_parked();
-        mission
+        (mission, live)
+    }
+
+    fn open(demo: &Arc<Demo>, index: usize, cx: &mut TestAppContext) -> Entity<OpenMission> {
+        open_live(demo, index, cx).0
     }
 
     #[gpui::test]
@@ -193,11 +213,11 @@ mod tests {
 
     #[gpui::test]
     fn failed_action_is_reported_until_the_next_one(cx: &mut TestAppContext) {
-        let mission = open(&Arc::new(Demo::new()), 4, cx);
+        let (mission, live) = open_live(&Arc::new(Demo::new()), 4, cx);
         mission.update(cx, |mission, cx| mission.act(vec![Action::Submit], cx));
         cx.run_until_parked();
         // Refreshing must not hide it.
-        cx.background_executor.advance_clock(REFRESH);
+        live.update(cx, |_, cx| cx.emit(Update::Everything));
         cx.run_until_parked();
         mission.read_with(cx, |mission, _| assert!(mission.error().is_some()));
 
@@ -215,5 +235,22 @@ mod tests {
         cx.run_until_parked();
         let status = demo.missions().unwrap()[4].status;
         assert_eq!(status, MissionStatus::Active);
+    }
+
+    #[gpui::test]
+    fn only_its_own_changes_refresh_it(cx: &mut TestAppContext) {
+        let demo = Arc::new(Demo::new());
+        let (mission, live) = open_live(&demo, 4, cx);
+        let id = demo.missions().unwrap()[4].id;
+        demo.act(id, &Action::Resume).unwrap();
+
+        let mut status_after = |update| {
+            live.update(cx, |_, cx| cx.emit(update));
+            cx.run_until_parked();
+            mission.read_with(cx, |mission, _| mission.details().unwrap().mission.status)
+        };
+        let other = Update::Mission { id: Uuid::nil() };
+        assert_eq!(status_after(other), MissionStatus::Paused);
+        assert_eq!(status_after(Update::Mission { id }), MissionStatus::Active);
     }
 }

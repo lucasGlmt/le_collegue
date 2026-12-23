@@ -319,6 +319,7 @@ async fn openapi_describes_all_routes() {
             "get /v1/missions/{id}",
             "get /v1/missions/{id}/journal",
             "get /v1/missions/{id}/notes",
+            "get /v1/updates",
             "post /v1/colleagues",
             "post /v1/general/messages",
             "post /v1/missions",

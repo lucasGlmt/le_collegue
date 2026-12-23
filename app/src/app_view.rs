@@ -1,57 +1,132 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use client::Api;
 use gpui::{
-    AnyView, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, px,
+    AnyView, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Selectable, h_flex, v_flex};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{ActiveTheme, h_flex, v_flex};
 
 use crate::labels;
 use crate::route::{Navigate, Route};
-use crate::screens::{MissionScreen, MissionsScreen};
-use crate::state::Missions;
+use crate::screens::{ChannelScreen, MissionScreen, MissionsScreen};
+use crate::state::{Live, Missions, Place, is_waiting};
 
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
     api: Arc<dyn Api>,
+    live: Entity<Live>,
     missions: Entity<Missions>,
     route: Route,
     screen: AnyView,
     /// Listens to the screen.
     _navigation: Subscription,
+    /// Those already opened, to keep what is being written there.
+    channels: HashMap<Place, Entity<ChannelScreen>>,
 }
 
 impl AppView {
-    pub fn new(api: Arc<dyn Api>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let missions = cx.new(|cx| Missions::new(Arc::clone(&api), cx));
+    pub fn new(
+        api: Arc<dyn Api>,
+        live: Entity<Live>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let missions = cx.new(|cx| Missions::new(Arc::clone(&api), &live, cx));
         cx.observe(&missions, |_, _, cx| cx.notify()).detach();
 
-        let route = Route::Missions;
-        let (screen, navigation) = open(route, &api, &missions, window, cx);
+        let general = cx.new(|cx| {
+            let api = Arc::clone(&api);
+            ChannelScreen::new(api, &live, missions.clone(), Place::General, window, cx)
+        });
+        general.update(cx, |general, cx| general.focus(window, cx));
+        let (screen, navigation) = show(general.clone(), window, cx);
         Self {
             api,
+            live,
             missions,
-            route,
+            route: Route::Channel(Place::General),
             screen,
             _navigation: navigation,
+            channels: HashMap::from([(Place::General, general)]),
         }
     }
 
     fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
-        let (screen, navigation) = open(route, &self.api, &self.missions, window, cx);
+        let (screen, navigation) = self.open(route, window, cx);
         self.route = route;
         self.screen = screen;
         self._navigation = navigation;
         cx.notify();
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = labels::missions_link(self.missions.read(cx).waiting());
+    /// The screen of a route. This is where new screens are added.
+    fn open(
+        &mut self,
+        route: Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyView, Subscription) {
+        let api = Arc::clone(&self.api);
+        let missions = self.missions.clone();
+        let live = &self.live;
+        let mission = |id, back, window: &mut Window, cx: &mut Context<Self>| {
+            let screen =
+                cx.new(|cx| MissionScreen::new(Arc::clone(&api), live, id, back, window, cx));
+            show(screen, window, cx)
+        };
+        match route {
+            Route::Missions => show(cx.new(|cx| MissionsScreen::new(missions, cx)), window, cx),
+            Route::Mission(id) => mission(id, Route::Missions, window, cx),
+            Route::Conversation { id, place } => mission(id, Route::Channel(place), window, cx),
+            Route::Channel(place) => {
+                let screen = self.channels.entry(place).or_insert_with(|| {
+                    cx.new(|cx| ChannelScreen::new(api, live, missions, place, window, cx))
+                });
+                let screen = screen.clone();
+                screen.update(cx, |screen, cx| screen.focus(window, cx));
+                show(screen, window, cx)
+            }
+        }
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let missions = self.missions.read(cx);
+        let general = self.link(
+            "general",
+            "Général".into(),
+            false,
+            Route::Channel(Place::General),
+            cx,
+        );
+        let colleagues: Vec<_> = missions
+            .colleagues()
+            .iter()
+            .enumerate()
+            .map(|(index, colleague)| {
+                let place = Place::Private {
+                    colleague: colleague.id,
+                    conversation: colleague.conversation.id,
+                };
+                let is_waiting = is_waiting(&colleague.conversation);
+                let name = format!("channel-{index}");
+                self.link(
+                    &name,
+                    colleague.name.clone(),
+                    is_waiting,
+                    Route::Channel(place),
+                    cx,
+                )
+            })
+            .collect();
+        let label = labels::missions_link(missions.waiting());
+        let missions = self.link("missions", label, false, Route::Missions, cx);
 
         v_flex()
             .w(px(220.0))
+            .h_full()
             .flex_none()
             .p_3()
             .gap_4()
@@ -60,36 +135,65 @@ impl AppView {
             .border_color(cx.theme().sidebar_border)
             .child(div().px_2().text_lg().child("Le Collègue"))
             .child(
-                Button::new("missions-link")
-                    .ghost()
-                    .label(label)
-                    .selected(self.route == Route::Missions)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.navigate(Route::Missions, window, cx);
-                    })),
+                div().flex_1().min_h_0().child(
+                    v_flex()
+                        .size_full()
+                        .gap_1()
+                        .child(general)
+                        .child(
+                            div()
+                                .px_2()
+                                .pt_3()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Collègues"),
+                        )
+                        .children(colleagues)
+                        .overflow_y_scrollbar(),
+                ),
             )
+            .child(missions)
     }
-}
 
-/// Creates the screen of a route. This is where new screens are added.
-fn open(
-    route: Route,
-    api: &Arc<dyn Api>,
-    missions: &Entity<Missions>,
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) -> (AnyView, Subscription) {
-    match route {
-        Route::Missions => show(
-            cx.new(|cx| MissionsScreen::new(missions.clone(), cx)),
-            window,
-            cx,
-        ),
-        Route::Mission(id) => show(
-            cx.new(|cx| MissionScreen::new(Arc::clone(api), id, window, cx)),
-            window,
-            cx,
-        ),
+    /// A line of the sidebar, with a dot if the human is expected there.
+    fn link(
+        &self,
+        name: &str,
+        label: String,
+        is_waiting: bool,
+        route: Route,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let is_open = match self.route {
+            Route::Conversation { place, .. } => route == Route::Channel(place),
+            Route::Mission(_) => route == Route::Missions,
+            current => route == current,
+        };
+        let highlight = theme.sidebar_accent;
+        let selector = name.to_owned();
+        let link = h_flex()
+            .id(gpui::SharedString::from(name.to_owned()))
+            .debug_selector(move || selector)
+            .w_full()
+            .flex_none()
+            .px_2()
+            .py_1()
+            .gap_2()
+            .justify_between()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |style| style.bg(highlight))
+            .on_click(cx.listener(move |this, _, window, cx| this.navigate(route, window, cx)))
+            .child(div().min_w_0().truncate().child(label))
+            .children(is_waiting.then(|| {
+                div()
+                    .flex_none()
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(theme.warning)
+            }));
+        if is_open { link.bg(highlight) } else { link }
     }
 }
 
@@ -112,7 +216,7 @@ impl Render for AppView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.sidebar(cx))
-            .child(div().flex_1().min_w_0().child(self.screen.clone()))
+            .child(div().flex_1().min_w_0().h_full().child(self.screen.clone()))
     }
 }
 
@@ -128,7 +232,8 @@ mod tests {
         cx.update(gpui_component::init);
         let demo = Arc::new(Demo::new());
         let api = Arc::clone(&demo);
-        let (view, cx) = cx.add_window_view(|window, cx| AppView::new(api, window, cx));
+        let live = cx.new(|_| Live::silent());
+        let (view, cx) = cx.add_window_view(|window, cx| AppView::new(api, live, window, cx));
         cx.run_until_parked();
         (demo, view, cx)
     }
@@ -145,6 +250,7 @@ mod tests {
         let mission = demo.missions().unwrap()[0].clone();
         assert!(matches!(mission.state, State::AwaitingApproval { .. }));
 
+        click(cx, "missions");
         // Missions that wait for the human come first, the newest above.
         click(cx, "mission-1");
         let route = view.read_with(cx, |view, _| view.route);
@@ -164,6 +270,7 @@ mod tests {
     fn a_question_needs_an_answer(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
         let id = demo.missions().unwrap()[1].id;
+        click(cx, "missions");
         click(cx, "mission-0");
 
         click(cx, "answer");
@@ -175,5 +282,49 @@ mod tests {
         click(cx, "answer");
         let state = demo.mission(id).unwrap().state;
         assert!(matches!(state, State::Sleeping { .. }));
+    }
+
+    #[gpui::test]
+    fn everyone_is_written_to_from_the_first_screen(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let before = demo.general().unwrap().len();
+        // The field is ready to type.
+        cx.simulate_input("@Zoé, tu es là ?");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let messages = demo.general().unwrap();
+        assert_eq!(messages[before].text, "@Zoé, tu es là ?");
+        assert_eq!(messages.len(), before + 2);
+    }
+
+    #[gpui::test]
+    fn a_colleague_is_written_to_and_approved(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        click(cx, "channel-0");
+        cx.simulate_input("Un brouillon");
+        click(cx, "general");
+        click(cx, "channel-0");
+        click(cx, "send");
+
+        let ada = demo.colleagues().unwrap()[0].clone();
+        let journal = demo.journal(ada.conversation.id, 0).unwrap().entries;
+        let expected = protocol::Event::HumanSaid {
+            text: "Un brouillon".into(),
+            channel: protocol::Channel::Private,
+        };
+        assert_eq!(journal.last().unwrap().event, expected);
+        // Writing must not approve anything.
+        let is_waiting = |state: &State| matches!(state, State::AwaitingApproval { .. });
+        assert!(is_waiting(&ada.conversation.state));
+
+        click(cx, "approve");
+        assert!(!is_waiting(
+            &demo.colleagues().unwrap()[0].conversation.state
+        ));
+
+        click(cx, "journal");
+        click(cx, "back");
+        let route = view.read_with(cx, |view, _| view.route);
+        assert!(matches!(route, Route::Channel(Place::Private { .. })));
     }
 }

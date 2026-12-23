@@ -1,10 +1,11 @@
 use std::fmt;
+use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use protocol::{
     Action, Colleague, Delivery, ErrorBody, GeneralMessage, JournalPage, Mission, NewColleague,
-    NewMessage, NewMission, Note,
+    NewMessage, NewMission, Note, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -12,7 +13,7 @@ use ureq::Body;
 use ureq::http::{Response, StatusCode};
 use uuid::Uuid;
 
-use crate::{Api, Error};
+use crate::{Api, Error, Updates};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Acting on a busy agent waits for the end of its current step.
@@ -83,20 +84,29 @@ impl Http {
     }
 }
 
-fn read<T: DeserializeOwned>(response: Result<Response<Body>, ureq::Error>) -> Result<T, Error> {
+/// Reads the error of a response that is not a success.
+fn check(response: Result<Response<Body>, ureq::Error>) -> Result<Response<Body>, Error> {
     let mut response = response.map_err(|error| Error::Unreachable(error.to_string()))?;
     let status = response.status();
-    let body = response.body_mut();
-    let invalid = |error: ureq::Error| Error::InvalidResponse(format!("{status}: {error}"));
-
     if status == StatusCode::UNAUTHORIZED {
         return Err(Error::Unauthorized);
     }
     if !status.is_success() {
-        let ErrorBody { code, message } = body.read_json().map_err(invalid)?;
+        let ErrorBody { code, message } = json(&mut response)?;
         return Err(Error::Refused { code, message });
     }
-    body.read_json().map_err(invalid)
+    Ok(response)
+}
+
+fn read<T: DeserializeOwned>(response: Result<Response<Body>, ureq::Error>) -> Result<T, Error> {
+    json(&mut check(response)?)
+}
+
+fn json<T: DeserializeOwned>(response: &mut Response<Body>) -> Result<T, Error> {
+    let status = response.status();
+    let body = response.body_mut();
+    body.read_json()
+        .map_err(|error| Error::InvalidResponse(format!("{status}: {error}")))
 }
 
 impl Api for Http {
@@ -140,6 +150,25 @@ impl Api for Http {
     fn announce(&self, text: &str) -> Result<Delivery, Error> {
         let text = text.into();
         self.post("/general/messages", &NewMessage { text })
+    }
+
+    fn updates(&self) -> Result<Updates, Error> {
+        let request = self
+            .agent
+            .get(format!("{}/updates", self.base))
+            .header("authorization", &self.authorization)
+            // It lasts until the API stops.
+            .config()
+            .timeout_global(None)
+            .build();
+        let response = check(request.call())?;
+        let lines = BufReader::new(response.into_body().into_reader()).lines();
+        // Other lines are comments to keep the connection alive, or separators.
+        // Unknown updates come from a newer version.
+        Ok(Box::new(lines.map_while(Result::ok).filter_map(|line| {
+            let data = line.strip_prefix("data:")?;
+            Some(serde_json::from_str(data).unwrap_or(Update::Everything))
+        })))
     }
 
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {

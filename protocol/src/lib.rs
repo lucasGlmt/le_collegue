@@ -311,6 +311,20 @@ pub struct Delivery {
     pub recipients: Vec<Uuid>,
 }
 
+/// Something changed: what is known about it must be read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Update {
+    /// Anything may have changed. Always the first update, as nothing is known
+    /// about what happened before.
+    Everything,
+    /// A mission or a conversation, its journal or its notes.
+    Mission { id: Uuid },
+    /// There is a new message in the general channel.
+    General,
+}
+
 /// Whether a message names someone, as in `@Ada`, whatever the case.
 ///
 /// ```

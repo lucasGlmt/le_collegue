@@ -242,6 +242,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "engine",
+ "futures-util",
  "http-body-util",
  "jiff 1.1.1",
  "llm",
@@ -267,6 +268,7 @@ dependencies = [
 name = "app"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "client",
  "dotenvy",
  "gpui",
@@ -1145,6 +1147,7 @@ dependencies = [
  "jiff 1.1.1",
  "protocol",
  "serde",
+ "serde_json",
  "server",
  "store",
  "thiserror 2.0.23",

@@ -1,20 +1,20 @@
 //! What the screens show. Only this module calls the API, always in the
 //! background so that the window never freezes.
 
+mod live;
 mod missions;
 mod open_mission;
+mod thread;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use client::{Api, Error};
 use gpui::{App, AppContext, Task};
 
+pub use live::Live;
 pub use missions::Missions;
 pub use open_mission::OpenMission;
-
-/// The API can't tell when something changes, so it is asked regularly.
-const REFRESH: Duration = Duration::from_secs(3);
+pub use thread::{Line, Place, Thread, Unsent, is_waiting};
 
 fn ask<T: Send + 'static>(
     api: &Arc<dyn Api>,

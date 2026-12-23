@@ -9,6 +9,7 @@ mod extract;
 mod general;
 mod health;
 mod missions;
+mod updates;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -46,6 +47,7 @@ type Shared = Arc<Supervisor>;
         (name = "colleagues", description = "The agents themselves"),
         (name = "general", description = "The channel shared with all colleagues"),
         (name = "missions", description = "What agents are working on"),
+        (name = "updates", description = "What changes, as it happens"),
         (name = "health", description = "State of the server"),
     )
 )]
@@ -75,6 +77,7 @@ fn private_routes() -> OpenApiRouter<Shared> {
         .nest("/v1/colleagues", colleagues::router())
         .nest("/v1/general", general::router())
         .nest("/v1/missions", missions::router())
+        .nest("/v1/updates", updates::router())
 }
 
 /// The OpenAPI description of the API.

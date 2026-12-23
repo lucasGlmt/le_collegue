@@ -107,6 +107,22 @@ pub fn missions_link(waiting: usize) -> String {
     }
 }
 
+pub const WRITE: &str = "Écris un message (Maj + Entrée pour aller à la ligne)";
+
+pub fn approval(skill: &str) -> String {
+    format!("L'agent veut utiliser {skill} avec exactement ceci :")
+}
+
+/// Without the date if it is today.
+pub fn short_time(at: Timestamp) -> String {
+    let local = |time: Timestamp| time.to_zoned_datetime(TimeZone::system());
+    if local(at).date() == local(Timestamp::now()).date() {
+        local(at).strftime("%H:%M").to_string()
+    } else {
+        time(at)
+    }
+}
+
 pub fn time(time: Timestamp) -> String {
     let time = time.to_zoned_datetime(TimeZone::system());
     time.strftime("%d/%m/%Y à %H:%M").to_string()

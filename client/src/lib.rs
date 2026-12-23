@@ -12,7 +12,7 @@
 mod demo;
 mod http;
 
-use protocol::{Action, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note};
+use protocol::{Action, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note, Update};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -44,6 +44,9 @@ pub enum Error {
     InvalidResponse(String),
 }
 
+/// What changes, as it happens.
+pub type Updates = Box<dyn Iterator<Item = Update> + Send>;
+
 /// What can be asked to the API. See its documentation for the details.
 #[allow(clippy::missing_errors_doc)] // Any `Error`.
 pub trait Api: Send + Sync {
@@ -73,6 +76,10 @@ pub trait Api: Send + Sync {
 
     /// Writes to all colleagues, or to those that are named, such as `@Ada`.
     fn announce(&self, text: &str) -> Result<Delivery, Error>;
+
+    /// Watches what changes. The first update comes at once, then each one blocks
+    /// until something changes. It ends when the API stops.
+    fn updates(&self) -> Result<Updates, Error>;
 
     /// Acts on a mission, and returns it once this is done.
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error>;
