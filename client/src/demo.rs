@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -6,11 +7,12 @@ use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
     Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
     Entry, Event, GeneralMessage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
-    MissionStatus, Note, Price, Report, Setup, Spent, State, Update,
+    MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price, Report, SettingKind, Setup,
+    Spent, State, Update,
 };
 use uuid::Uuid;
 
-use crate::{Api, Error, Updates};
+use crate::{Api, Error, Updates, check_domain};
 
 /// How many days of spending are detailed.
 const DAYS: i32 = 30;
@@ -31,6 +33,9 @@ struct World {
     general_read: Timestamp,
     /// The last ones, today being the last.
     days: Vec<Spent>,
+    sites: BTreeSet<String>,
+    /// Whether the settings of the plugin are filled in.
+    is_plugged: bool,
     watchers: Vec<Sender<Update>>,
 }
 
@@ -362,6 +367,10 @@ impl Simulated {
             && text.to_lowercase().starts_with("chaque")
         {
             self.request_approval("create_mission", text);
+            return None;
+        }
+        if self.is_conversation && channel == Channel::Private && text.starts_with("https://") {
+            self.request_approval("read_web_page", text);
             return None;
         }
 
@@ -823,6 +832,8 @@ impl Api for Demo {
             .collect();
         Ok(Administration {
             version: env!("CARGO_PKG_VERSION").into(),
+            sites: world.sites.iter().cloned().collect(),
+            plugins: vec![telegram(world.is_plugged)],
             setup: Setup {
                 provider: "openai".into(),
                 model: "gpt-6-luna".into(),
@@ -845,6 +856,51 @@ impl Api for Demo {
         world.member(colleague)?.cap = monthly.map(|cap| cap.min(MAX_CAP));
         world.publish(Update::Everything);
         Ok(())
+    }
+
+    fn trust_site(&self, domain: &str) -> Result<(), Error> {
+        check_domain(domain)?;
+        let mut world = self.world();
+        world.sites.insert(domain.to_lowercase());
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn distrust_site(&self, domain: &str) -> Result<(), Error> {
+        check_domain(domain)?;
+        let mut world = self.world();
+        world.sites.remove(&domain.to_lowercase());
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
+        check_settings(id, values)?;
+        let mut world = self.world();
+        world.is_plugged = true;
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn remove_plugin(&self, id: &str) -> Result<(), Error> {
+        check_plugin(id)?;
+        let mut world = self.world();
+        world.is_plugged = false;
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    /// Only a value with a colon, as real ones have, is accepted.
+    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<String, Error> {
+        check_plugin(id)?;
+        if values.is_empty() && self.world().is_plugged {
+            return Ok("@demo_bot répond.".into());
+        }
+        check_settings(id, values)?;
+        if values.values().all(|value| value.contains(':')) {
+            return Ok("@demo_bot répond.".into());
+        }
+        Err(refused("plugin_failed", "Telegram refuse la clé du bot"))
     }
 
     fn updates(&self) -> Result<Updates, Error> {
@@ -874,6 +930,46 @@ impl Api for Demo {
         world.publish(Update::Mission { id });
         Ok(mission)
     }
+}
+
+/// The only plugin.
+fn telegram(is_plugged: bool) -> Plugin {
+    Plugin {
+        id: "telegram".into(),
+        name: "Telegram".into(),
+        description: "Le canal Général dans une conversation avec ton bot.".into(),
+        hosts: vec!["api.telegram.org".into()],
+        settings: vec![PluginSetting {
+            key: "token".into(),
+            label: "Clé du bot".into(),
+            help: "Écris /newbot à @BotFather sur Telegram : il te la donne.".into(),
+            kind: SettingKind::Secret,
+        }],
+        status: if is_plugged {
+            PluginStatus::ToLink {
+                text: "Ouvre @demo_bot et appuie sur Démarrer".into(),
+                url: "https://t.me/demo_bot?start=demo".into(),
+            }
+        } else {
+            PluginStatus::Off
+        },
+    }
+}
+
+fn check_plugin(id: &str) -> Result<(), Error> {
+    match id {
+        "telegram" => Ok(()),
+        _ => Err(refused("unknown_plugin", "there is no such plugin")),
+    }
+}
+
+fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
+    check_plugin(id)?;
+    let token = values.get("token").map_or("", |token| token.trim());
+    if token.is_empty() || values.len() > 1 {
+        return Err(refused("invalid_settings", "invalid settings"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

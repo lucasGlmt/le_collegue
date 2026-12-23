@@ -6,8 +6,8 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use protocol::{
-    Action, Administration, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Note, Report,
-    Spent, State,
+    Action, Administration, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Note, Plugin,
+    PluginStatus, Report, Spent, State,
 };
 use uuid::Uuid;
 
@@ -70,6 +70,7 @@ pub fn changed(change: &Change, name: Option<&str>) -> String {
         (Change::Assign(None), _) => return "La mission n'a plus de collègue.".into(),
         (Change::Assign(Some(_)), Some(name)) => return format!("Mission confiée à {name}."),
         (Change::Assign(Some(_)), None) => return "Mission confiée.".into(),
+        (Change::Trust { site, .. }, _) => return trusted(site),
         (Change::Act(actions), _) => actions,
     };
     match actions.last() {
@@ -84,6 +85,31 @@ pub fn changed(change: &Change, name: Option<&str>) -> String {
     }
     .into()
 }
+
+pub fn trusted(site: &str) -> String {
+    format!("Tes collègues peuvent lire {site} sans demander.")
+}
+
+pub fn trust(site: &str) -> String {
+    format!("Toujours autoriser {site}")
+}
+
+pub fn distrust(site: &str) -> String {
+    format!("Tes collègues te demanderont à nouveau ton accord avant de lire {site}.")
+}
+
+/// Whether a plugin works, or its description if it is not used.
+pub fn plugin(plugin: &Plugin) -> String {
+    match &plugin.status {
+        PluginStatus::Off => plugin.description.clone(),
+        PluginStatus::Starting => "Connexion…".into(),
+        PluginStatus::ToLink { text, .. } | PluginStatus::On { text } => text.clone(),
+        PluginStatus::Failed { error } => format!("En panne, nouvel essai bientôt : {error}"),
+    }
+}
+
+pub const REMOVE_PLUGIN: &str =
+    "Sa configuration est effacée du serveur : il faudra la saisir à nouveau.";
 
 pub const UNHEARD: &str = "Personne n'a reçu ce message : aucun collègue concerné n'est actif.";
 
@@ -179,6 +205,7 @@ fn skill(name: &str) -> &str {
         "replace_file" | "replace_own_file" => "Modifier un fichier",
         "list_mails" => "Parcourir les mails",
         "read_mail" => "Lire un mail",
+        "notify_human" => "Envoyer une notification",
         "send_mail" => "Envoyer un mail",
         "read_web_page" | "read_trusted_page" => "Lire une page web",
         "run_mission" => "Lancer une mission",
@@ -235,6 +262,10 @@ pub fn error(error: &Error) -> String {
         },
         Error::Unreachable(_) => "L'API ne répond pas. Est-elle lancée ?".into(),
         Error::Unauthorized => "L'API refuse la clé privée : déconnecte-toi depuis Administration pour en changer.".into(),
+        // Written for the human.
+        Error::Refused { code, message } if code == "plugin_failed" => {
+            format!("Ça ne marche pas : {message}.")
+        }
         Error::Refused { message, .. } => format!("L'API a refusé : {message}"),
         Error::InvalidResponse(_) => {
             "Réponse incomprise : l'app et l'API n'ont peut-être pas la même version.".into()
@@ -304,7 +335,7 @@ pub fn setup(administration: &Administration) -> [(&'static str, String); 5] {
         None => "Inconnu".into(),
     };
     let sites = match setup.web_sites.as_slice() {
-        [] => "Aucun : chaque page demande ton accord".into(),
+        [] => "Aucun".into(),
         sites => sites.join(", "),
     };
     [

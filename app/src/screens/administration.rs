@@ -1,19 +1,23 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use client::Api;
+use client::{Api, Error};
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
-use protocol::{Administration, ColleagueSpending, DaySpending, MissionSpending};
+use protocol::{
+    Administration, ColleagueSpending, DaySpending, MissionSpending, Plugin, PluginStatus,
+};
 
 use crate::app_view::SignOut;
 use crate::cap_form::CapForm;
-use crate::components::{Bar, bar_chart, confirm, error_alert, meter, top_bar};
+use crate::components::{Bar, bar_chart, confirm, error_alert, meter, toast, toast_error, top_bar};
 use crate::labels;
+use crate::plugin_form::PluginForm;
 use crate::route::{Navigate, Route};
 use crate::state::{Live, Missions, Overview};
 
@@ -27,6 +31,8 @@ pub struct AdministrationScreen {
     missions: Entity<Missions>,
     /// The address of the API.
     server: SharedString,
+    /// The plugin being tested.
+    testing: Option<String>,
 }
 
 impl EventEmitter<Navigate> for AdministrationScreen {}
@@ -47,6 +53,7 @@ impl AdministrationScreen {
             overview,
             missions,
             server,
+            testing: None,
         }
     }
 
@@ -177,6 +184,170 @@ impl AdministrationScreen {
             .child(div().flex_none().child(labels::money(spending.spent.cost)))
     }
 
+    fn site(index: usize, site: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let name = site.to_owned();
+        h_flex()
+            .py_3()
+            .gap_4()
+            .justify_between()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(div().min_w_0().truncate().child(name.clone()))
+            .child(
+                Button::new(("distrust", index))
+                    .debug_selector(move || format!("distrust-{index}"))
+                    .flex_none()
+                    .small()
+                    .label("Retirer…")
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let (this, site) = (cx.entity(), name.clone());
+                        confirm(
+                            format!("Retirer {name} ?"),
+                            labels::distrust(&name),
+                            "Retirer",
+                            move |window, cx| {
+                                let site = site.clone();
+                                this.update(cx, |this, cx| this.distrust(site, window, cx));
+                            },
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+    }
+
+    fn distrust(&self, site: String, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self
+            .overview
+            .update(cx, |overview, cx| overview.distrust_site(site, cx));
+        Self::report(saved, "Site retiré.", window, cx);
+    }
+
+    /// Says once something is done, or why it is not.
+    fn report(
+        saved: Task<Result<(), Error>>,
+        done: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = saved.await;
+            // Fails if the screen was closed: this is saved anyway.
+            let _ = this.update_in(cx, |_, window, cx| match saved {
+                Ok(()) => toast(done, window, cx),
+                Err(error) => toast_error(&error, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn plugin(
+        &self,
+        index: usize,
+        plugin: &Plugin,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let color = match plugin.status {
+            PluginStatus::ToLink { .. } | PluginStatus::Failed { .. } => theme.warning,
+            _ => theme.muted_foreground,
+        };
+        let button = |name: &'static str, label: &'static str| {
+            Button::new((name, index))
+                .debug_selector(move || format!("{name}-{index}"))
+                .small()
+                .label(label)
+        };
+        let link = match &plugin.status {
+            // Not another kind of address, which could open any program.
+            PluginStatus::ToLink { url, .. } if url.starts_with("https://") => {
+                let url = url.clone();
+                Some(
+                    button("link", "Relier")
+                        .primary()
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            }
+            _ => None,
+        };
+        let buttons = if plugin.status == PluginStatus::Off {
+            let (overview, plugin) = (self.overview.clone(), plugin.clone());
+            vec![
+                button("set-up", "Configurer…").on_click(move |_, window, cx| {
+                    PluginForm::open(overview.clone(), plugin.clone(), window, cx);
+                }),
+            ]
+        } else {
+            let id = plugin.id.clone();
+            let test = button("test", "Tester")
+                .disabled(self.testing.as_ref() == Some(&id))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.test(id.clone(), window, cx);
+                }));
+            let (id, name) = (plugin.id.clone(), plugin.name.clone());
+            let remove =
+                button("remove", "Retirer…").on_click(cx.listener(move |_, _, window, cx| {
+                    let (this, id) = (cx.entity(), id.clone());
+                    confirm(
+                        format!("Retirer {name} ?"),
+                        labels::REMOVE_PLUGIN,
+                        "Retirer",
+                        move |window, cx| {
+                            let id = id.clone();
+                            this.update(cx, |this, cx| {
+                                let removed = this
+                                    .overview
+                                    .update(cx, |overview, cx| overview.remove_plugin(id, cx));
+                                Self::report(removed, "Connecteur retiré.", window, cx);
+                            });
+                        },
+                        window,
+                        cx,
+                    );
+                }));
+            link.into_iter().chain([test, remove]).collect()
+        };
+        h_flex()
+            .py_3()
+            .gap_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(plugin.name.clone())
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(color)
+                            .child(labels::plugin(plugin)),
+                    ),
+            )
+            .child(h_flex().flex_none().gap_2().children(buttons))
+    }
+
+    fn test(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.testing = Some(id.clone());
+        cx.notify();
+        let tested = self.overview.update(cx, |overview, cx| {
+            overview.test_plugin(id, BTreeMap::new(), cx)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let tested = tested.await;
+            // Fails if the screen was closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.testing = None;
+                match tested {
+                    Ok(text) => toast(text, window, cx),
+                    Err(error) => toast_error(&error, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn setup(known: &Administration, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let lines = labels::setup(known).map(|(name, value)| {
@@ -262,6 +433,19 @@ impl AdministrationScreen {
             .map(|(index, spending)| Self::mission(index, spending, cx))
             .collect();
 
+        let plugins: Vec<_> = known
+            .plugins
+            .iter()
+            .enumerate()
+            .map(|(index, plugin)| self.plugin(index, plugin, cx))
+            .collect();
+        let sites: Vec<_> = known
+            .sites
+            .iter()
+            .enumerate()
+            .map(|(index, site)| Self::site(index, site, cx))
+            .collect();
+
         v_flex()
             .w_full()
             .max_w(px(760.0))
@@ -282,6 +466,15 @@ impl AdministrationScreen {
                 v_flex()
                     .child(title("Missions les plus coûteuses, ce mois-ci"))
                     .children(missions)
+            }))
+            .children(
+                (!plugins.is_empty())
+                    .then(|| v_flex().child(title("Connecteurs")).children(plugins)),
+            )
+            .children((!sites.is_empty()).then(|| {
+                v_flex()
+                    .child(title("Sites toujours autorisés"))
+                    .children(sites)
             }))
             .child(Self::setup(known, cx))
     }

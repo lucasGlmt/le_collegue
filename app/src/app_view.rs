@@ -779,4 +779,62 @@ mod tests {
         let route = view.read_with(cx, |view, _| view.route);
         assert_eq!(route, Route::Administration);
     }
+
+    #[gpui::test]
+    fn a_site_is_trusted_from_a_request_then_no_longer(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let sites = || demo.administration().unwrap().sites;
+        click(cx, "channel-1");
+        click(cx, "draft");
+        cx.simulate_input("https://www.flutter.dev/blog");
+        click(cx, "send");
+        click(cx, "trust");
+        assert_eq!(sites(), ["flutter.dev"]);
+        assert!(cx.debug_bounds("approve").is_none());
+
+        click(cx, "administration");
+        let position = cx.debug_bounds("cap-0").unwrap().center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-5000.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        click(cx, "distrust-0");
+        click(cx, "cancel");
+        assert_eq!(sites().len(), 1);
+        click(cx, "distrust-0");
+        click(cx, "confirm");
+        assert!(sites().is_empty());
+        assert!(cx.debug_bounds("distrust-0").is_none());
+    }
+
+    #[gpui::test]
+    fn a_plugin_is_tested_then_set_up_then_removed(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let is_off =
+            || demo.administration().unwrap().plugins[0].status == protocol::PluginStatus::Off;
+        click(cx, "administration");
+        click(cx, "set-up-0");
+        // Nothing is typed.
+        click(cx, "save-plugin");
+        assert!(is_off());
+        click(cx, "setting-token");
+        cx.simulate_input("12:ab");
+        click(cx, "test-settings");
+        assert!(is_off(), "a test keeps nothing");
+        click(cx, "save-plugin");
+        assert!(!is_off());
+        assert!(cx.debug_bounds("save-plugin").is_none());
+        assert!(cx.debug_bounds("link-0").is_some());
+
+        let toasts =
+            |cx: &mut VisualTestContext| cx.update(|window, cx| window.notifications(cx).len());
+        let before = toasts(cx);
+        click(cx, "test-0");
+        assert_eq!(toasts(cx), before + 1);
+        click(cx, "remove-0");
+        click(cx, "confirm");
+        assert!(is_off());
+    }
 }

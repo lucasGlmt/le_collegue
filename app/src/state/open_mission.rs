@@ -5,7 +5,7 @@ use gpui::{Context, Entity, EventEmitter, Task};
 use protocol::{Action, Entry, Mission, Note, State, Update};
 use uuid::Uuid;
 
-use super::{Live, ask};
+use super::{Live, ask, trust};
 
 /// How much of the end of the journal is shown, and added each time more is
 /// wanted.
@@ -41,6 +41,8 @@ pub struct Details {
 pub enum Change {
     /// Run in order, until one fails.
     Act(Vec<Action>),
+    /// Approve reading a page, and let all agents read its site from now on.
+    Trust { site: String, request: usize },
     /// Give it to a colleague, or to nobody.
     Assign(Option<Uuid>),
 }
@@ -51,6 +53,7 @@ impl Change {
             Self::Act(actions) => actions
                 .iter()
                 .try_for_each(|action| api.act(id, action).map(drop)),
+            Self::Trust { site, request } => trust(api, id, site, *request).map(drop),
             Self::Assign(colleague) => api.assign(id, *colleague).map(drop),
         }
     }

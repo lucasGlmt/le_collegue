@@ -88,6 +88,10 @@ impl From<SupervisorError> for ApiError {
             E::Memory(
                 MemoryError::Blank | MemoryError::TitleTooLong | MemoryError::TextTooLong,
             ) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note"),
+            E::InvalidSite(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_site"),
+            E::UnknownPlugin(_) => (StatusCode::NOT_FOUND, "unknown_plugin"),
+            E::InvalidSettings(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_settings"),
+            E::Plugin(_) => (StatusCode::BAD_GATEWAY, "plugin_failed"),
             E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
             E::UnknownPrice => (StatusCode::CONFLICT, "unknown_price"),
             E::MissionOver(_) => (StatusCode::CONFLICT, "mission_over"),

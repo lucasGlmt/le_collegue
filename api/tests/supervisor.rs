@@ -2,15 +2,16 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use api::{Action, MissionView, Supervisor, SupervisorError};
+use api::{Action, AgentFactory, Meter, MissionView, Supervisor, SupervisorError};
 use common::{COST, Database, eventually, send_ask_complete, sleep};
 use engine::{
-    Channel, Context, Decision, EngineError, Event, MissionError, MissionStatus, Report, State,
+    BoxError, Brain, Channel, Context, Decision, EngineError, Event, Mission, MissionError,
+    MissionStatus, Report, Skill, State,
 };
-use protocol::{Cap, Update};
+use protocol::{Cap, PluginStatus, Update};
 use uuid::Uuid;
 
 /// Creates a mission and activates it.
@@ -1076,4 +1077,220 @@ fn colleagues_stop_once_they_spent_enough() {
     let administration = supervisor.administration().unwrap();
     assert_eq!(administration.month.cost, 3 * COST);
     assert_eq!(administration.colleagues[0].colleague_id, None);
+}
+
+#[test]
+fn trusted_sites_are_given_to_agents_even_after_a_restart() {
+    #[derive(Clone, Default)]
+    struct Sites(Arc<Mutex<Vec<String>>>);
+
+    impl AgentFactory for Sites {
+        fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+            Err("not needed".into())
+        }
+
+        fn skills(&self, _: &Mission) -> Vec<Box<dyn Skill>> {
+            Vec::new()
+        }
+
+        fn trust(&self, sites: Vec<String>) {
+            *self.0.lock().unwrap() = sites;
+        }
+    }
+
+    let database = Database::new();
+    let factory = Sites::default();
+    let supervisor = Supervisor::start(database.store(), factory.clone()).unwrap();
+    supervisor.trust_site("Flutter.dev").unwrap();
+    supervisor.trust_site("rust-lang.org").unwrap();
+    supervisor.distrust_site("rust-lang.org").unwrap();
+    let error = supervisor.trust_site("dev").unwrap_err();
+    assert!(matches!(error, SupervisorError::InvalidSite(_)));
+    assert_eq!(*factory.0.lock().unwrap(), ["flutter.dev"]);
+    supervisor.stop(Duration::from_secs(5));
+    drop(supervisor);
+
+    let factory = Sites::default();
+    let _supervisor = Supervisor::start(database.store(), factory.clone()).unwrap();
+    assert_eq!(*factory.0.lock().unwrap(), ["flutter.dev"]);
+}
+
+/// Hears `heard` once linked, and remembers what it sends.
+#[derive(Clone, Default)]
+struct Pipe {
+    heard: Arc<Mutex<Vec<String>>>,
+    sent: Arc<Mutex<Vec<String>>>,
+    fails: Arc<Mutex<bool>>,
+}
+
+impl plugins::Plugin for Pipe {
+    fn manifest(&self) -> plugins::Manifest {
+        plugins::Telegram.manifest()
+    }
+
+    fn test(&self, _: &dyn plugins::Host) -> Result<String, BoxError> {
+        Ok("tested".into())
+    }
+
+    fn status(&self, _: &dyn plugins::Host) -> Result<PluginStatus, BoxError> {
+        Ok(PluginStatus::On { text: "on".into() })
+    }
+
+    fn receive(&self, _: &dyn plugins::Host) -> Result<Vec<String>, BoxError> {
+        std::thread::sleep(Duration::from_millis(10));
+        Ok(std::mem::take(&mut *self.heard.lock().unwrap()))
+    }
+
+    fn send(
+        &self,
+        _: &dyn plugins::Host,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<(), BoxError> {
+        if std::mem::take(&mut *self.fails.lock().unwrap()) {
+            return Err("once".into());
+        }
+        let author = author.unwrap_or("-");
+        self.sent.lock().unwrap().push(format!("{author}: {text}"));
+        Ok(())
+    }
+}
+
+impl AgentFactory for Pipe {
+    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        struct Echo;
+        impl Brain for Echo {
+            fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+                Ok(match context.journal.last().map(|entry| &entry.event) {
+                    Some(Event::HumanSaid { text, .. }) if text.starts_with("notify") => {
+                        Decision::UseSkill {
+                            skill: "notify_human".into(),
+                            input: text.replace("notify ", ""),
+                        }
+                    }
+                    Some(Event::HumanSaid { text, channel }) => Decision::Say {
+                        text: format!("re {text}"),
+                        channel: *channel,
+                    },
+                    _ => return Ok(sleep(context)),
+                })
+            }
+        }
+        Ok(Box::new(Echo))
+    }
+
+    fn skills(&self, _: &Mission) -> Vec<Box<dyn Skill>> {
+        Vec::new()
+    }
+
+    fn plugins(&self) -> Vec<Arc<dyn plugins::Plugin>> {
+        vec![Arc::new(self.clone())]
+    }
+}
+
+#[test]
+fn plugins_are_linked_to_the_general_channel() {
+    let database = Database::new();
+    let pipe = Pipe::default();
+    let hear = |text: &str| pipe.heard.lock().unwrap().push(text.into());
+    let sent = |count: usize| {
+        eventually(|| {
+            let sent = pipe.sent.lock().unwrap().clone();
+            (sent.len() >= count).then_some(sent)
+        })
+    };
+    let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
+    let settings = || [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("telegram", settings()).unwrap();
+
+    hear("Anyone?");
+    assert!(sent(1)[0].starts_with("-: Personne"));
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    hear("Hi");
+    assert_eq!(sent(2)[1], "Ada: re Hi");
+    // Private conversations stay so.
+    let say = Action::Say {
+        text: "secret".into(),
+        channel: Channel::Private,
+    };
+    supervisor
+        .act(ada.conversation.overview.mission.id(), say)
+        .unwrap();
+    supervisor.announce("From the app").unwrap();
+    assert_eq!(sent(3)[2], "Ada: re From the app");
+
+    // It starts again with the program, without repeating anything.
+    supervisor.stop(Duration::from_secs(5));
+    drop(supervisor);
+    let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
+    hear("Back");
+    assert_eq!(sent(4).len(), 4);
+    assert_eq!(sent(4)[3], "Ada: re Back");
+
+    supervisor.remove_plugin("telegram").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    hear("Too late");
+    supervisor.announce("Nobody hears").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sent(4).len(), 4);
+    assert_eq!(*pipe.heard.lock().unwrap(), ["Too late"]);
+}
+
+#[test]
+fn colleagues_notify_the_human_once_a_plugin_is_linked() {
+    let database = Database::new();
+    let pipe = Pipe::default();
+    let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let id = ada.conversation.overview.mission.id();
+    let ask = |text: &str| {
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+    };
+    let outcome = |position: usize| {
+        eventually(|| {
+            let journal = supervisor.journal(id, 0, 100).unwrap();
+            let mut outcomes = journal.into_iter().filter_map(|entry| match entry.event {
+                Event::SkillSucceeded { output, .. } => Some(Ok(output)),
+                Event::SkillFailed { error, .. } => Some(Err(error)),
+                _ => None,
+            });
+            outcomes.nth(position)
+        })
+    };
+
+    ask("notify 7 °C");
+    assert!(outcome(0).unwrap_err().contains("Connecteurs"));
+
+    let settings = [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("telegram", settings).unwrap();
+    eventually(|| {
+        let plugin = supervisor.administration().unwrap().plugins.remove(0);
+        matches!(plugin.status, PluginStatus::On { .. }).then_some(())
+    });
+    ask("notify 7 °C");
+    assert_eq!(outcome(1).unwrap(), "sent through Telegram");
+    assert_eq!(*pipe.sent.lock().unwrap(), ["Ada: 7 °C"]);
+}
+
+#[test]
+fn plugins_try_again_when_they_fail() {
+    let database = Database::new();
+    let pipe = Pipe::default();
+    let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
+    supervisor.create_colleague("Ada", "").unwrap();
+    let settings = [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("telegram", settings).unwrap();
+    *pipe.fails.lock().unwrap() = true;
+    supervisor.announce("Hi").unwrap();
+    // Longer than the first pause.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while pipe.sent.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "it gave up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(*pipe.sent.lock().unwrap(), ["Ada: re Hi"]);
 }

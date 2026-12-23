@@ -10,6 +10,8 @@ mod extract;
 mod general;
 mod health;
 mod missions;
+mod plugins;
+mod sites;
 mod updates;
 
 use std::sync::Arc;
@@ -80,6 +82,8 @@ fn private_routes() -> OpenApiRouter<Shared> {
         .nest("/v1/colleagues", colleagues::router())
         .nest("/v1/general", general::router())
         .nest("/v1/missions", missions::router())
+        .nest("/v1/plugins", plugins::router())
+        .nest("/v1/sites", sites::router())
         .nest("/v1/updates", updates::router())
 }
 

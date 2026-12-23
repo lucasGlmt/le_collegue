@@ -12,6 +12,8 @@
 mod demo;
 mod http;
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use protocol::{
     Action, Administration, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note, Update,
@@ -106,10 +108,39 @@ pub trait Api: Send + Sync {
     /// `None` for no limit.
     fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error>;
 
+    /// Lets agents read a site and its subdomains without asking.
+    fn trust_site(&self, domain: &str) -> Result<(), Error>;
+
+    /// Makes agents ask again before reading a site.
+    fn distrust_site(&self, domain: &str) -> Result<(), Error>;
+
+    /// Fills in the settings of a plugin and starts it.
+    fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error>;
+
+    /// Stops a plugin and forgets its settings.
+    fn remove_plugin(&self, id: &str) -> Result<(), Error>;
+
+    /// Checks that a plugin works and says what it did: with these settings,
+    /// without keeping them, or with its current ones if there are none.
+    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<String, Error>;
+
     /// Watches what changes. The first update comes at once, then each one blocks
     /// until something changes. It ends when the API stops.
     fn updates(&self) -> Result<Updates, Error>;
 
     /// Acts on a mission, and returns it once this is done.
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error>;
+}
+
+/// Domains are part of addresses: refuses what would change these. The API checks
+/// the rest.
+fn check_domain(domain: &str) -> Result<(), Error> {
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || "-._".contains(c);
+    if domain.trim_matches('.').contains('.') && domain.chars().all(is_allowed) {
+        return Ok(());
+    }
+    Err(Error::Refused {
+        code: "invalid_site".into(),
+        message: format!("{domain:?} is not a domain such as example.com"),
+    })
 }

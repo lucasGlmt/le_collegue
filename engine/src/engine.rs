@@ -692,7 +692,8 @@ impl Engine {
                 let sensitive = self
                     .infos
                     .iter()
-                    .position(|info| info.name == skill && info.requires_approval);
+                    .position(|info| info.name == skill && info.requires_approval)
+                    .filter(|index| !self.skills[*index].is_approved(&input));
                 if let Some(index) = sensitive {
                     if let Err(error) = self.skills[index].check(&input) {
                         let error = error.to_string();

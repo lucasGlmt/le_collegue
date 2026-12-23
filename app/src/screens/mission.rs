@@ -18,7 +18,7 @@ use crate::components::{
 };
 use crate::route::{Navigate, Route};
 use crate::state::{Change, Changed, Live, Missions, OpenMission, Place, is_over};
-use crate::{labels, theme as colors};
+use crate::{labels, site, theme as colors};
 
 /// A mission, where the human replies to its agent.
 pub struct MissionScreen {
@@ -97,13 +97,22 @@ impl MissionScreen {
         actions: Vec<Action>,
         cx: &Context<Self>,
     ) -> Button {
+        self.change_button(name, label, Change::Act(actions), cx)
+    }
+
+    fn change_button(
+        &self,
+        name: &'static str,
+        label: impl Into<SharedString>,
+        change: Change,
+        cx: &Context<Self>,
+    ) -> Button {
         Button::new(name)
             .debug_selector(|| name.into())
             .label(label)
             .disabled(self.state.read(cx).is_acting())
             .on_click(cx.listener(move |this, _, _, cx| {
-                let actions = actions.clone();
-                let change = Change::Act(actions);
+                let change = change.clone();
                 this.state.update(cx, |state, cx| state.change(change, cx));
             }))
     }
@@ -265,14 +274,14 @@ impl MissionScreen {
                 let deny = vec![Action::Deny { request, reason }];
                 let missions = self.missions.read(cx);
                 let (title, text) = labels::approval(skill, input, |id| missions.objective(id));
-                (
-                    title,
-                    text,
-                    vec![
-                        self.button("approve", "Approuver", approve, cx).primary(),
-                        self.button("deny", "Refuser", deny, cx),
-                    ],
-                )
+                let mut buttons = vec![self.button("approve", "Approuver", approve, cx).primary()];
+                if let Some(site) = site::requested(skill, input) {
+                    let label = labels::trust(&site);
+                    let trust = Change::Trust { site, request };
+                    buttons.push(self.change_button("trust", label, trust, cx));
+                }
+                buttons.push(self.button("deny", "Refuser", deny, cx));
+                (title, text, buttons)
             }
             State::AwaitingAnswer { request, question } => {
                 let is_empty = reply.is_empty();
@@ -312,7 +321,7 @@ impl MissionScreen {
                         .debug_selector(|| "reply".into())
                         .child(Input::new(&self.reply)),
                 )
-                .child(h_flex().gap_2().children(buttons)),
+                .child(h_flex().flex_wrap().gap_2().children(buttons)),
         )
     }
 }

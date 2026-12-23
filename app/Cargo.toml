@@ -14,6 +14,7 @@ gpui-kit-assets = "1.1.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 jiff = "1.1.1"
 protocol = { path = "../protocol" }
+url = "2.5.9"
 uuid = "1.30.0"
 
 [build-dependencies]

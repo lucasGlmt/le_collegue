@@ -2,6 +2,8 @@
 
 mod action;
 mod missions;
+mod plugins;
+mod sites;
 mod spending;
 mod worker;
 
@@ -22,6 +24,7 @@ use uuid::Uuid;
 
 pub use action::Action;
 use missions::OwnMissions;
+use plugins::Plugins;
 use worker::{Order, Worker};
 
 /// How to behave in a conversation, given to colleagues instead of a mission.
@@ -46,6 +49,15 @@ pub trait AgentFactory: Send + Sync {
 
     /// Creates the skills of the agent in charge of a mission.
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>>;
+
+    /// Lets all agents, including those already at work, read these sites without
+    /// asking, and no longer the previous ones.
+    fn trust(&self, _sites: Vec<String>) {}
+
+    /// The plugins that the human can use.
+    fn plugins(&self) -> Vec<Arc<dyn ::plugins::Plugin>> {
+        Vec::new()
+    }
 
     /// Describes how agents are set up, to the human. Without a price, what they
     /// spend can't be limited.
@@ -81,6 +93,18 @@ pub enum SupervisorError {
     /// A limit would have no effect.
     #[error("spending can't be limited: the price of the model is not known")]
     UnknownPrice,
+    /// This is not the domain of a site.
+    #[error("invalid site: {0}")]
+    InvalidSite(#[source] BoxError),
+    /// No plugin has this id.
+    #[error("unknown plugin {0:?}")]
+    UnknownPlugin(String),
+    /// The settings of a plugin can't be used.
+    #[error("invalid settings, {0}")]
+    InvalidSettings(String),
+    /// A plugin does not work. This is written for the human.
+    #[error(transparent)]
+    Plugin(BoxError),
     /// The mission is over: nothing can be done anymore.
     #[error("the mission is {0}")]
     MissionOver(MissionStatus),
@@ -138,6 +162,7 @@ pub struct Supervisor {
     store: Arc<Mutex<Store>>,
     factory: Box<dyn AgentFactory>,
     workers: Arc<Mutex<HashMap<Uuid, Worker>>>,
+    plugins: Plugins,
     /// Held while missions are given to colleagues or these deleted, so that no
     /// mission is given to a deleted one.
     assigning: Mutex<()>,
@@ -161,12 +186,14 @@ impl Supervisor {
         let supervisor = Arc::new_cyclic(|itself| Self {
             itself: itself.clone(),
             store: Arc::new(Mutex::new(store)),
+            plugins: Plugins::new(factory.plugins()),
             factory: Box::new(factory),
             workers: Arc::default(),
             assigning: Mutex::default(),
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
         });
 
+        supervisor.apply_sites()?;
         let mut engines = Vec::new();
         // Not in the loop's header, which would keep the store locked.
         let missions = supervisor.store().missions()?;
@@ -180,7 +207,9 @@ impl Supervisor {
                 engines.push(supervisor.engine(snapshot)?);
             }
         }
-        // Only once everything is known to be valid.
+        // Only once everything is known to be valid. Plugins first, not to miss
+        // what agents say.
+        supervisor.start_plugins()?;
         for engine in engines {
             supervisor.spawn(engine);
         }
@@ -484,7 +513,7 @@ impl Supervisor {
             return Err(SupervisorError::MissionOver(mission.status()));
         }
         mission.assign(colleague.as_ref().map(Colleague::id))?;
-        let skills = self.factory.skills(&mission);
+        let skills = self.skills(&mission);
         self.order(id, Order::Assign { colleague, skills })
     }
 
@@ -577,6 +606,7 @@ impl Supervisor {
     /// Stops all agents, waiting up to `timeout` for the end of their current
     /// step. Returns whether they all stopped in time.
     pub fn stop(&self, timeout: Duration) -> bool {
+        self.plugins.stop();
         // Agents have the other senders.
         lock(&self.updates).take();
         let threads: Vec<_> = self
@@ -595,13 +625,22 @@ impl Supervisor {
         true
     }
 
+    /// The skills that depend on neither the mission nor the state of the agent.
+    fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
+        let mut skills = self.factory.skills(mission);
+        if let Some(colleague) = mission.colleague_id() {
+            skills.extend(self.notify_skill(colleague));
+        }
+        skills
+    }
+
     fn engine(&self, snapshot: Snapshot) -> Result<Engine, SupervisorError> {
         let meter = spending::meter(&self.store, snapshot.mission().id());
         let brain = self
             .factory
             .brain(meter)
             .map_err(SupervisorError::Factory)?;
-        let mut skills = self.factory.skills(snapshot.mission());
+        let mut skills = self.skills(snapshot.mission());
         let is_conversation = snapshot.mission().is_conversation();
         let colleague = match snapshot.mission().colleague_id() {
             Some(id) => Some(self.find_colleague(id)?),

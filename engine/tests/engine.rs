@@ -37,6 +37,10 @@ impl Skill for Echo {
         self.requires_approval
     }
 
+    fn is_approved(&self, input: &str) -> bool {
+        input == "approved before"
+    }
+
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         if input == "fail" {
             return Err("echo failed".into());
@@ -209,6 +213,20 @@ fn sensitive_skill_only_runs_once_approved() {
         engine.approve(at(10_000)),
         Err(EngineError::NoPendingApproval),
         "an approval is only valid once"
+    );
+}
+
+#[test]
+fn sensitive_skill_runs_at_once_with_an_input_approved_before() {
+    let mut engine = engine([
+        use_skill("sensitive", "approved before"),
+        use_skill("sensitive", "x"),
+    ]);
+    let state = engine.tick(at(0));
+    assert!(matches!(state, State::AwaitingApproval { input, .. } if input == "x"));
+    assert_eq!(
+        events(&engine)[0],
+        succeeded("sensitive", "approved before")
     );
 }
 

@@ -11,9 +11,11 @@ mod labels;
 mod login_form;
 mod memory_dialog;
 mod mission_form;
+mod plugin_form;
 mod route;
 mod screens;
 mod shell;
+mod site;
 mod state;
 mod theme;
 

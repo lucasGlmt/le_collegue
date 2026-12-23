@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{App, AppContext, Task};
-use protocol::{Mission, MissionStatus};
+use protocol::{Action, Mission, MissionStatus};
+use uuid::Uuid;
 
 pub use administration::Overview;
 pub use connection::{Connect, Credentials, connect, forget, load, save};
@@ -42,4 +43,10 @@ fn ask<T: Send + 'static>(
 ) -> Task<Result<T, Error>> {
     let api = Arc::clone(api);
     cx.background_spawn(async move { question(&*api) })
+}
+
+/// Lets all agents read a site, then approves the request about one of its pages.
+fn trust(api: &dyn Api, mission: Uuid, site: &str, request: usize) -> Result<Mission, Error> {
+    api.trust_site(site)?;
+    api.act(mission, &Action::Approve { request })
 }

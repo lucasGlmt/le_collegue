@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use protocol::{Action, Channel, Entry, Event, GeneralMessage, Mission, Report, State, Update};
 use uuid::Uuid;
 
-use super::{Live, ask};
+use super::{Live, ask, trust};
 
 /// How much of a journal is read at once.
 const JOURNAL_LEN: usize = 200;
@@ -89,6 +89,8 @@ pub enum Notice {
     Failed(Error),
     /// Nobody got the message.
     Unheard,
+    /// All colleagues can now read this site.
+    Trusted(String),
 }
 
 impl EventEmitter<Notice> for Thread {}
@@ -277,6 +279,25 @@ impl Thread {
 
     /// Approves or denies what the agent asks.
     pub fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.perform(None, cx, move |api, id| api.act(id, &action));
+    }
+
+    /// Approves reading a page, and lets all agents read its site from now on.
+    pub fn trust(&mut self, site: String, request: usize, cx: &mut Context<Self>) {
+        let done = Notice::Trusted(site.clone());
+        self.perform(Some(done), cx, move |api, id| {
+            trust(api, id, &site, request)
+        });
+    }
+
+    /// Does something to the conversation, unless it is already busy with
+    /// something else, then emits `done`.
+    fn perform(
+        &mut self,
+        done: Option<Notice>,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&dyn Api, Uuid) -> Result<Mission, Error> + Send + 'static,
+    ) {
         let Place::Private { conversation, .. } = self.place else {
             return;
         };
@@ -286,7 +307,7 @@ impl Thread {
         self.is_acting = true;
         cx.notify();
 
-        let result = ask(&self.api, cx, move |api| api.act(conversation, &action));
+        let result = ask(&self.api, cx, move |api| change(api, conversation));
         cx.spawn(async move |this, cx| {
             let result = result.await;
             // Fails if the channel was closed.
@@ -297,6 +318,9 @@ impl Thread {
                         // Not to offer the same buttons again meanwhile.
                         if let Some(Content::Private { mission: known, .. }) = &mut this.content {
                             *known = mission;
+                        }
+                        if let Some(done) = done {
+                            cx.emit(done);
                         }
                     }
                     Err(error) => cx.emit(Notice::Failed(error)),

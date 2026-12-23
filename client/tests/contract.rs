@@ -1,11 +1,14 @@
 //! Checks that the real API and the demo behave the same way for clients.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use protocol::{Action, Author, Channel, Event, MissionStatus, State, Update};
+use plugins::{Host, Manifest, Plugin, Telegram};
+use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Update};
 use server::Secret;
 use store::Store;
 use uuid::Uuid;
@@ -34,12 +37,47 @@ impl AgentFactory for Sleepers {
         }
     }
 
+    fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
+        vec![Arc::new(FakeTelegram)]
+    }
+
     fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
         Ok(Box::new(Self))
     }
 
     fn skills(&self, _: &engine::Mission) -> Vec<Box<dyn Skill>> {
         Vec::new()
+    }
+}
+
+/// Described as the real one, but reaches nothing.
+struct FakeTelegram;
+
+impl Plugin for FakeTelegram {
+    fn manifest(&self) -> Manifest {
+        Telegram.manifest()
+    }
+
+    fn test(&self, host: &dyn Host) -> Result<String, BoxError> {
+        if host.load("is_kept")?.is_some() {
+            return Ok("kept".into());
+        }
+        Err("refused".into())
+    }
+
+    fn status(&self, host: &dyn Host) -> Result<PluginStatus, BoxError> {
+        host.save("is_kept", "yes")?;
+        let text = "ready".into();
+        Ok(PluginStatus::On { text })
+    }
+
+    fn receive(&self, _: &dyn Host) -> Result<Vec<String>, BoxError> {
+        std::thread::sleep(Duration::from_millis(20));
+        Ok(Vec::new())
+    }
+
+    fn send(&self, _: &dyn Host, _: Option<&str>, _: &str) -> Result<(), BoxError> {
+        Ok(())
     }
 }
 
@@ -215,6 +253,70 @@ fn check_caps(api: &dyn Api) {
 fn caps_behave_the_same() {
     check_caps(&Demo::empty());
     with_api(|address| check_caps(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_sites(api: &dyn Api) {
+    let sites = || api.administration().unwrap().sites;
+    assert!(sites().is_empty());
+    for site in ["rust-lang.org", "Flutter.dev", "flutter.dev"] {
+        api.trust_site(site).unwrap();
+    }
+    assert_eq!(sites(), ["flutter.dev", "rust-lang.org"]);
+    api.distrust_site("flutter.dev").unwrap();
+    api.distrust_site("unknown.org").unwrap();
+    assert_eq!(sites(), ["rust-lang.org"]);
+    for invalid in ["", "com", "a.com/b", "../a.com"] {
+        assert_eq!(code(api.trust_site(invalid)), "invalid_site");
+    }
+}
+
+#[test]
+fn sites_behave_the_same() {
+    check_sites(&Demo::empty());
+    with_api(|address| check_sites(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_plugins(api: &dyn Api) {
+    let plugin = || api.administration().unwrap().plugins.remove(0);
+    let values = |token: &str| BTreeMap::from([("token".to_owned(), token.to_owned())]);
+    let none = BTreeMap::new();
+    assert_eq!(plugin().status, PluginStatus::Off);
+    assert_eq!(plugin().settings[0].kind, protocol::SettingKind::Secret);
+    assert_eq!(code(api.test_plugin("telegram", &none)), "invalid_settings");
+    assert_eq!(
+        code(api.test_plugin("telegram", &values("no"))),
+        "plugin_failed"
+    );
+    for invalid in [none.clone(), values(" "), [("a".into(), "b".into())].into()] {
+        assert_eq!(
+            code(api.set_up_plugin("telegram", &invalid)),
+            "invalid_settings"
+        );
+    }
+    assert_eq!(
+        code(api.set_up_plugin("other", &values("1:a"))),
+        "unknown_plugin"
+    );
+    assert_eq!(code(api.remove_plugin("other")), "unknown_plugin");
+    assert_eq!(plugin().status, PluginStatus::Off);
+
+    api.set_up_plugin("telegram", &values("1:a")).unwrap();
+    assert_ne!(plugin().status, PluginStatus::Off);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while plugin().status == PluginStatus::Starting {
+        assert!(Instant::now() < deadline, "it never starts");
+    }
+    api.test_plugin("telegram", &none).unwrap();
+    let described = serde_json::to_string(&api.administration().unwrap()).unwrap();
+    assert!(!described.contains("1:a"), "secrets are never given");
+    api.remove_plugin("telegram").unwrap();
+    assert_eq!(plugin().status, PluginStatus::Off);
+}
+
+#[test]
+fn plugins_behave_the_same() {
+    check_plugins(&Demo::empty());
+    with_api(|address| check_plugins(&Http::new(address, TOKEN).unwrap()));
 }
 
 /// Its agents always wait for a message, and never reply.

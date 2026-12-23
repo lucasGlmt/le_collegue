@@ -34,6 +34,8 @@
 #![warn(missing_docs)]
 
 mod migrations;
+mod plugins;
+mod sites;
 mod spending;
 
 use std::collections::HashMap;

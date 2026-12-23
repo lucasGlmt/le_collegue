@@ -4,6 +4,8 @@
 //! These types are kept apart from those of the engine, which can so change
 //! without breaking clients.
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -440,6 +442,12 @@ pub struct Administration {
     /// Version of the API.
     pub version: String,
     pub setup: Setup,
+    /// Sites that agents read without asking, in addition to those of the setup.
+    #[serde(default)]
+    pub sites: Vec<String>,
+    /// All plugins, including those that are not used.
+    #[serde(default)]
+    pub plugins: Vec<Plugin>,
     /// Since the start of the month.
     pub month: Spent,
     /// The last 30 days, today being the last one.
@@ -449,6 +457,78 @@ pub struct Administration {
     /// Missions that cost something since the start of the month, the costliest
     /// first. Conversations are left out.
     pub missions: Vec<MissionSpending>,
+}
+
+/// Something that adds features to the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Plugin {
+    #[cfg_attr(feature = "openapi", schema(example = "telegram"))]
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// The only sites that it can reach.
+    pub hosts: Vec<String>,
+    /// What to fill in to use it. Their values are never given.
+    pub settings: Vec<PluginSetting>,
+    pub status: PluginStatus,
+}
+
+/// Something to fill in, to be drawn without knowing the plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PluginSetting {
+    pub key: String,
+    pub label: String,
+    /// How to find it.
+    pub help: String,
+    pub kind: SettingKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub enum SettingKind {
+    /// A text that must not be shown.
+    Secret,
+    /// A text. Those of newer versions are shown as such.
+    #[serde(other)]
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub enum PluginStatus {
+    /// Its settings are not filled in.
+    Off,
+    Starting,
+    /// The human has to open this address to finish.
+    ToLink {
+        text: String,
+        url: String,
+    },
+    On {
+        text: String,
+    },
+    /// It tries again by itself.
+    Failed {
+        error: String,
+    },
+}
+
+/// Values of the settings of a plugin, by key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PluginValues {
+    pub values: BTreeMap<String, String>,
+}
+
+/// What a plugin says of its test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PluginTest {
+    pub text: String,
 }
 
 /// What can only be changed on the server.

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
@@ -7,7 +8,7 @@ use jiff::Timestamp;
 use protocol::{
     Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody, GeneralChannel,
     GeneralMessage, Instructions, JournalPage, Mission, NewColleague, NewMessage, NewMission, Note,
-    ReadMark, Update,
+    PluginTest, PluginValues, ReadMark, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -15,7 +16,7 @@ use ureq::Body;
 use ureq::http::{Response, StatusCode};
 use uuid::Uuid;
 
-use crate::{Api, Error, Updates};
+use crate::{Api, Error, Updates, check_domain};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -81,6 +82,12 @@ impl Http {
             .timeout_global(Some(CHECK_TIMEOUT))
             .build();
         read::<GeneralChannel>(request.call()).map(drop)
+    }
+
+    /// Where a trusted site is changed.
+    fn site(&self, domain: &str) -> Result<String, Error> {
+        check_domain(domain)?;
+        Ok(format!("{}/sites/{domain}", self.base))
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -243,6 +250,46 @@ impl Api for Http {
     fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {
         let path = format!("/colleagues/{colleague}/cap");
         self.put::<Cap>(&path, &Cap { monthly }).map(drop)
+    }
+
+    fn trust_site(&self, domain: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .put(self.site(domain)?)
+            .header("authorization", &self.authorization);
+        check(request.send_empty()).map(drop)
+    }
+
+    fn distrust_site(&self, domain: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(self.site(domain)?)
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
+    }
+
+    fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
+        let values = values.clone();
+        let request = self
+            .agent
+            .put(format!("{}/plugins/{id}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.send_json(PluginValues { values })).map(drop)
+    }
+
+    fn remove_plugin(&self, id: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(format!("{}/plugins/{id}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
+    }
+
+    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<String, Error> {
+        let values = values.clone();
+        let test: PluginTest =
+            self.post(&format!("/plugins/{id}/test"), &PluginValues { values })?;
+        Ok(test.text)
     }
 
     fn updates(&self) -> Result<Updates, Error> {

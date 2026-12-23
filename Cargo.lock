@@ -226,6 +226,7 @@ dependencies = [
  "http-body-util",
  "jiff 1.1.1",
  "llm",
+ "plugins",
  "protocol",
  "serde",
  "serde_json",
@@ -257,6 +258,7 @@ dependencies = [
  "gpui_platform",
  "jiff 1.1.1",
  "protocol",
+ "url",
  "uuid",
  "winresource",
 ]
@@ -1126,6 +1128,7 @@ dependencies = [
  "axum",
  "engine",
  "jiff 1.1.1",
+ "plugins",
  "protocol",
  "serde",
  "serde_json",
@@ -5273,6 +5276,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51bae2ac328883f7acdfea3d66a7c35751187f870bc81f94563733a154d7a670"
 dependencies = [
  "plotters-backend",
+]
+
+[[package]]
+name = "plugins"
+version = "0.1.0"
+dependencies = [
+ "protocol",
+ "serde",
+ "serde_json",
+ "ureq",
+ "url",
+ "uuid",
 ]
 
 [[package]]

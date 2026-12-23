@@ -313,6 +313,8 @@ async fn openapi_describes_all_routes() {
         routes,
         [
             "delete /v1/colleagues/{id}",
+            "delete /v1/plugins/{id}",
+            "delete /v1/sites/{domain}",
             "get /health",
             "get /v1/administration",
             "get /v1/colleagues",
@@ -329,9 +331,12 @@ async fn openapi_describes_all_routes() {
             "post /v1/general/read",
             "post /v1/missions",
             "post /v1/missions/{id}/actions",
+            "post /v1/plugins/{id}/test",
             "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
             "put /v1/missions/{id}/colleague",
+            "put /v1/plugins/{id}",
+            "put /v1/sites/{domain}",
         ]
     );
     assert_references_exist(&openapi, &openapi);

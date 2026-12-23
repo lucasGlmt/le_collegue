@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use engine::{BoxError, Brain, Mission, Skill};
 use llm::LlmBrain;
+use plugins::{Plugin, Telegram};
 use skills::files::Workspace;
 use skills::mail::Mail;
 use skills::web::Web;
@@ -56,6 +59,14 @@ impl AgentFactory for LlmFactory {
             web_sites: self.web_sites.clone(),
             mail: self.mail_address.clone(),
         }
+    }
+
+    fn trust(&self, sites: Vec<String>) {
+        self.web.also_trust(sites);
+    }
+
+    fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
+        vec![Arc::new(Telegram)]
     }
 
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {

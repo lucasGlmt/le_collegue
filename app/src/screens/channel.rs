@@ -27,7 +27,7 @@ use crate::components::{
 use crate::memory_dialog::MemoryDialog;
 use crate::route::{Navigate, Route};
 use crate::state::{Line, Live, Missions, Notice, Place, Thread, Unsent};
-use crate::{labels, theme as colors};
+use crate::{labels, site, theme as colors};
 
 /// A channel, where the human writes to one or all colleagues.
 pub struct ChannelScreen {
@@ -78,6 +78,7 @@ impl ChannelScreen {
         .detach();
         cx.subscribe_in(&thread, window, |_, _, notice, window, cx| match notice {
             Notice::Failed(error) => toast_error(error, window, cx),
+            Notice::Trusted(site) => toast(labels::trusted(site), window, cx),
             Notice::Unheard => toast_warning(labels::UNHEARD, window, cx),
         })
         .detach();
@@ -497,6 +498,17 @@ impl ChannelScreen {
                     this.thread.update(cx, |thread, cx| thread.act(action, cx));
                 }))
         };
+        let trust = site::requested(skill, input).map(|site| {
+            Button::new("trust")
+                .debug_selector(|| "trust".into())
+                .label(labels::trust(&site))
+                .disabled(self.thread.read(cx).is_acting())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let site = site.clone();
+                    this.thread
+                        .update(cx, |thread, cx| thread.trust(site, request, cx));
+                }))
+        });
         let approve = Action::Approve { request };
         let deny = Action::Deny {
             request,
@@ -522,8 +534,10 @@ impl ChannelScreen {
                 )
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .gap_2()
                         .child(button("approve", "Approuver", approve).primary())
+                        .children(trust)
                         .child(button("deny", "Refuser", deny)),
                 ),
         )

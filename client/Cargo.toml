@@ -17,6 +17,7 @@ uuid = { version = "1.30.0", features = ["v4"] }
 api = { path = "../api" }
 axum = "0.8.9"
 engine = { path = "../engine" }
+plugins = { path = "../plugins" }
 server = { path = "../server" }
 store = { path = "../store" }
 tokio = { version = "1.55.0", features = ["net", "rt-multi-thread"] }

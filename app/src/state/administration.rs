@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use client::{Api, Error};
@@ -69,6 +70,37 @@ impl Overview {
         self.error.as_ref()
     }
 
+    /// Makes agents ask again before reading a site.
+    pub fn distrust_site(&self, site: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.distrust_site(&site))
+    }
+
+    /// Fills in the settings of a plugin and starts it.
+    pub fn set_up_plugin(
+        &self,
+        id: String,
+        values: BTreeMap<String, String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.set_up_plugin(&id, &values))
+    }
+
+    /// Stops a plugin and forgets its settings.
+    pub fn remove_plugin(&self, id: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.remove_plugin(&id))
+    }
+
+    /// Checks that a plugin works: with these settings, or its own ones if there
+    /// are none.
+    pub fn test_plugin(
+        &self,
+        id: String,
+        values: BTreeMap<String, String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, Error>> {
+        ask(&self.api, cx, move |api| api.test_plugin(&id, &values))
+    }
+
     /// Changes what a colleague can spend each month, in millionths of a dollar.
     pub fn set_cap(
         &self,
@@ -76,7 +108,15 @@ impl Overview {
         cap: Option<u64>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), Error>> {
-        let saved = ask(&self.api, cx, move |api| api.set_cap(colleague, cap));
+        self.change(cx, move |api| api.set_cap(colleague, cap))
+    }
+
+    fn change(
+        &self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&dyn Api) -> Result<(), Error> + Send + 'static,
+    ) -> Task<Result<(), Error>> {
+        let saved = ask(&self.api, cx, change);
         cx.spawn(async move |this, cx| {
             saved.await?;
             // Fails if the screen was closed.

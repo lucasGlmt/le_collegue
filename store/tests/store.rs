@@ -234,8 +234,12 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v6, expected);
     let v7 = check_fixture(include_str!("fixtures/v7.sql"), new_events.clone());
     assert_eq!(v7, expected);
-    let v8 = check_fixture(include_str!("fixtures/v8.sql"), new_events);
+    let v8 = check_fixture(include_str!("fixtures/v8.sql"), new_events.clone());
     assert_eq!(v8, expected);
+    let v9 = check_fixture(include_str!("fixtures/v9.sql"), new_events.clone());
+    assert_eq!(v9, expected);
+    let v10 = check_fixture(include_str!("fixtures/v10.sql"), new_events);
+    assert_eq!(v10, expected);
 }
 
 #[test]
@@ -538,6 +542,47 @@ fn spending_of_version_8_can_still_be_read() {
     assert_eq!(store.spent(colleague, UNIX_EPOCH).unwrap(), 700);
     assert_eq!(store.caps().unwrap(), [(colleague, 5000)].into());
     assert_eq!(store.spending(UNIX_EPOCH).unwrap().len(), 2);
+}
+
+#[test]
+fn trusted_sites_are_kept() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v9.sql"));
+    let mut store = database.open();
+    assert_eq!(store.sites().unwrap(), ["rust-lang.org"]);
+    store.save_site("flutter.dev").unwrap();
+    store.save_site("flutter.dev").unwrap();
+    assert_eq!(store.sites().unwrap(), ["flutter.dev", "rust-lang.org"]);
+    store.delete_site("rust-lang.org").unwrap();
+    drop(store);
+    assert_eq!(database.open().sites().unwrap(), ["flutter.dev"]);
+}
+
+#[test]
+fn plugins_forget_everything_with_other_settings() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v10.sql"));
+    let mut store = database.open();
+    let settings = |token: &str| [("token".to_owned(), token.to_owned())].into();
+    assert_eq!(
+        store.plugin_settings("telegram").unwrap(),
+        settings("12:ab")
+    );
+    let chat = |store: &Store| store.plugin_state("telegram", "chat").unwrap();
+    assert_eq!(chat(&store).as_deref(), Some("7"));
+    store.save_plugin_state("telegram", "chat", "8").unwrap();
+    assert_eq!(chat(&store).as_deref(), Some("8"));
+
+    store
+        .save_plugin_settings("telegram", &settings("13:cd"))
+        .unwrap();
+    assert_eq!(
+        store.plugin_settings("telegram").unwrap(),
+        settings("13:cd")
+    );
+    assert_eq!(chat(&store), None);
+    store.save_plugin_settings("telegram", &[].into()).unwrap();
+    assert!(store.plugin_settings("telegram").unwrap().is_empty());
 }
 
 #[test]

@@ -16,6 +16,12 @@ pub trait Skill: Send {
     /// paying...
     fn requires_approval(&self) -> bool;
 
+    /// Whether the human already approved this precise input, so that nobody is
+    /// asked again. Only matters if the skill needs an approval.
+    fn is_approved(&self, _input: &str) -> bool {
+        false
+    }
+
     /// Finds out whether the input makes sense, before a human is asked to approve
     /// it. Nothing is checked by default.
     ///
@@ -45,6 +51,10 @@ impl<S: Skill + ?Sized> Skill for Box<S> {
 
     fn requires_approval(&self) -> bool {
         (**self).requires_approval()
+    }
+
+    fn is_approved(&self, input: &str) -> bool {
+        (**self).is_approved(input)
     }
 
     fn check(&self, input: &str) -> Result<(), BoxError> {
