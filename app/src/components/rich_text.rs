@@ -1,21 +1,20 @@
 use std::sync::Arc;
 
-use gpui::{
-    App, ElementId, ImageSource, IntoElement, SharedString, StyleRefinement, Styled, Window,
-};
-use gpui_component::ActiveTheme;
+use gpui::{ElementId, ImageSource, IntoElement, SharedString, StyleRefinement, Styled, Window};
 use gpui_component::text::markdown_ast::Node;
 use gpui_component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView, TextViewStyle,
 };
 use gpui_component::tooltip::Tooltip;
 
+use crate::theme as colors;
+
 /// Text of a message, written in Markdown.
 ///
 /// An agent may repeat what it read on a web page, so nothing is loaded from the
 /// network to show it: the address of an image could give away private data.
-pub fn rich_text(id: ElementId, text: &str, cx: &App) -> impl IntoElement + use<> {
-    let code = StyleRefinement::default().bg(cx.theme().background);
+pub fn rich_text(id: ElementId, text: &str) -> impl IntoElement + use<> {
+    let code = StyleRefinement::default().bg(colors::code());
     TextView::markdown(id, keep_lines(text))
         .style(TextViewStyle::default().code_block(code.clone()))
         .inline_code_style(code)
@@ -93,7 +92,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use gpui::http_client::{FakeHttpClient, Response};
-    use gpui::{AnyElement, Context, Render, TestAppContext};
+    use gpui::{AnyElement, App, Context, Render, TestAppContext};
 
     use super::*;
 
@@ -132,7 +131,7 @@ mod tests {
 
     #[gpui::test]
     fn showing_a_message_loads_nothing(cx: &mut TestAppContext) {
-        let show = |cx: &App| rich_text("message".into(), IMAGES, cx).into_any_element();
+        let show = |_: &App| rich_text("message".into(), IMAGES).into_any_element();
         assert_eq!(requests(show, cx), 0);
     }
 

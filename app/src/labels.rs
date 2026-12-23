@@ -3,6 +3,7 @@
 use crate::state::Change;
 use client::Error;
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use protocol::{Action, Author, Event, MAX_INSTRUCTIONS, Mission, MissionStatus, Report, State};
 
@@ -143,6 +144,37 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
     }
 }
 
+/// What the agent did, for someone who does not know its skills. The journal has
+/// the details.
+pub fn activity(event: &Event) -> String {
+    match event {
+        Event::SkillSucceeded { skill, .. } => self::skill(skill).into(),
+        Event::SkillFailed { skill, .. } => format!("Échec : {}", self::skill(skill)),
+        Event::ApprovalRequested { skill, .. } => {
+            format!("Accord demandé : {}", self::skill(skill))
+        }
+        Event::ApprovalGranted { skill, .. } => format!("Accord donné : {}", self::skill(skill)),
+        Event::ApprovalDenied { skill, .. } => format!("Accord refusé : {}", self::skill(skill)),
+        _ => self::event(event).0,
+    }
+}
+
+/// Those that are not known here keep their name.
+fn skill(name: &str) -> &str {
+    match name {
+        "list_files" => "Parcourir des fichiers",
+        "read_file" => "Lire un fichier",
+        "create_file" => "Créer un fichier",
+        "replace_file" | "replace_own_file" => "Modifier un fichier",
+        "list_mails" => "Parcourir les mails",
+        "read_mail" => "Lire un mail",
+        "send_mail" => "Envoyer un mail",
+        "read_web_page" | "read_trusted_page" => "Lire une page web",
+        "run_mission" => "Lancer une mission",
+        _ => name,
+    }
+}
+
 /// Names a mission in a few words.
 pub fn mission(objective: &str) -> String {
     const MAX: usize = 50;
@@ -188,14 +220,7 @@ pub fn error(error: &Error) -> String {
     }
 }
 
-pub fn missions_link(waiting: usize) -> String {
-    match waiting {
-        0 => "Missions".into(),
-        _ => format!("Missions ({waiting})"),
-    }
-}
-
-pub const WRITE: &str = "Écris un message (Maj + Entrée pour aller à la ligne)";
+pub const WRITE: &str = "Écris un message";
 
 pub const INSTRUCTIONS_EXAMPLE: &str = "Tu es comptable. Vérifie chaque chiffre deux fois.";
 
@@ -213,17 +238,69 @@ pub fn approval(skill: &str) -> String {
     format!("L'agent veut utiliser {skill} avec exactement ceci :")
 }
 
-/// Without the date if it is today.
-pub fn short_time(at: Timestamp) -> String {
-    let local = |time: Timestamp| time.to_zoned_datetime(TimeZone::system());
-    if local(at).date() == local(Timestamp::now()).date() {
-        local(at).strftime("%H:%M").to_string()
-    } else {
-        time(at)
+pub fn hour(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%H:%M")
+        .to_string()
+}
+
+/// Names a day, seen from `today`.
+pub fn day(day: Date, today: Date) -> String {
+    const DAYS: [&str; 7] = [
+        "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche",
+    ];
+    const MONTHS: [&str; 12] = [
+        "janvier",
+        "février",
+        "mars",
+        "avril",
+        "mai",
+        "juin",
+        "juillet",
+        "août",
+        "septembre",
+        "octobre",
+        "novembre",
+        "décembre",
+    ];
+    if day == today {
+        return "Aujourd'hui".into();
+    }
+    if day.tomorrow().is_ok_and(|next| next == today) {
+        return "Hier".into();
+    }
+    let name = DAYS[day.weekday().to_monday_zero_offset() as usize];
+    let number = match day.day() {
+        1 => "1er".into(),
+        number => number.to_string(),
+    };
+    let month = MONTHS[day.month() as usize - 1];
+    match day.year() == today.year() {
+        true => format!("{name} {number} {month}"),
+        false => format!("{name} {number} {month} {}", day.year()),
     }
 }
 
 pub fn time(time: Timestamp) -> String {
     let time = time.to_zoned_datetime(TimeZone::system());
     time.strftime("%d/%m/%Y à %H:%M").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+
+    #[test]
+    fn days_are_named_from_today() {
+        let today = date(2027, 1, 2);
+        assert_eq!(day(today, today), "Aujourd'hui");
+        assert_eq!(day(date(2027, 1, 1), today), "Hier");
+        assert_eq!(day(date(2026, 12, 23), today), "Mercredi 23 décembre 2026");
+        assert_eq!(
+            day(date(2027, 1, 1), date(2027, 3, 1)),
+            "Vendredi 1er janvier"
+        );
+    }
 }

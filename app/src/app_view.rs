@@ -2,19 +2,23 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use client::Api;
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyView, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, AnyView, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px,
 };
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, TitleBar, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use protocol::Colleague;
 
 use crate::colleague_form::{ColleagueForm, Created};
+use crate::components::{TOP_BAR_HEIGHT, presence};
 use crate::route::{Navigate, Route};
 use crate::screens::{ChannelScreen, MissionScreen, MissionsScreen};
-use crate::state::{Live, Missions, Place, is_waiting};
-use crate::{labels, theme as colors};
+use crate::state::{Live, Missions, Place};
 
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
@@ -136,8 +140,8 @@ impl AppView {
         let general = self.link(
             "general",
             "Général".into(),
+            Some(Icon::new(IconName::MessageSquare).into_any_element()),
             missions.general_unread(),
-            false,
             Route::Channel(Place::General),
             cx,
         );
@@ -146,66 +150,93 @@ impl AppView {
             .iter()
             .enumerate()
             .map(|(index, colleague)| {
-                let is_waiting = is_waiting(&colleague.conversation);
                 let name = format!("channel-{index}");
                 self.link(
                     &name,
                     colleague.name.clone(),
+                    Some(presence(&colleague.conversation, cx).into_any_element()),
                     colleague.unread,
-                    is_waiting,
                     Route::Channel(private(colleague)),
                     cx,
                 )
             })
             .collect();
-        let label = labels::missions_link(missions.waiting());
-        let missions = self.link("missions", label, 0, false, Route::Missions, cx);
+        let missions = self.link(
+            "missions",
+            "Missions".into(),
+            Some(Icon::new(IconName::ListTodo).into_any_element()),
+            missions.waiting(),
+            Route::Missions,
+            cx,
+        );
 
+        let theme = cx.theme();
         v_flex()
-            .w(px(220.0))
+            .w(px(248.0))
             .h_full()
             .flex_none()
-            .p_3()
-            .gap_4()
-            .bg(cx.theme().sidebar)
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
             .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .child(div().px_2().text_lg().child("Le Collègue"))
+            .border_color(theme.sidebar_border)
+            .child(
+                // Two bars must not share their state.
+                div().id("sidebar-top").child(
+                    TitleBar::new()
+                        .window_controls(false)
+                        .h(TOP_BAR_HEIGHT)
+                        .bg(theme.sidebar)
+                        .border_color(theme.sidebar)
+                        .child(
+                            div()
+                                .pl_2()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.sidebar_accent_foreground)
+                                .child("Le Collègue"),
+                        ),
+                ),
+            )
             .child(
                 div().flex_1().min_h_0().child(
                     v_flex()
                         .size_full()
-                        .gap_1()
+                        .px_3()
+                        .pt_1()
+                        .gap(px(2.0))
                         .child(general)
+                        .child(missions)
                         .child(self.colleagues_title(cx))
                         .children(colleagues)
                         .overflow_y_scrollbar(),
                 ),
             )
-            .child(missions)
     }
 
     /// The title of the list of colleagues, with a button to add one.
     fn colleagues_title(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let highlight = theme.sidebar_accent;
         h_flex()
             .flex_none()
-            .pt_3()
+            .pt_5()
+            .pb_1()
             .pl_2()
             .justify_between()
             .text_color(theme.muted_foreground)
-            .child(div().text_xs().child("Collègues"))
             .child(
                 div()
-                    .id("add-colleague")
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Collègues"),
+            )
+            .child(
+                Button::new("add-colleague")
                     .debug_selector(|| "add-colleague".into())
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(highlight))
-                    .on_click(cx.listener(|this, _, window, cx| this.add_colleague(window, cx)))
-                    .child("+"),
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip("Ajouter un collègue")
+                    .on_click(cx.listener(|this, _, window, cx| this.add_colleague(window, cx))),
             )
     }
 
@@ -217,14 +248,13 @@ impl AppView {
         .detach();
     }
 
-    /// A line of the sidebar, with the number of unread messages, and a dot if
-    /// the human is expected there.
+    /// A line of the sidebar, with how many things wait there for the human.
     fn link(
         &self,
         name: &str,
         label: String,
-        unread: usize,
-        is_waiting: bool,
+        icon: Option<AnyElement>,
+        count: usize,
         route: Route,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -235,38 +265,40 @@ impl AppView {
             current => route == current,
         };
         let highlight = theme.sidebar_accent;
+        let strong = theme.sidebar_accent_foreground;
         let selector = name.to_owned();
-        let link = h_flex()
+        h_flex()
             .id(gpui::SharedString::from(name.to_owned()))
             .debug_selector(move || selector)
             .w_full()
+            .h(px(34.0))
             .flex_none()
             .px_2()
-            .py_1()
             .gap_2()
-            .justify_between()
+            .text_sm()
             .rounded_md()
             .cursor_pointer()
-            .hover(move |style| style.bg(highlight))
+            .hover(move |style| style.bg(highlight.opacity(0.6)))
             .on_click(cx.listener(move |this, _, window, cx| this.navigate(route, window, cx)))
+            .when(is_open, |link| link.bg(highlight))
+            .when(is_open || count > 0, |link| {
+                link.text_color(strong).font_weight(FontWeight::MEDIUM)
+            })
+            .children(icon.map(|icon| h_flex().flex_none().w_5().justify_center().child(icon)))
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .children((unread > 0).then(|| {
-                div()
+            .children((count > 0).then(|| {
+                h_flex()
                     .flex_none()
-                    .px_2()
+                    .min_w_5()
+                    .h_5()
+                    .px(px(6.0))
+                    .justify_center()
                     .rounded_full()
-                    .bg(colors::human_message())
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
                     .text_xs()
-                    .child(unread.to_string())
+                    .child(count.to_string())
             }))
-            .children(is_waiting.then(|| {
-                div()
-                    .flex_none()
-                    .size(px(8.0))
-                    .rounded_full()
-                    .bg(theme.warning)
-            }));
-        if is_open { link.bg(highlight) } else { link }
     }
 }
 
@@ -291,9 +323,11 @@ fn show<S: Render + EventEmitter<Navigate>>(
 
 impl Render for AppView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let font_size = cx.theme().font_size;
         h_flex()
             .size_full()
             .items_stretch()
+            .text_size(font_size)
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.sidebar(cx))

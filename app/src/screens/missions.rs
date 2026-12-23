@@ -1,12 +1,12 @@
 use gpui::{
-    Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div,
+    Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use protocol::Mission;
 
-use crate::components::{error_alert, status_tag};
+use crate::components::{error_alert, status_tag, top_bar};
 use crate::labels;
 use crate::route::{Navigate, Route};
 use crate::state::Missions;
@@ -40,7 +40,8 @@ impl MissionsScreen {
         h_flex()
             .id(("mission", index))
             .debug_selector(|| format!("mission-{index}"))
-            .p_3()
+            .px_4()
+            .py_3()
             .gap_4()
             .justify_between()
             .border_1()
@@ -86,12 +87,24 @@ impl Render for MissionsScreen {
 
         v_flex()
             .size_full()
-            .p_6()
-            .gap_4()
-            .child(div().text_2xl().child("Missions"))
-            .children(state.error().map(error_alert))
-            .children(message)
-            .children(rows)
-            .overflow_y_scrollbar()
+            .child(top_bar(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Missions")
+                    .into_any_element(),
+                cx,
+            ))
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_flex()
+                        .size_full()
+                        .p_6()
+                        .gap_3()
+                        .children(state.error().map(error_alert))
+                        .children(message)
+                        .children(rows)
+                        .overflow_y_scrollbar(),
+                ),
+            )
     }
 }

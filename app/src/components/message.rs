@@ -1,51 +1,80 @@
-use gpui::{App, ElementId, IntoElement, ParentElement, SharedString, Styled, div, px, relative};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, ElementId, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
+    px, relative,
+};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use jiff::Timestamp;
 
 use super::rich_text;
 use crate::{labels, theme as colors};
 
-/// A message: those of the human are on the right, without `author`. It has no
-/// time while it is being sent.
-///
-/// `id` must be unique in the screen.
-pub fn message(
-    id: ElementId,
-    author: Option<SharedString>,
-    at: Option<Timestamp>,
-    text: &str,
-    cx: &App,
-) -> impl IntoElement + use<> {
+/// What to show of a message.
+pub struct Message<'a> {
+    /// Unique in the screen.
+    pub id: ElementId,
+    /// `None` for the human, whose messages are on the right.
+    pub author: Option<SharedString>,
+    /// `None` while it is being sent.
+    pub at: Option<Timestamp>,
+    pub text: &'a str,
+    /// Whether it follows another one of the same author, who is not named again.
+    pub is_next: bool,
+    /// Under the text.
+    pub footer: Option<AnyElement>,
+}
+
+pub fn message(message: Message, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let is_human = author.is_none();
-    let time = at.map_or("Envoi…".into(), labels::short_time);
-    let header = author.map_or(time.clone(), |author| format!("{author} · {time}"));
+    let is_human = message.author.is_none();
+    let header = (!message.is_next).then(|| {
+        h_flex()
+            .gap_2()
+            .px_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .children(message.author.map(|author| {
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(author)
+            }))
+            .child(message.at.map_or("Envoi…".into(), labels::hour))
+    });
 
     let bubble = v_flex()
-        .max_w(relative(0.75))
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(header),
-        )
+        .max_w_full()
+        .overflow_hidden()
+        .rounded(px(10.0))
+        .border_1()
+        .map(|bubble| match is_human {
+            true => bubble
+                .bg(colors::human_message())
+                .border_color(colors::human_message())
+                .text_color(gpui::white()),
+            false => bubble
+                .bg(colors::colleague_message())
+                .border_color(theme.border),
+        })
+        .when(message.at.is_none(), |bubble| bubble.opacity(0.6))
         .child(
             div()
                 .px_3()
                 .py_2()
-                .rounded(px(10.0))
-                .bg(if is_human {
-                    colors::human_message()
-                } else {
-                    theme.muted
-                })
-                .child(rich_text(id, text, cx)),
-        );
+                .line_height(relative(1.5))
+                .child(rich_text(message.id, message.text)),
+        )
+        .children(message.footer);
+
+    let column = v_flex()
+        .max_w(relative(0.78))
+        .gap_1()
+        .children(header)
+        .child(bubble);
     let row = h_flex().w_full();
-    if is_human {
-        row.justify_end().child(bubble.items_end())
-    } else {
-        row.child(bubble.items_start())
+    match is_human {
+        true => row.justify_end().child(column.items_end()),
+        false => row.child(column.items_start()),
     }
 }

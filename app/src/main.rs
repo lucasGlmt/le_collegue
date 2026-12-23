@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use client::{Api, Demo, Http};
 use gpui::{
-    App, AppContext, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
+    App, AppContext, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, TitleBar};
 
 use app_view::AppView;
 use state::Live;
@@ -56,7 +56,7 @@ fn connect() -> Result<Arc<dyn Api>, Box<dyn std::error::Error>> {
 
 fn run(api: Arc<dyn Api>) {
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(gpui_kit_assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
@@ -66,11 +66,14 @@ fn run(api: Arc<dyn Api>) {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(720.0), px(480.0))),
+                    // Drawn by `top_bar`, but the system still names the window.
                     titlebar: Some(TitlebarOptions {
                         title: Some("Le Collègue".into()),
-                        ..Default::default()
+                        traffic_light_position: Some(point(px(18.0), px(21.0))),
+                        ..TitleBar::title_bar_options()
                     }),
-                    ..Default::default()
+                    ..TitleBar::window_options()
                 },
                 |window, cx| {
                     let live = cx.new(|cx| Live::new(Arc::clone(&api), cx));

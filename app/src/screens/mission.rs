@@ -2,20 +2,23 @@ use std::sync::Arc;
 
 use client::Api;
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Window, div,
+    AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
-use crate::components::{error_alert, journal, notes, raw_text, status_tag, toast, toast_error};
-use crate::labels;
+use crate::components::{
+    error_alert, journal, notes, raw_text, status_tag, toast, toast_error, top_bar,
+};
 use crate::route::{Navigate, Route};
 use crate::state::{Change, Changed, Live, Missions, OpenMission, Place, is_over};
+use crate::{labels, theme as colors};
 
 /// A mission, where the human replies to its agent.
 pub struct MissionScreen {
@@ -119,8 +122,13 @@ impl MissionScreen {
         };
 
         v_flex()
-            .gap_2()
-            .child(div().text_2xl().child(title))
+            .gap_3()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
             .child(
                 h_flex()
                     .gap_3()
@@ -266,7 +274,8 @@ impl MissionScreen {
                 .gap_3()
                 .border_1()
                 .border_color(cx.theme().warning)
-                .rounded_md()
+                .rounded(px(10.0))
+                .bg(colors::colleague_message())
                 .child(title)
                 .child(raw_text(text.clone().into(), cx))
                 .child(
@@ -284,8 +293,14 @@ impl Render for MissionScreen {
         let back = Button::new("back")
             .debug_selector(|| "back".into())
             .ghost()
-            .label("← Retour")
+            .icon(IconName::ArrowLeft)
+            .tooltip("Retour")
             .on_click(cx.listener(|this, _, _, cx| cx.emit(Navigate(this.back))));
+
+        let place = match self.back {
+            Route::Channel(_) => "Journal et notes",
+            _ => "Mission",
+        };
 
         let state = self.state.read(cx);
         let error = state.error().map(error_alert);
@@ -298,25 +313,38 @@ impl Render for MissionScreen {
                 .children((!details.notes.is_empty()).then(|| {
                     v_flex()
                         .gap_3()
-                        .child(div().text_lg().child("Notes"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Notes"))
                         .child(notes(&details.notes, cx))
                 }))
                 .children((!details.journal.is_empty()).then(|| {
                     v_flex()
                         .gap_3()
-                        .child(div().text_lg().child("Journal"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Journal"))
                         .child(journal(&details.journal, cx))
                 }))
         });
 
         v_flex()
             .size_full()
-            .p_6()
-            .gap_4()
-            .child(h_flex().child(back))
-            .children(error)
-            .children(is_loading.then_some("Chargement…"))
-            .children(details)
-            .overflow_y_scrollbar()
+            .child(top_bar(
+                h_flex()
+                    .gap_2()
+                    .child(back)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(place))
+                    .into_any_element(),
+                cx,
+            ))
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_flex()
+                        .size_full()
+                        .p_6()
+                        .gap_4()
+                        .children(error)
+                        .children(is_loading.then_some("Chargement…"))
+                        .children(details)
+                        .overflow_y_scrollbar(),
+                ),
+            )
     }
 }
