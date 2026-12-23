@@ -1,0 +1,18 @@
+[package]
+name = "protocol"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[features]
+# Describes the types with OpenAPI. Only useful to the server.
+openapi = ["dep:utoipa"]
+
+[dependencies]
+jiff = { version = "1.1.1", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+utoipa = { version = "6.0.0", features = ["uuid"], optional = true }
+uuid = { version = "1.30.0", features = ["serde"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"

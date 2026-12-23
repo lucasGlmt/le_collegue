@@ -9,6 +9,7 @@ axum = { version = "0.8.9", features = ["macros"] }
 engine = { version = "0.1.0", path = "../engine" }
 jiff = { version = "1.1.1", features = ["serde"] }
 llm = { version = "0.1.0", path = "../llm" }
+protocol = { version = "0.1.0", path = "../protocol", features = ["openapi"] }
 serde = { version = "1.0.230", features = ["derive"] }
 server = { version = "0.1.0", path = "../server" }
 skills = { version = "0.1.0", path = "../skills" }

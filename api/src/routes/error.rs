@@ -3,20 +3,9 @@ use std::fmt::Display;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
-use utoipa::ToSchema;
+use protocol::ErrorBody;
 
 use crate::SupervisorError;
-
-/// Body of all errors.
-#[derive(Debug, Serialize, ToSchema)]
-pub(super) struct ErrorBody {
-    /// Stable identifier, to be used by programs.
-    #[schema(example = "unknown_mission")]
-    code: &'static str,
-    /// Explanation for humans. It may change.
-    message: String,
-}
 
 /// An error, always answered as an [`ErrorBody`].
 #[derive(Debug)]
@@ -30,7 +19,7 @@ impl ApiError {
         Self {
             status,
             body: ErrorBody {
-                code,
+                code: code.into(),
                 message: message.to_string(),
             },
         }

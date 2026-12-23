@@ -1,12 +1,10 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use protocol::{Colleague, ErrorBody, NewColleague};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use uuid::Uuid;
 
-use super::error::{ApiError, ErrorBody};
+use super::error::ApiError;
 use super::extract::Json;
 use super::{Shared, blocking};
 
@@ -14,28 +12,11 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new().routes(routes!(list, create))
 }
 
-/// An agent, to which missions are given.
-#[derive(Serialize, ToSchema)]
-struct Colleague {
-    id: Uuid,
-    #[schema(example = "Ada")]
-    name: String,
-}
-
-impl From<engine::Colleague> for Colleague {
-    fn from(colleague: engine::Colleague) -> Self {
-        Self {
-            id: colleague.id(),
-            name: colleague.name().into(),
-        }
+fn describe(colleague: engine::Colleague) -> Colleague {
+    Colleague {
+        id: colleague.id(),
+        name: colleague.name().into(),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-struct NewColleague {
-    /// Can't be blank.
-    #[schema(example = "Ada")]
-    name: String,
 }
 
 /// List colleagues
@@ -50,7 +31,7 @@ struct NewColleague {
 )]
 async fn list(State(supervisor): State<Shared>) -> Result<axum::Json<Vec<Colleague>>, ApiError> {
     let colleagues = blocking(supervisor, |supervisor| supervisor.colleagues()).await?;
-    Ok(axum::Json(colleagues.into_iter().map(Into::into).collect()))
+    Ok(axum::Json(colleagues.into_iter().map(describe).collect()))
 }
 
 /// Create a colleague
@@ -73,5 +54,5 @@ async fn create(
         supervisor.create_colleague(&new.name)
     })
     .await?;
-    Ok((StatusCode::CREATED, axum::Json(colleague.into())))
+    Ok((StatusCode::CREATED, axum::Json(describe(colleague))))
 }

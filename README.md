@@ -12,6 +12,9 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
 - `admin` : l'app web d'administration, un petit serveur qui sert l'interface (`admin/web`, en React et MUI) et relaie ses requêtes vers l'API
 - `server` : ce que ces deux serveurs ont en commun
+- `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients
+- `client` : de quoi appeler l'API en Rust, et une fausse API (`Demo`) aux données inventées
+- `app` : l'app de bureau, en gpui
 
 ## Développement
 
@@ -48,6 +51,29 @@ Ces exemples envoient au fournisseur les noms des fichiers du dossier regardé (
 | `LLM_PROVIDER` | `mistral` (par défaut), `openai` ou `anthropic` |
 | `LLM_MODEL` | Un autre modèle que celui par défaut du fournisseur |
 | `MISTRAL_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | La clé du fournisseur choisi |
+
+## App de bureau
+
+Pour travailler sur l'interface sans API ni LLM, avec une mission inventée dans chaque situation :
+
+```bash
+cargo run -p app -- --demo
+```
+
+Pour l'utiliser avec la vraie API, lancée à côté (voir plus bas), qui partage ses réglages `API_TOKEN` et `API_ADDRESS` :
+
+```bash
+cargo run -p app
+```
+
+Dans `app/src` :
+
+- `screens` : un fichier par écran. Un écran affiche l'état et transforme les clics en actions
+- `components` : les morceaux d'écrans. Ils affichent ce qu'on leur donne, sans connaître ni l'API ni l'état
+- `state` : les données affichées. C'est le seul endroit qui appelle l'API, en arrière-plan
+- `theme.rs` : les couleurs, et `labels.rs` : les textes en français
+
+Pour ajouter un écran : un fichier dans `screens`, une variante dans `route.rs` et une ligne dans la fonction `open` de `app_view.rs`. Les boutons, champs et listes viennent de [gpui-component](https://gpui-kit.com).
 
 ## API
 

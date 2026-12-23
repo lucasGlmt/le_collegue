@@ -1,0 +1,96 @@
+use gpui::{
+    Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div,
+};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{ActiveTheme, h_flex, v_flex};
+use protocol::Mission;
+
+use crate::components::{error_alert, status_tag};
+use crate::labels;
+use crate::route::{Navigate, Route};
+use crate::state::Missions;
+
+/// The list of missions.
+pub struct MissionsScreen {
+    missions: Entity<Missions>,
+}
+
+impl EventEmitter<Navigate> for MissionsScreen {}
+
+impl MissionsScreen {
+    pub fn new(missions: Entity<Missions>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&missions, |_, _, cx| cx.notify()).detach();
+        Self { missions }
+    }
+
+    fn row(&self, index: usize, mission: &Mission, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let hover = theme.list_hover;
+        let id = mission.id;
+        let colleague = self.missions.read(cx).colleague_name(mission.colleague_id);
+        let details = colleague
+            .map(str::to_owned)
+            .into_iter()
+            .chain(labels::state(mission))
+            .collect::<Vec<_>>()
+            .join(" · ");
+
+        h_flex()
+            .id(("mission", index))
+            .debug_selector(|| format!("mission-{index}"))
+            .p_3()
+            .gap_4()
+            .justify_between()
+            .border_1()
+            .border_color(theme.border)
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Navigate(Route::Mission(id)))))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(mission.objective.clone())
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(details),
+                    ),
+            )
+            .child(status_tag(mission.status))
+    }
+}
+
+impl Render for MissionsScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.missions.read(cx);
+        let missions = state.sorted();
+        let message = match &missions {
+            // The error says enough.
+            None if state.error().is_some() => None,
+            None => Some("Chargement…"),
+            Some(missions) if missions.is_empty() => Some("Aucune mission pour l'instant."),
+            Some(_) => None,
+        };
+        let rows: Vec<_> = missions
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, mission)| self.row(index, mission, cx))
+            .collect();
+
+        v_flex()
+            .size_full()
+            .p_6()
+            .gap_4()
+            .child(div().text_2xl().child("Missions"))
+            .children(state.error().map(error_alert))
+            .children(message)
+            .children(rows)
+            .overflow_y_scrollbar()
+    }
+}

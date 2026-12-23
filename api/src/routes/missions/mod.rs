@@ -6,10 +6,11 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::error::{ApiError, ErrorBody};
+use super::error::ApiError;
 use super::extract::{Json, Path, Query};
 use super::{Shared, blocking};
-use schema::{Action, Filter, JournalPage, Mission, NewMission, Note, Page};
+use protocol::{Action, ErrorBody, JournalPage, Mission, NewMission, Note};
+use schema::{Filter, Page};
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
@@ -42,7 +43,7 @@ async fn list(
     let missions = blocking(supervisor, |supervisor| supervisor.missions()).await?;
     let missions = missions
         .iter()
-        .map(Mission::from)
+        .map(schema::mission)
         .filter(|mission| filter.accepts(mission))
         .collect();
     Ok(axum::Json(missions))
@@ -74,7 +75,7 @@ async fn create(
         supervisor.create_mission(new.colleague_id, &new.objective)
     })
     .await?;
-    Ok((StatusCode::CREATED, axum::Json(Mission::from(&mission))))
+    Ok((StatusCode::CREATED, axum::Json(schema::mission(&mission))))
 }
 
 /// Get a mission
@@ -94,7 +95,7 @@ async fn get(
     Path(id): Path<Uuid>,
 ) -> Result<axum::Json<Mission>, ApiError> {
     let mission = blocking(supervisor, move |supervisor| supervisor.mission(id)).await?;
-    Ok(axum::Json(Mission::from(&mission)))
+    Ok(axum::Json(schema::mission(&mission)))
 }
 
 /// Read a journal
@@ -122,7 +123,7 @@ async fn journal(
         supervisor.journal(id, page.from, limit + 1)
     })
     .await?;
-    Ok(axum::Json(JournalPage::new(entries, page.from, limit)))
+    Ok(axum::Json(schema::journal_page(entries, page.from, limit)))
 }
 
 /// List notes
@@ -145,7 +146,12 @@ async fn notes(
     Path(id): Path<Uuid>,
 ) -> Result<axum::Json<Vec<Note>>, ApiError> {
     let memory = blocking(supervisor, move |supervisor| supervisor.notes(id)).await?;
-    Ok(axum::Json(memory.iter().map(Note::from).collect()))
+    Ok(axum::Json(
+        memory
+            .iter()
+            .map(|(title, note)| schema::note(title, note))
+            .collect(),
+    ))
 }
 
 /// Act on a mission
@@ -181,8 +187,8 @@ async fn act(
     Json(action): Json<Action>,
 ) -> Result<axum::Json<Mission>, ApiError> {
     let mission = blocking(supervisor, move |supervisor| {
-        supervisor.act(id, action.into())
+        supervisor.act(id, schema::action(action))
     })
     .await?;
-    Ok(axum::Json(Mission::from(&mission)))
+    Ok(axum::Json(schema::mission(&mission)))
 }

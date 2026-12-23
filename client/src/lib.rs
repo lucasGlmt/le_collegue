@@ -1,0 +1,73 @@
+//! Talks to the API.
+//!
+//! - [`Api`] is everything that can be asked to it;
+//! - [`Http`] asks a running API;
+//! - [`Demo`] pretends to, with made-up missions: it helps to design and test
+//!   interfaces without any API nor LLM.
+//!
+//! Calls block: don't make them from the thread of an interface.
+
+#![warn(missing_docs)]
+
+mod demo;
+mod http;
+
+use protocol::{Action, Colleague, JournalPage, Mission, Note};
+use thiserror::Error;
+use uuid::Uuid;
+
+pub use demo::Demo;
+pub use http::Http;
+
+/// Errors returned by an [`Api`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum Error {
+    /// The address is not usable.
+    #[error("invalid address: {0}")]
+    InvalidAddress(String),
+    /// No API answers, or not in time.
+    #[error("the API can't be reached: {0}")]
+    Unreachable(String),
+    /// The API refused the token.
+    #[error("the token is wrong")]
+    Unauthorized,
+    /// The API refused the request.
+    #[error("{message}")]
+    Refused {
+        /// Stable identifier, see [`protocol::ErrorBody`].
+        code: String,
+        /// Explanation, in English.
+        message: String,
+    },
+    /// The answer is not understood: the API may have another version.
+    #[error("unexpected answer: {0}")]
+    InvalidResponse(String),
+}
+
+/// What can be asked to the API. See its documentation for the details.
+#[allow(clippy::missing_errors_doc)] // Any `Error`.
+pub trait Api: Send + Sync {
+    /// All colleagues, oldest first.
+    fn colleagues(&self) -> Result<Vec<Colleague>, Error>;
+
+    /// Adds a colleague.
+    fn create_colleague(&self, name: &str) -> Result<Colleague, Error>;
+
+    /// All missions, oldest first.
+    fn missions(&self) -> Result<Vec<Mission>, Error>;
+
+    /// A single mission.
+    fn mission(&self, id: Uuid) -> Result<Mission, Error>;
+
+    /// Adds a mission, as a draft.
+    fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error>;
+
+    /// A page of a journal, from the position `from`.
+    fn journal(&self, id: Uuid, from: usize) -> Result<JournalPage, Error>;
+
+    /// The notes of a mission, by title.
+    fn notes(&self, id: Uuid) -> Result<Vec<Note>, Error>;
+
+    /// Acts on a mission, and returns it once this is done.
+    fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error>;
+}

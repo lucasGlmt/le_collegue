@@ -1,0 +1,138 @@
+use std::fmt;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use protocol::{
+    Action, Colleague, ErrorBody, JournalPage, Mission, NewColleague, NewMission, Note,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use ureq::Body;
+use ureq::http::{Response, StatusCode};
+use uuid::Uuid;
+
+use crate::{Api, Error};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Acting on a busy agent waits for the end of its current step.
+const TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A running API.
+#[derive(Clone)]
+pub struct Http {
+    agent: ureq::Agent,
+    base: String,
+    authorization: String,
+}
+
+/// Leaves the token out.
+impl fmt::Debug for Http {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Http")
+            .field("base", &self.base)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Http {
+    /// The API listening at `address`, such as `127.0.0.1:3000`. This does not
+    /// connect to it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidAddress`] unless it is on this machine: as nothing is
+    /// encrypted, the token would be readable on a network.
+    pub fn new(address: &str, token: &str) -> Result<Self, Error> {
+        let address: SocketAddr = address
+            .parse()
+            .map_err(|_| Error::InvalidAddress(address.into()))?;
+        if !address.ip().is_loopback() {
+            return Err(Error::InvalidAddress(format!("{address} is not local")));
+        }
+
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_global(Some(TIMEOUT))
+            .http_status_as_error(false)
+            // Both could send the token elsewhere.
+            .max_redirects(0)
+            .proxy(None)
+            .build();
+        Ok(Self {
+            agent: config.into(),
+            base: format!("http://{address}/v1"),
+            authorization: format!("Bearer {token}"),
+        })
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
+        let request = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .header("authorization", &self.authorization);
+        read(request.call())
+    }
+
+    fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, Error> {
+        let request = self
+            .agent
+            .post(format!("{}{path}", self.base))
+            .header("authorization", &self.authorization);
+        read(request.send_json(body))
+    }
+}
+
+fn read<T: DeserializeOwned>(response: Result<Response<Body>, ureq::Error>) -> Result<T, Error> {
+    let mut response = response.map_err(|error| Error::Unreachable(error.to_string()))?;
+    let status = response.status();
+    let body = response.body_mut();
+    let invalid = |error: ureq::Error| Error::InvalidResponse(format!("{status}: {error}"));
+
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(Error::Unauthorized);
+    }
+    if !status.is_success() {
+        let ErrorBody { code, message } = body.read_json().map_err(invalid)?;
+        return Err(Error::Refused { code, message });
+    }
+    body.read_json().map_err(invalid)
+}
+
+impl Api for Http {
+    fn colleagues(&self) -> Result<Vec<Colleague>, Error> {
+        self.get("/colleagues")
+    }
+
+    fn create_colleague(&self, name: &str) -> Result<Colleague, Error> {
+        let name = name.into();
+        self.post("/colleagues", &NewColleague { name })
+    }
+
+    fn missions(&self) -> Result<Vec<Mission>, Error> {
+        self.get("/missions")
+    }
+
+    fn mission(&self, id: Uuid) -> Result<Mission, Error> {
+        self.get(&format!("/missions/{id}"))
+    }
+
+    fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error> {
+        let new = NewMission {
+            colleague_id: colleague,
+            objective: objective.into(),
+        };
+        self.post("/missions", &new)
+    }
+
+    fn journal(&self, id: Uuid, from: usize) -> Result<JournalPage, Error> {
+        self.get(&format!("/missions/{id}/journal?from={from}"))
+    }
+
+    fn notes(&self, id: Uuid) -> Result<Vec<Note>, Error> {
+        self.get(&format!("/missions/{id}/notes"))
+    }
+
+    fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {
+        self.post(&format!("/missions/{id}/actions"), action)
+    }
+}
