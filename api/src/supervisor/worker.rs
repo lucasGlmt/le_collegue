@@ -173,6 +173,12 @@ fn run(
             Err(Interruption::Unsaved(error)) => return Err(error),
         };
 
+        // It came between the last save and now. Without a reply, the sender looks at
+        // the mission, and finds that it is over.
+        if engine.mission().status().is_terminal() {
+            return Ok(());
+        }
+
         let result = command.order.apply(&mut engine, SystemTime::now());
         if result.is_ok() {
             // Without a reply, the sender knows that the agent stopped.
@@ -200,4 +206,48 @@ fn wait(state: &State, commands: &Receiver<Command>) -> Result<Command, RecvTime
         }
     };
     commands.recv_timeout(timeout)
+}
+
+#[cfg(test)]
+mod tests {
+    use engine::{BoxError, Brain, Context, Decision, Mission};
+
+    use super::*;
+
+    struct Complete;
+
+    impl Brain for Complete {
+        fn decide(&mut self, _: &Context<'_>) -> Result<Decision, BoxError> {
+            Ok(Decision::Complete {
+                summary: "Done".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn order_sent_while_the_mission_ends_is_not_done() {
+        let mut mission = Mission::new(Uuid::new_v4(), "Test").unwrap();
+        mission.submit().unwrap();
+        mission.activate().unwrap();
+        let engine = Engine::new(mission, Complete).unwrap();
+
+        let (commands, receiver) = mpsc::channel();
+        let handle = Handle(commands);
+        let mut results = Vec::new();
+        let save = |engine: &Engine| {
+            // Others see the end from now on, but the thread still runs.
+            if engine.mission().status().is_terminal() {
+                results.push(handle.send(Action::SaveNote {
+                    title: "Late".into(),
+                    text: "Too late".into(),
+                }));
+            }
+            Ok(())
+        };
+        run(engine, save, &receiver).unwrap();
+        drop(receiver);
+
+        assert_eq!(results.len(), 1, "saved again after the end");
+        assert!(results[0].recv().is_err(), "the order was done");
+    }
 }
