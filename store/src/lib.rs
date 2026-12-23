@@ -34,6 +34,9 @@
 #![warn(missing_docs)]
 
 mod migrations;
+mod plugins;
+mod sites;
+mod spending;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -45,6 +48,8 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
+
+pub use spending::{Expense, Spending};
 
 /// Errors returned by a [`Store`].
 #[derive(Debug, Error)]
@@ -128,16 +133,22 @@ impl Store {
         Ok(Self { connection })
     }
 
-    /// Adds a colleague, or updates its name.
+    /// Adds a colleague, or updates its name and instructions.
     ///
     /// # Errors
     ///
     /// Any error from SQLite.
     pub fn save_colleague(&mut self, colleague: &Colleague) -> Result<(), StoreError> {
         self.connection.execute(
-            "INSERT INTO colleagues (id, name) VALUES (?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name",
-            params![colleague.id().to_string(), colleague.name()],
+            "INSERT INTO colleagues (id, name, instructions) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET
+                 name = excluded.name,
+                 instructions = excluded.instructions",
+            params![
+                colleague.id().to_string(),
+                colleague.name(),
+                colleague.instructions(),
+            ],
         )?;
         Ok(())
     }
@@ -150,7 +161,7 @@ impl Store {
     pub fn colleagues(&self) -> Result<Vec<Colleague>, StoreError> {
         let mut statement = self
             .connection
-            .prepare("SELECT id, name FROM colleagues ORDER BY rowid")?;
+            .prepare("SELECT id, name, instructions FROM colleagues ORDER BY rowid")?;
         let mut rows = statement.query([])?;
 
         let mut colleagues = Vec::new();
@@ -158,9 +169,55 @@ impl Store {
             colleagues.push(serde_json::from_value(json!({
                 "id": row.get::<_, String>(0)?,
                 "name": row.get::<_, String>(1)?,
+                "instructions": row.get::<_, String>(2)?,
             }))?);
         }
         Ok(colleagues)
+    }
+
+    /// Deletes a colleague and its conversation, including what it wrote in the
+    /// general channel. Its missions are kept, without any colleague, as well as
+    /// what it spent. Returns whether it was stored.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite. Nothing is then deleted.
+    pub fn delete_colleague(&mut self, id: Uuid) -> Result<bool, StoreError> {
+        let id = id.to_string();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "UPDATE spending SET mission_id = NULL WHERE mission_id IN (
+                 SELECT id FROM missions WHERE colleague_id = ?1 AND is_conversation = 1
+             )",
+            [&id],
+        )?;
+        transaction.execute(
+            "UPDATE spending SET colleague_id = NULL WHERE colleague_id = ?1",
+            [&id],
+        )?;
+        for table in ["journal", "notes"] {
+            transaction.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE mission_id IN (
+                         SELECT id FROM missions WHERE colleague_id = ?1 AND is_conversation = 1
+                     )"
+                ),
+                [&id],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM missions WHERE colleague_id = ?1 AND is_conversation = 1",
+            [&id],
+        )?;
+        transaction.execute(
+            "UPDATE missions SET colleague_id = NULL WHERE colleague_id = ?1",
+            [&id],
+        )?;
+        let deleted = transaction.execute("DELETE FROM colleagues WHERE id = ?1", [&id])?;
+        transaction.commit()?;
+        Ok(deleted > 0)
     }
 
     /// Adds a mission, or updates it: only new journal entries are written.
@@ -186,12 +243,14 @@ impl Store {
                  (id, colleague_id, objective, status, state, wake_at, is_conversation)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (id) DO UPDATE SET
+                 colleague_id = excluded.colleague_id,
+                 objective = excluded.objective,
                  status = excluded.status,
                  state = excluded.state,
                  wake_at = excluded.wake_at",
             params![
                 id,
-                mission.colleague_id().to_string(),
+                mission.colleague_id().map(|id| id.to_string()),
                 mission.objective(),
                 mission.status().to_string(),
                 serde_json::to_string(snapshot.state())?,
@@ -307,6 +366,27 @@ impl Store {
         notes(&self.connection, &mission_id.to_string())
     }
 
+    /// The notes of the conversation with a colleague: what it knows whatever its
+    /// missions. Empty if it is not stored.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::InvalidData`].
+    pub fn colleague_notes(&self, colleague_id: Uuid) -> Result<Memory, StoreError> {
+        let conversation: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT id FROM missions WHERE colleague_id = ?1 AND is_conversation = 1",
+                [colleague_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match conversation {
+            Some(id) => notes(&self.connection, &id),
+            None => Ok(Memory::default()),
+        }
+    }
+
     /// Saves what the human wrote to all colleagues. This does not give it to
     /// them.
     ///
@@ -334,7 +414,7 @@ impl Store {
              SELECT at, colleague_id, json_extract(event, '$.agent_said.text'),
                  missions.rowid, position
              FROM journal JOIN missions ON missions.id = mission_id
-             WHERE kind = 'agent_said'
+             WHERE kind = 'agent_said' AND colleague_id IS NOT NULL
                  AND json_extract(event, '$.agent_said.channel') = 'general'
              ORDER BY at DESC, source DESC, position DESC LIMIT ?1",
         )?;
@@ -354,7 +434,7 @@ impl Store {
     }
 
     /// Number of messages of agents that the human has not read, by colleague, or
-    /// `None` for the general channel. Those without any are left out.
+    /// `None` for the general channel. What missions report counts as one. Those without any are left out.
     ///
     /// # Errors
     ///
@@ -365,11 +445,18 @@ impl Store {
                  SELECT colleague_id, at, is_conversation,
                      json_extract(event, '$.agent_said.channel') = 'general' AS is_general
                  FROM journal JOIN missions ON missions.id = mission_id
-                 WHERE kind = 'agent_said'
+                 WHERE kind = 'agent_said' AND colleague_id IS NOT NULL
              )
              SELECT colleague_id, COUNT(*)
-             FROM said JOIN colleagues ON colleagues.id = colleague_id
-             WHERE is_conversation = 1 AND is_general IS NOT 1 AND at > read_until
+             FROM (
+                 SELECT colleague_id, at FROM said
+                 WHERE is_conversation = 1 AND is_general IS NOT 1
+                 UNION ALL
+                 SELECT colleague_id, at
+                 FROM journal JOIN missions ON missions.id = mission_id
+                 WHERE kind = 'mission_reported' AND colleague_id IS NOT NULL
+             ) JOIN colleagues ON colleagues.id = colleague_id
+             WHERE at > read_until
              GROUP BY colleague_id
              UNION ALL
              SELECT NULL, COUNT(*) FROM said
@@ -495,6 +582,7 @@ fn notes(connection: &Connection, mission_id: &str) -> Result<Memory, StoreError
 fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
     let (mission, state, journal_len) = mission(row)?;
     let state = match mission.status() {
+        MissionStatus::Active if mission.colleague_id().is_none() => State::Unassigned,
         MissionStatus::Active => state,
         status => State::Inactive(status),
     };
@@ -515,7 +603,7 @@ fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
 fn mission(row: &Row<'_>) -> Result<(Mission, State, usize), StoreError> {
     let mission = serde_json::from_value(json!({
         "id": row.get::<_, String>(0)?,
-        "colleague_id": row.get::<_, String>(1)?,
+        "colleague_id": row.get::<_, Option<String>>(1)?,
         "objective": row.get::<_, String>(2)?,
         "status": row.get::<_, String>(3)?,
         "is_conversation": row.get::<_, bool>(5)?,

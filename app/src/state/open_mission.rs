@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use client::{Api, Error};
-use gpui::{Context, Entity, Task};
+use gpui::{Context, Entity, EventEmitter, Task};
 use protocol::{Action, Entry, Mission, Note, State, Update};
 use uuid::Uuid;
 
-use super::{Live, ask};
+use super::{Live, ask, trust};
 
-/// Only the end of the journal is shown.
+/// How much of the end of the journal is shown, and added each time more is
+/// wanted.
 const JOURNAL_LEN: usize = 50;
 
 /// A mission with its journal and notes, kept up to date.
@@ -17,8 +18,10 @@ pub struct OpenMission {
     /// `None` until it is known.
     details: Option<Details>,
     error: Option<Error>,
-    action_error: Option<Error>,
     is_acting: bool,
+    /// How many entries of the journal are wanted.
+    shown: usize,
+    outdated: async_channel::Sender<()>,
     /// Changes when an action starts or ends: what was asked before that is
     /// outdated.
     revision: usize,
@@ -33,11 +36,43 @@ pub struct Details {
     pub notes: Vec<Note>,
 }
 
+/// What the human can do to a mission.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Run in order, until one fails.
+    Act(Vec<Action>),
+    /// Approve reading a page, and let all agents read its site from now on.
+    Trust { site: String, request: usize },
+    /// Give it to a colleague, or to nobody.
+    Assign(Option<Uuid>),
+}
+
+impl Change {
+    fn apply(&self, api: &dyn Api, id: Uuid) -> Result<(), Error> {
+        match self {
+            Self::Act(actions) => actions
+                .iter()
+                .try_for_each(|action| api.act(id, action).map(drop)),
+            Self::Trust { site, request } => trust(api, id, site, *request).map(drop),
+            Self::Assign(colleague) => api.assign(id, *colleague).map(drop),
+        }
+    }
+}
+
+/// Emitted once a change is done, or failed.
+pub struct Changed {
+    pub change: Change,
+    pub result: Result<(), Error>,
+}
+
+impl EventEmitter<Changed> for OpenMission {}
+
 impl OpenMission {
     pub fn new(api: Arc<dyn Api>, live: &Entity<Live>, id: Uuid, cx: &mut Context<Self>) -> Self {
         // Holds at most one wake-up: enough, as everything is asked again.
         let (wake, woken) = async_channel::bounded(1);
         let outdated = wake.clone();
+        let refreshed = wake.clone();
         cx.subscribe(live, move |_, _, update, _| {
             if matches!(update, Update::Everything) || *update == (Update::Mission { id }) {
                 let _ = wake.try_send(());
@@ -47,7 +82,8 @@ impl OpenMission {
 
         let refresh = cx.spawn(async move |this, cx| {
             while let Ok((revision, details)) = this.update(cx, |this, cx| {
-                let details = ask(&this.api, cx, move |api| fetch(api, id));
+                let shown = this.shown;
+                let details = ask(&this.api, cx, move |api| fetch(api, id, shown));
                 (this.revision, details)
             }) {
                 let details = details.await;
@@ -68,8 +104,9 @@ impl OpenMission {
             id,
             details: None,
             error: None,
-            action_error: None,
             is_acting: false,
+            shown: JOURNAL_LEN,
+            outdated: refreshed,
             revision: 0,
             _refresh: refresh,
         }
@@ -90,10 +127,9 @@ impl OpenMission {
         }
     }
 
-    /// Why the last action failed or, failing that, why the mission may be
-    /// outdated.
+    /// Why the mission may be outdated.
     pub fn error(&self) -> Option<&Error> {
-        self.action_error.as_ref().or(self.error.as_ref())
+        self.error.as_ref()
     }
 
     /// Whether an action is in progress: others are ignored until it ends.
@@ -101,34 +137,41 @@ impl OpenMission {
         self.is_acting
     }
 
-    /// Runs `actions` in order, until one fails. They go on even if the mission
-    /// is closed meanwhile.
-    pub fn act(&mut self, actions: Vec<Action>, cx: &mut Context<Self>) {
+    /// Shows more of the journal.
+    pub fn show_older(&mut self, cx: &mut Context<Self>) {
+        self.shown += JOURNAL_LEN;
+        // What is being asked has fewer entries.
+        self.revision += 1;
+        // Fails if it is already planned.
+        let _ = self.outdated.try_send(());
+        cx.notify();
+    }
+
+    /// Changes the mission, then emits [`Changed`]. This goes on even if the
+    /// mission is closed meanwhile.
+    pub fn change(&mut self, change: Change, cx: &mut Context<Self>) {
         if self.is_acting {
             return;
         }
         self.is_acting = true;
         self.revision += 1;
-        self.action_error = None;
         cx.notify();
 
-        let id = self.id;
+        let (id, shown) = (self.id, self.shown);
         let outcome = ask(&self.api, cx, move |api| {
-            let result = actions
-                .iter()
-                .try_for_each(|action| api.act(id, action).map(drop));
-            Ok((result, fetch(api, id)))
+            let result = change.apply(api, id);
+            Ok((Changed { change, result }, fetch(api, id, shown)))
         });
         cx.spawn(async move |this, cx| {
-            let Ok((result, details)) = outcome.await else {
+            let Ok((changed, details)) = outcome.await else {
                 return;
             };
             // Fails if the mission was closed.
             let _ = this.update(cx, |this, cx| {
                 this.is_acting = false;
                 this.revision += 1;
-                this.action_error = result.err();
                 this.apply(details, cx);
+                cx.emit(changed);
             });
         })
         .detach();
@@ -147,10 +190,16 @@ impl OpenMission {
     }
 }
 
-fn fetch(api: &dyn Api, id: Uuid) -> Result<Details, Error> {
+fn fetch(api: &dyn Api, id: Uuid, shown: usize) -> Result<Details, Error> {
     let mission = api.mission(id)?;
-    let from = mission.journal_len.saturating_sub(JOURNAL_LEN);
-    let mut journal = api.journal(id, from)?.entries;
+    let mut from = Some(mission.journal_len.saturating_sub(shown));
+    let mut journal = Vec::new();
+    // The API gives it by pages.
+    while let Some(position) = from {
+        let page = api.journal(id, position)?;
+        journal.extend(page.entries);
+        from = page.next;
+    }
     journal.reverse();
     Ok(Details {
         mission,
@@ -161,6 +210,9 @@ fn fetch(api: &dyn Api, id: Uuid) -> Result<Details, Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use client::Demo;
     use gpui::{AppContext, TestAppContext};
     use protocol::MissionStatus;
@@ -192,16 +244,24 @@ mod tests {
             let positions: Vec<_> = details.journal.iter().map(|entry| entry.position).collect();
             assert_eq!(positions, (30..80).rev().collect::<Vec<_>>());
         });
+
+        mission.update(cx, |mission, cx| mission.show_older(cx));
+        cx.run_until_parked();
+        mission.read_with(cx, |mission, _| {
+            let journal = &mission.details().unwrap().journal;
+            let positions: Vec<_> = journal.iter().map(|entry| entry.position).collect();
+            assert_eq!(positions, (0..80).rev().collect::<Vec<_>>());
+        });
     }
 
     #[gpui::test]
     fn actions_run_once_and_in_order(cx: &mut TestAppContext) {
         let mission = open(&Arc::new(Demo::new()), 5, cx);
         mission.update(cx, |mission, cx| {
-            mission.act(vec![Action::Submit, Action::Activate], cx);
+            mission.change(Change::Act(vec![Action::Submit, Action::Activate]), cx);
             assert!(mission.is_acting());
             // Such as a double click.
-            mission.act(vec![Action::Cancel], cx);
+            mission.change(Change::Act(vec![Action::Cancel]), cx);
         });
         cx.run_until_parked();
         mission.read_with(cx, |mission, _| {
@@ -212,25 +272,32 @@ mod tests {
     }
 
     #[gpui::test]
-    fn failed_action_is_reported_until_the_next_one(cx: &mut TestAppContext) {
-        let (mission, live) = open_live(&Arc::new(Demo::new()), 4, cx);
-        mission.update(cx, |mission, cx| mission.act(vec![Action::Submit], cx));
-        cx.run_until_parked();
-        // Refreshing must not hide it.
-        live.update(cx, |_, cx| cx.emit(Update::Everything));
-        cx.run_until_parked();
-        mission.read_with(cx, |mission, _| assert!(mission.error().is_some()));
-
-        mission.update(cx, |mission, cx| mission.act(vec![Action::Resume], cx));
-        cx.run_until_parked();
-        mission.read_with(cx, |mission, _| assert!(mission.error().is_none()));
+    fn outcome_of_each_change_is_told(cx: &mut TestAppContext) {
+        let mission = open(&Arc::new(Demo::new()), 4, cx);
+        let results = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&results);
+        cx.update(|cx| {
+            cx.subscribe(&mission, move |_, changed: &Changed, _| {
+                log.borrow_mut().push(changed.result.is_ok());
+            })
+            .detach();
+        });
+        for action in [Action::Submit, Action::Resume] {
+            mission.update(cx, |mission, cx| {
+                mission.change(Change::Act(vec![action]), cx);
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(*results.borrow(), [false, true]);
     }
 
     #[gpui::test]
     fn action_survives_closing(cx: &mut TestAppContext) {
         let demo = Arc::new(Demo::new());
         let mission = open(&demo, 4, cx);
-        mission.update(cx, |mission, cx| mission.act(vec![Action::Resume], cx));
+        mission.update(cx, |mission, cx| {
+            mission.change(Change::Act(vec![Action::Resume]), cx)
+        });
         drop(mission);
         cx.run_until_parked();
         let status = demo.missions().unwrap()[4].status;

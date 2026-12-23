@@ -5,10 +5,11 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::{
-    Author, Brain, Channel, Context, Decision, Entry, Event, Memory, MemoryError, Mission,
-    MissionError, MissionStatus, Skill, SkillInfo, Snapshot,
+    Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory, MemoryError,
+    Mission, MissionBrief, MissionError, MissionStatus, Report, Skill, SkillInfo, Snapshot,
 };
 
 /// Longest message that a human can write, in characters.
@@ -85,6 +86,8 @@ pub enum State {
     },
     /// Nothing to do until a human [writes](Engine::say).
     Idle,
+    /// The mission is active, but [given](Engine::assign) to nobody.
+    Unassigned,
     /// The mission is paused or over.
     Inactive(MissionStatus),
 }
@@ -124,6 +127,14 @@ pub enum State {
 /// ```
 pub struct Engine {
     mission: Mission,
+    /// Not in the snapshot: it lives apart from its missions.
+    colleague: Option<Colleague>,
+    /// Lists the other missions of the colleague.
+    missions: Box<dyn Fn() -> Vec<MissionBrief> + Send>,
+    /// Reads what a colleague knows, whatever the mission.
+    shared: Box<dyn Fn(Uuid) -> Memory + Send>,
+    /// Tells until when a colleague can't spend anything more, if so.
+    budget: Box<dyn Fn(Uuid, SystemTime) -> Option<SystemTime> + Send>,
     brain: Box<dyn Brain>,
     skills: Vec<Box<dyn Skill>>,
     /// Same order as `skills`. Read once, so that a skill can't change its name
@@ -132,7 +143,8 @@ pub struct Engine {
     limits: Limits,
     journal: Vec<Entry>,
     memory: Memory,
-    /// Never `Inactive`: that one is derived from the mission by `state()`.
+    /// Never `Inactive` nor `Unassigned`: these are derived from the mission by
+    /// `state()`.
     state: State,
 }
 
@@ -162,12 +174,16 @@ impl Engine {
         let (mission, state, journal, memory) = snapshot.into_parts();
         let state = match state {
             // Not produced by `snapshot`, and would block the engine forever.
-            State::Inactive(_) => State::Ready,
+            State::Inactive(_) | State::Unassigned => State::Ready,
             state => state,
         };
 
         Self {
             mission,
+            colleague: None,
+            missions: Box::new(Vec::new),
+            shared: Box::new(|_| Memory::default()),
+            budget: Box::new(|_, _| None),
             brain: Box::new(brain),
             skills: Vec::new(),
             infos: Vec::new(),
@@ -194,11 +210,7 @@ impl Engine {
     ///
     /// Returns [`EngineError::DuplicateSkill`] if the name is already taken.
     pub fn with_skill(mut self, skill: impl Skill + 'static) -> Result<Self, EngineError> {
-        let info = SkillInfo {
-            name: skill.name().to_owned(),
-            description: skill.description().to_owned(),
-            requires_approval: skill.requires_approval(),
-        };
+        let info = info(&skill);
         if self.infos.iter().any(|other| other.name == info.name) {
             return Err(EngineError::DuplicateSkill(info.name));
         }
@@ -206,6 +218,84 @@ impl Engine {
         self.infos.push(info);
         self.skills.push(Box::new(skill));
         Ok(self)
+    }
+
+    /// Lets the agent see the other missions of its colleague, listed before each
+    /// decision. Meant for conversations.
+    pub fn with_missions(
+        mut self,
+        missions: impl Fn() -> Vec<MissionBrief> + Send + 'static,
+    ) -> Self {
+        self.missions = Box::new(missions);
+        self
+    }
+
+    /// Lets the agent see what its colleague knows whatever the mission: the notes
+    /// of its conversation, read before each decision. `shared` is given the id
+    /// of the colleague, which may change. Meant for missions, not for
+    /// conversations.
+    pub fn with_shared_memory(mut self, shared: impl Fn(Uuid) -> Memory + Send + 'static) -> Self {
+        self.shared = Box::new(shared);
+        self
+    }
+
+    /// Limits what the agent spends. Before each decision, `budget` is given the
+    /// id of its colleague and the time. If it answers with a later one, the agent
+    /// does nothing until then: the brain is not asked anything.
+    pub fn with_budget(
+        mut self,
+        budget: impl Fn(Uuid, SystemTime) -> Option<SystemTime> + Send + 'static,
+    ) -> Self {
+        self.budget = Box::new(budget);
+        self
+    }
+
+    /// Lets the agent act again at the next tick if it was stopped by its
+    /// [budget](Self::with_budget), because this one has changed.
+    pub fn reconsider_budget(&mut self) {
+        if self.is_out_of_budget() {
+            self.state = State::Ready;
+        }
+    }
+
+    fn is_out_of_budget(&self) -> bool {
+        // Reports may have been logged since.
+        let State::Sleeping { until } = self.state else {
+            return false;
+        };
+        self.journal
+            .iter()
+            .rev()
+            .any(|entry| entry.event == Event::OutOfBudget { until })
+    }
+
+    /// Tells the agent who it is, or what changed about it: it takes it into
+    /// account at its next decision, without being woken up.
+    ///
+    /// This is not part of the snapshot, and must be done again after
+    /// [`restore`](Self::restore). It is ignored if the mission is in charge of
+    /// someone else.
+    pub fn introduce(&mut self, colleague: Colleague) {
+        if self.mission.colleague_id() == Some(colleague.id()) {
+            self.colleague = Some(colleague);
+        }
+    }
+
+    /// Replaces all skills, if none has the same name as another.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::DuplicateSkill`]. The previous skills are then kept.
+    pub fn replace_skills(&mut self, skills: Vec<Box<dyn Skill>>) -> Result<(), EngineError> {
+        let infos: Vec<_> = skills.iter().map(|skill| info(&**skill)).collect();
+        for (index, info) in infos.iter().enumerate() {
+            if infos[..index].iter().any(|other| other.name == info.name) {
+                return Err(EngineError::DuplicateSkill(info.name.clone()));
+            }
+        }
+        self.infos = infos;
+        self.skills = skills;
+        Ok(())
     }
 
     /// Replaces the default limits.
@@ -257,7 +347,14 @@ impl Engine {
         }
 
         for _ in 0..self.limits.max_steps {
-            self.step(now);
+            let colleague = self.mission.colleague_id();
+            let until = colleague.and_then(|id| (self.budget)(id, now));
+            if let Some(until) = until.filter(|until| *until > now) {
+                self.log(now, Event::OutOfBudget { until });
+                self.state = State::Sleeping { until };
+            } else {
+                self.step(now);
+            }
             after_step(self)?;
             let state = self.state();
             if state != State::Ready {
@@ -359,14 +456,50 @@ impl Engine {
         channel: Channel,
         text: impl Into<String>,
     ) -> Result<(), EngineError> {
+        let text = text.into();
+        check_message(&text)?;
+        self.hear(now, Event::HumanSaid { text, channel })
+    }
+
+    /// Same as [`say`](Self::say), for what the human asked elsewhere: in the
+    /// conversation with the colleague in charge of this mission.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::InvalidMessage`] or [`EngineError::MissionOver`].
+    pub fn request(&mut self, now: SystemTime, text: impl Into<String>) -> Result<(), EngineError> {
+        let text = text.into();
+        check_message(&text)?;
+        self.hear(now, Event::Requested { text })
+    }
+
+    /// Adds to a conversation what another mission of the colleague told the
+    /// human. The agent knows it from its next decision, without being woken up.
+    pub fn report(
+        &mut self,
+        now: SystemTime,
+        mission: Uuid,
+        objective: impl Into<String>,
+        report: Report,
+    ) {
+        let objective = objective.into();
+        self.log(
+            now,
+            Event::MissionReported {
+                mission,
+                objective,
+                report,
+            },
+        );
+    }
+
+    /// Logs a message, and wakes up the agent to read it.
+    fn hear(&mut self, now: SystemTime, message: Event) -> Result<(), EngineError> {
         let status = self.mission.status();
         if status.is_terminal() {
             return Err(EngineError::MissionOver(status));
         }
-        let text = text.into();
-        check_message(&text)?;
-
-        self.log(now, Event::HumanSaid { text, channel });
+        self.log(now, message);
         if !matches!(self.state, State::AwaitingApproval { .. }) {
             self.state = State::Ready;
         }
@@ -434,6 +567,61 @@ impl Engine {
         self.mission.resume()
     }
 
+    /// Gives the mission to a colleague, or to nobody. The journal and the notes
+    /// are kept, but not a request for approval: it was made by someone else, so
+    /// the next colleague has to ask again.
+    ///
+    /// Skills may depend on the colleague: see
+    /// [`replace_skills`](Self::replace_skills).
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::assign`].
+    pub fn assign(
+        &mut self,
+        now: SystemTime,
+        colleague: Option<&Colleague>,
+    ) -> Result<(), MissionError> {
+        let previous = self.mission.colleague_id();
+        self.mission.assign(colleague.map(Colleague::id))?;
+        if self.mission.colleague_id() == previous {
+            return Ok(());
+        }
+        self.colleague = colleague.cloned();
+
+        // The next one has its own budget.
+        if matches!(self.state, State::AwaitingApproval { .. }) || self.is_out_of_budget() {
+            self.state = State::Ready;
+        }
+        let event = match colleague {
+            Some(colleague) => Event::Assigned {
+                colleague: colleague.name().into(),
+            },
+            None => Event::Unassigned,
+        };
+        self.log(now, event);
+        Ok(())
+    }
+
+    /// Replaces the objective of the mission. The agent reads it at the next tick,
+    /// even if it was sleeping or waiting for a human: what it asked may no longer
+    /// make sense, so it has to ask again. The journal and the notes are kept.
+    ///
+    /// # Errors
+    ///
+    /// See [`Mission::redefine`].
+    pub fn redefine(
+        &mut self,
+        now: SystemTime,
+        objective: impl Into<String>,
+    ) -> Result<(), MissionError> {
+        let objective = objective.into();
+        self.mission.redefine(objective.clone())?;
+        self.state = State::Ready;
+        self.log(now, Event::Redefined { objective });
+        Ok(())
+    }
+
     /// Cancels the mission for good.
     ///
     /// # Errors
@@ -446,6 +634,7 @@ impl Engine {
     /// What the engine is doing.
     pub fn state(&self) -> State {
         match self.mission.status() {
+            MissionStatus::Active if self.mission.colleague_id().is_none() => State::Unassigned,
             MissionStatus::Active => self.state.clone(),
             status => State::Inactive(status),
         }
@@ -484,11 +673,16 @@ impl Engine {
 
     /// Asks the brain for one decision and applies it.
     fn step(&mut self, now: SystemTime) {
+        let missions = (self.missions)();
+        let shared = self.mission.colleague_id().map(&self.shared);
         let decision = self.brain.decide(&Context {
             now,
+            colleague: self.colleague.as_ref(),
             mission: &self.mission,
+            missions: &missions,
             journal: &self.journal,
             memory: &self.memory,
+            shared: &shared.unwrap_or_default(),
             skills: &self.infos,
             min_sleep: self.limits.min_sleep,
         });
@@ -498,8 +692,21 @@ impl Engine {
                 let sensitive = self
                     .infos
                     .iter()
-                    .any(|info| info.name == skill && info.requires_approval);
-                if sensitive {
+                    .position(|info| info.name == skill && info.requires_approval)
+                    .filter(|index| !self.skills[*index].is_approved(&input));
+                if let Some(index) = sensitive {
+                    if let Err(error) = self.skills[index].check(&input) {
+                        let error = error.to_string();
+                        self.log(
+                            now,
+                            Event::SkillFailed {
+                                skill,
+                                input,
+                                error,
+                            },
+                        );
+                        return;
+                    }
                     self.log(
                         now,
                         Event::ApprovalRequested {
@@ -604,6 +811,15 @@ pub fn check_message(text: &str) -> Result<(), EngineError> {
         return Err(EngineError::InvalidMessage);
     }
     Ok(())
+}
+
+/// Describes a skill.
+fn info(skill: &dyn Skill) -> SkillInfo {
+    SkillInfo {
+        name: skill.name().to_owned(),
+        description: skill.description().to_owned(),
+        requires_approval: skill.requires_approval(),
+    }
 }
 
 fn rejected(title: String, error: &MemoryError) -> Event {

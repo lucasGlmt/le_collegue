@@ -13,6 +13,7 @@ pub enum Route {
     },
     Missions,
     Mission(Uuid),
+    Administration,
 }
 
 /// Emitted by a screen to show another one.

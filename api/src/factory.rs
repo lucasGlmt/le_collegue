@@ -1,58 +1,82 @@
+use std::sync::Arc;
+
 use engine::{BoxError, Brain, Mission, Skill};
 use llm::LlmBrain;
+use plugins::{Plugin, Telegram};
 use skills::files::Workspace;
 use skills::mail::Mail;
 use skills::web::Web;
 
-use crate::AgentFactory;
+use protocol::{Price, Setup};
+use store::Expense;
+
+use crate::{AgentFactory, Meter};
 
 /// The agents run in production: their brain is an LLM, chosen as described by
-/// [`llm::from_env`].
+/// [`llm::Settings::from_env`].
 ///
 /// They all have access to the same files, in the workspace, to the web, and to
 /// the same mail account if there is one. Add a skill to [`skills`](AgentFactory::skills) to give it to all agents.
 pub struct LlmFactory {
+    /// The model, and what it costs.
+    pub llm: llm::Settings,
     /// Where agents can read and write files.
     pub workspace: Workspace,
     /// How agents read web pages.
     pub web: Web,
     /// How agents read and send mails, if they can.
     pub mail: Option<Mail>,
+    /// The sites that agents read without asking, to tell the human.
+    pub web_sites: Vec<String>,
+    /// The address of the mail account, to tell the human.
+    pub mail_address: Option<String>,
 }
 
 impl AgentFactory for LlmFactory {
-    fn brain(&self) -> Result<Box<dyn Brain>, BoxError> {
-        Ok(Box::new(LlmBrain::new(llm::from_env()?)))
+    fn brain(&self, mut meter: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        let llm::Settings { model, price, .. } = self.llm.clone();
+        let brain = LlmBrain::new(self.llm.connect()?).with_meter(move |usage| {
+            meter(Expense {
+                model: model.clone(),
+                input: usage.input + usage.cache_writes,
+                cached_input: usage.cached_input,
+                output: usage.output,
+                cost: price.map(|price| price.cost(usage)),
+            });
+        });
+        Ok(Box::new(brain))
+    }
+
+    fn setup(&self) -> Setup {
+        Setup {
+            provider: self.llm.provider.to_string(),
+            model: self.llm.model.clone(),
+            // From thousandths of a dollar to millionths.
+            price: self.llm.price.map(|price| Price {
+                input: price.rates.input * 1_000,
+                output: price.rates.output * 1_000,
+            }),
+            web_sites: self.web_sites.clone(),
+            mail: self.mail_address.clone(),
+        }
+    }
+
+    fn trust(&self, sites: Vec<String>) {
+        self.web.also_trust(sites);
+    }
+
+    fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
+        vec![Arc::new(Telegram)]
     }
 
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
-        let mut skills = self.workspace.skills(mission.colleague_id());
+        let mut skills = match mission.colleague_id() {
+            Some(colleague) => self.workspace.skills(colleague),
+            // It does nothing until it has one.
+            None => Vec::new(),
+        };
         skills.extend(self.web.skills());
         skills.extend(self.mail.iter().flat_map(Mail::skills));
-        skills.push(Box::new(Notify));
         skills
-    }
-}
-
-/// Leaves a message to the human in the logs and in the journal.
-struct Notify;
-
-impl Skill for Notify {
-    fn name(&self) -> &str {
-        "notify"
-    }
-
-    fn description(&self) -> &str {
-        "Leaves a short message to the human, without waiting for an answer. \
-         The input is the message."
-    }
-
-    fn requires_approval(&self) -> bool {
-        false
-    }
-
-    fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        tracing::info!(message = input, "notification");
-        Ok("message left".into())
     }
 }

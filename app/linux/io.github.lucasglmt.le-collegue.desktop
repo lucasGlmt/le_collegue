@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Le Collègue
+Comment=Work with proactive agents
+Comment[fr]=Travailler avec des agents proactifs
+Exec=le-collegue
+Icon=io.github.lucasglmt.le-collegue
+StartupWMClass=io.github.lucasglmt.le-collegue
+Categories=Office;
+Terminal=false

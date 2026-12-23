@@ -37,6 +37,10 @@ impl Skill for Echo {
         self.requires_approval
     }
 
+    fn is_approved(&self, input: &str) -> bool {
+        input == "approved before"
+    }
+
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         if input == "fail" {
             return Err("echo failed".into());
@@ -209,6 +213,20 @@ fn sensitive_skill_only_runs_once_approved() {
         engine.approve(at(10_000)),
         Err(EngineError::NoPendingApproval),
         "an approval is only valid once"
+    );
+}
+
+#[test]
+fn sensitive_skill_runs_at_once_with_an_input_approved_before() {
+    let mut engine = engine([
+        use_skill("sensitive", "approved before"),
+        use_skill("sensitive", "x"),
+    ]);
+    let state = engine.tick(at(0));
+    assert!(matches!(state, State::AwaitingApproval { input, .. } if input == "x"));
+    assert_eq!(
+        events(&engine)[0],
+        succeeded("sensitive", "approved before")
     );
 }
 
@@ -574,4 +592,47 @@ fn failures_are_retried_sooner_than_the_shortest_sleep() {
         ..Limits::default()
     });
     assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(60) });
+}
+
+#[test]
+fn nothing_is_decided_without_budget() {
+    let mission = active_mission();
+    let ada = mission.colleague_id().unwrap();
+    let script = Script([use_skill("safe", "one"), complete()].into());
+    let engine = Engine::new(mission, script).unwrap();
+    let mut engine = engine
+        .with_skill(SAFE)
+        .unwrap()
+        .with_budget(move |id, now| {
+            assert_eq!(id, ada);
+            (now < at(1000)).then_some(at(1000))
+        });
+    let stopped = State::Sleeping { until: at(1000) };
+    let out_of_budget = Event::OutOfBudget { until: at(1000) };
+    assert_eq!(engine.tick(at(0)), stopped);
+    assert_eq!(engine.tick(at(1)), stopped);
+    assert_eq!(events(&engine), std::slice::from_ref(&out_of_budget));
+
+    // The human is told again, rather than ignored.
+    engine.say(at(2), Channel::Private, "Hello?").unwrap();
+    assert_eq!(engine.tick(at(2)), stopped);
+    assert_eq!(events(&engine).last(), Some(&out_of_budget));
+
+    // Only those that were stopped by it.
+    engine.reconsider_budget();
+    assert_eq!(engine.state(), State::Ready);
+    assert_eq!(engine.tick(at(3)), stopped);
+    assert_eq!(
+        engine.tick(at(1000)),
+        State::Inactive(MissionStatus::Completed)
+    );
+}
+
+#[test]
+fn budget_does_not_wake_up_those_who_sleep() {
+    let mut engine = engine([Decision::SleepUntil(at(1000))]);
+    let sleeping = State::Sleeping { until: at(1000) };
+    assert_eq!(engine.tick(at(0)), sleeping);
+    engine.reconsider_budget();
+    assert_eq!(engine.state(), sleeping);
 }

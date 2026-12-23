@@ -1,19 +1,27 @@
-//! All that is said in French about the data.
+//! How the data is said to the human. Texts themselves are in `i18n`.
 
+use crate::i18n::tr;
+use crate::state::Change;
 use client::Error;
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use protocol::{Action, Author, Event, Mission, MissionStatus, State};
+use protocol::{
+    Action, Administration, Author, Event, Mission, MissionStatus, Note, Plugin, PluginStatus,
+    Report, Spent, State,
+};
+use uuid::Uuid;
 
-pub fn status(status: MissionStatus) -> &'static str {
-    match status {
-        MissionStatus::Draft => "Brouillon",
-        MissionStatus::Pending => "Prête",
-        MissionStatus::Active => "Active",
-        MissionStatus::Paused => "En pause",
-        MissionStatus::Completed => "Terminée",
-        MissionStatus::Cancelled => "Annulée",
-    }
+pub fn status(status: MissionStatus) -> String {
+    let status = match status {
+        MissionStatus::Draft => "draft",
+        MissionStatus::Pending => "pending",
+        MissionStatus::Active => "active",
+        MissionStatus::Paused => "paused",
+        MissionStatus::Completed => "completed",
+        MissionStatus::Cancelled => "cancelled",
+    };
+    tr!("status", status = status)
 }
 
 /// What the agent is doing, unless the status says it all.
@@ -23,25 +31,67 @@ pub fn state(mission: &Mission) -> Option<String> {
         MissionStatus::Completed | MissionStatus::Cancelled
     );
     if !mission.running && !is_over {
-        return Some("Arrêtée par une erreur, voir les logs de l'API".into());
+        return Some(tr!("state-stopped"));
     }
     match &mission.state {
-        State::Ready => Some("Réfléchit…".into()),
-        State::Sleeping { until } => Some(format!("Dort jusqu'au {}", time(*until))),
-        State::AwaitingApproval { .. } => Some("Attend ton accord".into()),
-        State::AwaitingAnswer { .. } => Some("Attend ta réponse".into()),
-        State::Idle => Some("Attend un message".into()),
-        State::Inactive => None,
+        State::Ready => Some(tr!("state-thinking")),
+        State::Sleeping { until } => Some(tr!("state-sleeping", time = time(*until))),
+        State::AwaitingApproval { .. } => Some(tr!("state-approval")),
+        State::AwaitingAnswer { .. } => Some(tr!("state-answer")),
+        State::Idle => Some(tr!("state-idle")),
+        // Said where its colleague is named.
+        State::Unassigned | State::Inactive => None,
+    }
+}
+
+/// Who is in charge of a mission, whose name is `None` if it is not known.
+pub fn colleague(mission: &Mission, name: Option<&str>) -> String {
+    match (mission.colleague_id, name) {
+        (None, _) => tr!("no-colleague"),
+        (Some(_), Some(name)) => name.into(),
+        (Some(_), None) => tr!("unknown-colleague"),
+    }
+}
+
+/// What a change of a mission did. `name` is the one of its new colleague.
+pub fn changed(change: &Change, name: Option<&str>) -> String {
+    let actions = match (change, name) {
+        (Change::Assign(None), _) => return tr!("mission-unassigned"),
+        (Change::Assign(Some(_)), Some(name)) => return tr!("mission-assigned-to", name = name),
+        (Change::Assign(Some(_)), None) => return tr!("mission-assigned"),
+        (Change::Trust { site, .. }, _) => return tr!("trusted", site = site.as_str()),
+        (Change::Act(actions), _) => actions,
+    };
+    match actions.last() {
+        Some(Action::Activate) => tr!("mission-started"),
+        Some(Action::Pause) => tr!("mission-paused"),
+        Some(Action::Resume) => tr!("mission-resumed"),
+        Some(Action::Cancel) => tr!("mission-stopped"),
+        Some(Action::Approve { .. }) => tr!("approval-given"),
+        Some(Action::Deny { .. }) => tr!("approval-denied"),
+        Some(Action::Answer { .. }) => tr!("answer-sent"),
+        _ => tr!("change-saved"),
+    }
+}
+
+/// Whether a plugin works, or its description if it is not used.
+pub fn plugin(plugin: &Plugin) -> String {
+    let language = crate::i18n::language().code();
+    match &plugin.status {
+        PluginStatus::Off => plugin.description.get(language).into(),
+        PluginStatus::Starting => tr!("connecting"),
+        PluginStatus::ToLink { text, .. } | PluginStatus::On { text } => text.get(language).into(),
+        PluginStatus::Failed { error } => tr!("plugin-failed", reason = error.get(language)),
     }
 }
 
 /// A button to change the status, with the actions that it runs.
-pub fn command(status: MissionStatus) -> Option<(&'static str, Vec<Action>)> {
+pub fn command(status: MissionStatus) -> Option<(String, Vec<Action>)> {
     match status {
-        MissionStatus::Draft => Some(("Démarrer", vec![Action::Submit, Action::Activate])),
-        MissionStatus::Pending => Some(("Démarrer", vec![Action::Activate])),
-        MissionStatus::Active => Some(("Mettre en pause", vec![Action::Pause])),
-        MissionStatus::Paused => Some(("Reprendre", vec![Action::Resume])),
+        MissionStatus::Draft => Some((tr!("start"), vec![Action::Submit, Action::Activate])),
+        MissionStatus::Pending => Some((tr!("start"), vec![Action::Activate])),
+        MissionStatus::Active => Some((tr!("pause"), vec![Action::Pause])),
+        MissionStatus::Paused => Some((tr!("resume"), vec![Action::Resume])),
         MissionStatus::Completed | MissionStatus::Cancelled => None,
     }
 }
@@ -53,77 +103,400 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
             skill,
             input,
             output,
-        } => (format!("{skill} : réussi"), vec![input, output]),
+        } => {
+            let title = tr!("event-skill-succeeded", skill = self::skill(skill));
+            (title, vec![input, output])
+        }
         Event::SkillFailed {
             skill,
             input,
             error,
-        } => (format!("{skill} : échec"), vec![input, error]),
+        } => {
+            let title = tr!("event-skill-failed", skill = self::skill(skill));
+            (title, vec![input, error])
+        }
         Event::ApprovalRequested { skill, input } => {
-            (format!("{skill} : accord demandé"), vec![input])
+            let title = tr!("event-approval-requested", skill = self::skill(skill));
+            (title, vec![input])
         }
-        Event::ApprovalGranted { skill, .. } => (format!("{skill} : accord donné"), vec![]),
+        Event::ApprovalGranted { skill, .. } => {
+            let title = tr!("event-approval-granted", skill = self::skill(skill));
+            (title, vec![])
+        }
         Event::ApprovalDenied { skill, reason, .. } => {
-            (format!("{skill} : accord refusé"), vec![reason])
+            let title = tr!("event-approval-denied", skill = self::skill(skill));
+            (title, vec![reason])
         }
-        Event::HumanAsked { question } => ("Question posée".into(), vec![question]),
-        Event::HumanAnswered { answer, .. } => ("Réponse reçue".into(), vec![answer]),
-        Event::HumanSaid { text, .. } => ("Ton message".into(), vec![text]),
-        Event::AgentSaid { text, .. } => ("Message de l'agent".into(), vec![text]),
-        Event::NoteSaved { title, text } => (format!("Note écrite : {title}"), vec![text]),
-        Event::NoteDeleted { title } => (format!("Note supprimée : {title}"), vec![]),
-        Event::NoteRejected { title, error } => (format!("Note refusée : {title}"), vec![error]),
-        Event::BrainFailed { error } => ("Le LLM a échoué".into(), vec![error]),
-        Event::StepLimitReached => ("Trop d'actions d'affilée : pause forcée".into(), vec![]),
-        Event::Slept { until } => (format!("S'endort jusqu'au {}", time(*until)), vec![]),
-        Event::Idled => ("Attend un message".into(), vec![]),
-        Event::Completed { summary } => ("Mission terminée".into(), vec![summary]),
+        Event::HumanAsked { question } => (tr!("event-asked"), vec![question]),
+        Event::HumanAnswered { answer, .. } => (tr!("event-answered"), vec![answer]),
+        Event::HumanSaid { text, .. } => (tr!("event-human-said"), vec![text]),
+        Event::Requested { text } => (tr!("event-requested"), vec![text]),
+        Event::MissionReported {
+            objective, report, ..
+        } => {
+            let mission = mission(objective);
+            match report {
+                Report::Said { text } => (mission, vec![text]),
+                Report::Asked { question } => (mission, vec![question]),
+                Report::NeedsApproval { skill } => {
+                    let skill = self::skill(skill);
+                    let title = tr!("event-mission-approval", mission = mission, skill = skill);
+                    (title, vec![])
+                }
+                Report::Completed { summary } => {
+                    let title = tr!("event-mission-completed", mission = mission);
+                    (title, vec![summary])
+                }
+                Report::OutOfBudget { until } => {
+                    let budget = out_of_budget(*until);
+                    let title = tr!("event-mission-budget", mission = mission, budget = budget);
+                    (title, vec![])
+                }
+            }
+        }
+        Event::AgentSaid { text, .. } => (tr!("event-agent-said"), vec![text]),
+        Event::NoteSaved { title, text } => {
+            (tr!("event-note-saved", title = title.as_str()), vec![text])
+        }
+        Event::NoteDeleted { title } => (tr!("event-note-deleted", title = title.as_str()), vec![]),
+        Event::NoteRejected { title, error } => (
+            tr!("event-note-rejected", title = title.as_str()),
+            vec![error],
+        ),
+        Event::BrainFailed { error } => (tr!("event-brain-failed"), vec![error]),
+        Event::StepLimitReached => (tr!("event-step-limit"), vec![]),
+        Event::OutOfBudget { until } => (out_of_budget(*until), vec![]),
+        Event::Slept { until } => (tr!("event-slept", time = time(*until)), vec![]),
+        Event::Idled => (tr!("event-idled"), vec![]),
+        Event::Assigned { colleague } => (tr!("event-assigned", name = colleague.as_str()), vec![]),
+        Event::Unassigned => (tr!("event-unassigned"), vec![]),
+        Event::Redefined { objective } => (tr!("event-redefined"), vec![objective]),
+        Event::Completed { summary } => (tr!("event-completed"), vec![summary]),
     }
 }
 
-pub fn author(author: Author) -> &'static str {
-    match author {
-        Author::Agent => "l'agent",
-        Author::Human => "toi",
+/// What the agent did, for someone who does not know its skills. The journal has
+/// the details.
+pub fn activity(event: &Event) -> String {
+    match event {
+        // Working is the usual case.
+        Event::SkillSucceeded { skill, .. } => self::skill(skill),
+        _ => self::event(event).0,
+    }
+}
+
+/// Those that are not known here keep their name.
+fn skill(name: &str) -> String {
+    tr!("skill", name = name)
+}
+
+/// Names a mission in a few words.
+pub fn mission(objective: &str) -> String {
+    tr!("mission-named", objective = shortened(objective))
+}
+
+fn shortened(objective: &str) -> String {
+    const MAX: usize = 50;
+    let line = objective.lines().next().unwrap_or_default();
+    match line.char_indices().nth(MAX) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line.into(),
+    }
+}
+
+/// What a mission says in the channel of its colleague.
+pub fn report(report: &Report) -> String {
+    match report {
+        Report::Said { text } => text.clone(),
+        Report::Asked { question } => question.clone(),
+        Report::NeedsApproval { skill } => tr!("report-approval", skill = self::skill(skill)),
+        Report::Completed { summary } => tr!("report-completed", summary = summary.as_str()),
+        Report::OutOfBudget { until } => tr!("report-budget", time = time(*until)),
     }
 }
 
 pub fn error(error: &Error) -> String {
     match error {
-        Error::InvalidAddress(_) => "L'adresse de l'API est invalide.".into(),
-        Error::Unreachable(_) => "L'API ne répond pas. Est-elle lancée ?".into(),
-        Error::Unauthorized => "L'API refuse le jeton : vérifie API_TOKEN.".into(),
-        Error::Refused { message, .. } => format!("L'API a refusé : {message}"),
-        Error::InvalidResponse(_) => {
-            "Réponse incomprise : l'app et l'API n'ont peut-être pas la même version.".into()
+        Error::InvalidAddress(_) => tr!("error-invalid-address"),
+        Error::Unreachable(_) => tr!("error-unreachable"),
+        Error::Unauthorized => tr!("error-unauthorized"),
+        Error::Plugin(reason) => {
+            let language = crate::i18n::language().code();
+            tr!("error-plugin", reason = reason.get(language))
+        }
+        Error::Refused { code, message } => refused(code, message),
+        Error::InvalidResponse(_) => tr!("error-invalid-response"),
+    }
+}
+
+/// `message` is only shown if `code` is not known.
+fn refused(code: &str, message: &str) -> String {
+    tr!("error-refused", code = code, message = message)
+}
+
+fn out_of_budget(until: Timestamp) -> String {
+    tr!("out-of-budget", time = time(until))
+}
+
+/// Dollars, from millionths.
+pub fn money(micros: u64) -> String {
+    match micros {
+        1..10_000 => tr!("money-tiny"),
+        _ => tr!("money", amount = amount(micros)),
+    }
+}
+
+/// Same as [`money`], as it is typed.
+pub fn amount(micros: u64) -> String {
+    let cents = micros.saturating_add(5_000) / 10_000;
+    let separator = tr!("decimal-separator");
+    format!("{}{separator}{:02}", cents / 100, cents % 100)
+}
+
+/// Reads dollars, as millionths. `None` if this is not an amount.
+pub fn parse_amount(text: &str) -> Option<u64> {
+    let text = text.trim_matches(['$', ' ']);
+    let (dollars, cents) = text.split_once([',', '.']).unwrap_or((text, ""));
+    let is_number = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if dollars.is_empty() || !is_number(dollars) || !is_number(cents) || cents.len() > 2 {
+        return None;
+    }
+    let cents: u64 = format!("{cents:0<2}").parse().ok()?;
+    let dollars: u64 = dollars.parse().ok()?;
+    dollars.checked_mul(1_000_000)?.checked_add(cents * 10_000)
+}
+
+pub fn requests(spent: &Spent) -> String {
+    tr!("requests", count = spent.requests)
+}
+
+/// The settings of the server, each with its name.
+pub fn setup(administration: &Administration) -> [(String, String); 5] {
+    let setup = &administration.setup;
+    let price = match setup.price {
+        Some(price) => tr!(
+            "setup-price-value",
+            input = money(price.input),
+            output = money(price.output)
+        ),
+        None => tr!("setup-price-unknown"),
+    };
+    let sites = match setup.web_sites.as_slice() {
+        [] => tr!("setup-sites-none"),
+        sites => sites.join(", "),
+    };
+    let model = format!("{} ({})", setup.model, setup.provider);
+    let mail = setup.mail.clone();
+    [
+        (tr!("setup-model"), model),
+        (tr!("setup-price"), price),
+        (tr!("setup-sites"), sites),
+        (
+            tr!("setup-mail"),
+            mail.unwrap_or_else(|| tr!("setup-mail-none")),
+        ),
+        (tr!("setup-version"), administration.version.clone()),
+    ]
+}
+
+/// Why an API can't be used.
+pub fn connection(error: &Error, address: &str) -> String {
+    match error {
+        Error::InvalidAddress(_) => tr!("connection-invalid-address"),
+        Error::Unreachable(_) if address.starts_with("https://") => {
+            tr!("connection-unreachable", address = address)
+        }
+        Error::Unreachable(_) => tr!("connection-unreachable-local", address = address),
+        Error::Unauthorized => tr!("connection-unauthorized"),
+        Error::Refused { .. } | Error::Plugin(_) => self::error(error),
+        Error::InvalidResponse(_) => tr!("connection-invalid-response", address = address),
+    }
+}
+
+/// Who wrote a note of a colleague, and when.
+pub fn remembered(note: &Note, name: &str) -> String {
+    let time = time(note.updated_at);
+    match note.author {
+        Author::Agent => tr!("noted-by", name = name, time = time),
+        Author::Human => tr!("noted-by-you", time = time),
+    }
+}
+
+/// Who wrote a note of a mission.
+pub fn author(author: Author) -> String {
+    match author {
+        Author::Agent => tr!("note-author-agent"),
+        Author::Human => tr!("note-author-human"),
+    }
+}
+
+/// What the colleague of this name asks to approve: a title, and exactly what it is
+/// about. `objective` finds the one of a mission.
+pub fn approval<'a>(
+    name: Option<&str>,
+    skill: &str,
+    input: &'a str,
+    objective: impl Fn(Uuid) -> Option<&'a str>,
+) -> (String, &'a str) {
+    let name = name.map_or_else(|| tr!("a-colleague"), str::to_owned);
+    let input = input.trim();
+    let (id, text) = input.split_once('\n').unwrap_or((input, ""));
+    let known = id.trim().parse().ok().and_then(objective);
+    match (skill, known) {
+        ("change_mission", Some(old)) => {
+            let old = shortened(old);
+            let title = tr!("approval-change-mission", name = name, mission = old);
+            (title, text.trim())
+        }
+        ("resume_mission", Some(objective)) => {
+            (tr!("approval-resume-mission", name = name), objective)
+        }
+        ("cancel_mission", Some(objective)) => {
+            (tr!("approval-cancel-mission", name = name), objective)
+        }
+        _ => (tr!("approval", name = name, skill = skill), input),
+    }
+}
+
+pub fn hour(at: Timestamp) -> String {
+    formatted(at, &tr!("hour-format"))
+}
+
+pub fn time(at: Timestamp) -> String {
+    formatted(at, &tr!("time-format"))
+}
+
+/// The time where the human is.
+fn formatted(at: Timestamp, format: &str) -> String {
+    let at = at.to_zoned_datetime(TimeZone::system());
+    // The format comes from a translation.
+    jiff::fmt::strtime::format(format, &at).unwrap_or_else(|_| at.to_string())
+}
+
+/// Names a day, seen from `today`.
+pub fn day(day: Date, today: Date) -> String {
+    if day == today {
+        return tr!("today");
+    }
+    if day.tomorrow().is_ok_and(|next| next == today) {
+        return tr!("yesterday");
+    }
+    let weekday = tr!("weekday", day = day.weekday().to_monday_one_offset());
+    let month = tr!("month", month = day.month());
+    let date = tr!("date", weekday = weekday, day = day.day(), month = month);
+    match day.year() == today.year() {
+        true => date,
+        false => tr!("date-with-year", date = date, year = day.year()),
+    }
+}
+
+/// The name of a colleague, even if it is not known.
+pub fn name(name: Option<&str>) -> String {
+    name.map_or_else(|| tr!("colleague"), str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+    use crate::i18n::{Language, choose};
+
+    /// Tests have their own language, English unless told otherwise.
+    fn in_french() {
+        choose(Some(Language::French)).unwrap();
+    }
+
+    #[test]
+    fn missions_to_approve_are_named() {
+        let id = Uuid::new_v4();
+        let ask = |skill, input: &str| {
+            let find = |other| (other == id).then_some("Trie les photos");
+            let (title, text) = approval(Some("Ada"), skill, input, find);
+            format!("{title}|{text}")
+        };
+        let created = ask("create_mission", "Lis\nles actus");
+        assert!(created.starts_with("Ada suggests this new mission:"));
+        assert!(created.ends_with("|Lis\nles actus"));
+        let changed = ask("change_mission", &format!("{id}\nTrie\nles mails"));
+        assert!(changed.contains("Trie les photos\""));
+        assert!(changed.ends_with("|Trie\nles mails"));
+        assert!(ask("cancel_mission", &id.to_string()).ends_with("|Trie les photos"));
+        // Nothing is hidden when the mission is not known.
+        let unknown = Uuid::new_v4().to_string();
+        assert!(ask("cancel_mission", &unknown).ends_with(&format!("|{unknown}")));
+        let mail = ask("send_mail", "To: a\nb");
+        let other = ask("a_new_skill", "data");
+        assert!(other.contains("a_new_skill") && other.ends_with("|data"));
+        assert!(mail.starts_with("Ada asks to send this email:") && mail.ends_with("|To: a\nb"));
+    }
+
+    #[test]
+    fn days_are_named_from_today() {
+        let today = date(2027, 1, 2);
+        assert_eq!(day(today, today), "Today");
+        assert_eq!(
+            day(date(2026, 12, 23), today),
+            "Wednesday, December 23, 2026"
+        );
+        in_french();
+        assert_eq!(day(today, today), "Aujourd'hui");
+        assert_eq!(day(date(2027, 1, 1), today), "Hier");
+        assert_eq!(day(date(2026, 12, 23), today), "Mercredi 23 décembre 2026");
+        assert_eq!(
+            day(date(2027, 1, 1), date(2027, 3, 1)),
+            "Vendredi 1er janvier"
+        );
+    }
+
+    #[test]
+    fn amounts_are_read_as_they_are_written() {
+        assert_eq!(money(12_345_678), "$12.35");
+        assert_eq!(parse_amount("$2.50"), Some(2_500_000));
+        assert_eq!(parse_amount(&amount(2_500_000)), Some(2_500_000));
+        in_french();
+        assert_eq!(money(0), "0,00 $");
+        assert_eq!(money(9_999), "moins de 0,01 $");
+        assert_eq!(money(12_345_678), "12,35 $");
+        for (text, expected) in [
+            ("5", 5_000_000),
+            ("2,5", 2_500_000),
+            ("0.05 $", 50_000),
+            ("0", 0),
+        ] {
+            assert_eq!(parse_amount(text), Some(expected), "{text}");
+        }
+        assert_eq!(parse_amount(&amount(2_500_000)), Some(2_500_000));
+        for text in [
+            "",
+            "-1",
+            "1,234",
+            "un",
+            "1 000",
+            ",5",
+            "99999999999999999999",
+        ] {
+            assert_eq!(parse_amount(text), None, "{text}");
         }
     }
-}
 
-pub fn missions_link(waiting: usize) -> String {
-    match waiting {
-        0 => "Missions".into(),
-        _ => format!("Missions ({waiting})"),
+    #[test]
+    fn times_follow_the_language() {
+        let at: Timestamp = "2026-07-04T12:00:00Z".parse().unwrap();
+        assert!(time(at).contains(", 2026 at "), "{}", time(at));
+        in_french();
+        assert!(time(at).contains("/07/2026 à "), "{}", time(at));
     }
-}
 
-pub const WRITE: &str = "Écris un message (Maj + Entrée pour aller à la ligne)";
-
-pub fn approval(skill: &str) -> String {
-    format!("L'agent veut utiliser {skill} avec exactement ceci :")
-}
-
-/// Without the date if it is today.
-pub fn short_time(at: Timestamp) -> String {
-    let local = |time: Timestamp| time.to_zoned_datetime(TimeZone::system());
-    if local(at).date() == local(Timestamp::now()).date() {
-        local(at).strftime("%H:%M").to_string()
-    } else {
-        time(at)
+    #[test]
+    fn refusals_are_translated() {
+        let refused = |code: &str| {
+            error(&Error::Refused {
+                code: code.into(),
+                message: "details".into(),
+            })
+        };
+        assert_eq!(refused("mission_over"), "This mission is over.");
+        assert!(refused("a_new_one").ends_with("details"));
     }
-}
-
-pub fn time(time: Timestamp) -> String {
-    let time = time.to_zoned_datetime(TimeZone::system());
-    time.strftime("%d/%m/%Y à %H:%M").to_string()
 }

@@ -19,7 +19,7 @@ pub(crate) fn split_start(input: &str) -> Result<(&str, usize), BoxError> {
         "" => 0,
         start => start
             .parse()
-            .map_err(|_| "the second line must be the number of a character")?,
+            .map_err(|_| "the first line must be what to read, and the second one only the number of a character")?,
     };
     Ok((target, start))
 }

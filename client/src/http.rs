@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
@@ -5,8 +6,9 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use protocol::{
-    Action, Colleague, Delivery, ErrorBody, GeneralChannel, GeneralMessage, JournalPage, Mission,
-    NewColleague, NewMessage, NewMission, Note, ReadMark, Update,
+    Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody, GeneralChannel,
+    GeneralMessage, Instructions, JournalPage, Mission, NewColleague, NewMessage, NewMission, Note,
+    PluginTest, PluginValues, ReadMark, Text, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -14,11 +16,15 @@ use ureq::Body;
 use ureq::http::{Response, StatusCode};
 use uuid::Uuid;
 
-use crate::{Api, Error, Updates};
+use crate::{Api, Error, Updates, check_domain};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Acting on a busy agent waits for the end of its current step.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// Updates stop after this, and have to be asked again: a connection lost while
+/// the computer slept is not noticed otherwise.
+const UPDATES_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A running API.
 #[derive(Clone)]
@@ -38,21 +44,15 @@ impl fmt::Debug for Http {
 }
 
 impl Http {
-    /// The API listening at `address`, such as `127.0.0.1:3000`. This does not
-    /// connect to it.
+    /// The API at `address`: `https://collegue.example.com`, or `127.0.0.1:3000`
+    /// on this machine. This does not connect to it.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidAddress`] unless it is on this machine: as nothing is
-    /// encrypted, the token would be readable on a network.
+    /// [`Error::InvalidAddress`] if it is elsewhere without `https://`: the token
+    /// would be readable on the network.
     pub fn new(address: &str, token: &str) -> Result<Self, Error> {
-        let address: SocketAddr = address
-            .parse()
-            .map_err(|_| Error::InvalidAddress(address.into()))?;
-        if !address.ip().is_loopback() {
-            return Err(Error::InvalidAddress(format!("{address} is not local")));
-        }
-
+        let origin = origin(address)?;
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(Some(TIMEOUT))
@@ -63,9 +63,31 @@ impl Http {
             .build();
         Ok(Self {
             agent: config.into(),
-            base: format!("http://{address}/v1"),
+            base: format!("{origin}/v1"),
             authorization: format!("Bearer {token}"),
         })
+    }
+
+    /// Checks that the API answers and accepts the token, without waiting for long.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub fn check(&self) -> Result<(), Error> {
+        let request = self
+            .agent
+            .get(format!("{}/general", self.base))
+            .header("authorization", &self.authorization)
+            .config()
+            .timeout_global(Some(CHECK_TIMEOUT))
+            .build();
+        read::<GeneralChannel>(request.call()).map(drop)
+    }
+
+    /// Where a trusted site is changed.
+    fn site(&self, domain: &str) -> Result<String, Error> {
+        check_domain(domain)?;
+        Ok(format!("{}/sites/{domain}", self.base))
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -83,6 +105,35 @@ impl Http {
             .header("authorization", &self.authorization);
         read(request.send_json(body))
     }
+
+    fn put<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, Error> {
+        let request = self
+            .agent
+            .put(format!("{}{path}", self.base))
+            .header("authorization", &self.authorization);
+        read(request.send_json(body))
+    }
+}
+
+/// Checks where the token would be sent.
+fn origin(address: &str) -> Result<String, Error> {
+    let invalid = |reason: &str| Error::InvalidAddress(format!("{address:?} {reason}"));
+    if let Some(host) = address.strip_prefix("https://") {
+        let host = host.strip_suffix('/').unwrap_or(host);
+        // Nothing but a domain or an IP address, and maybe a port.
+        let is_host = |c: char| c.is_ascii_alphanumeric() || "-.:[]".contains(c);
+        if host.is_empty() || !host.chars().all(is_host) {
+            return Err(invalid("is not like https://collegue.example.com"));
+        }
+        return Ok(format!("https://{host}"));
+    }
+    let local: SocketAddr = address
+        .parse()
+        .map_err(|_| invalid("is neither like 127.0.0.1:3000 nor https://"))?;
+    if !local.ip().is_loopback() {
+        return Err(invalid("is not on this machine: use https://"));
+    }
+    Ok(format!("http://{local}"))
 }
 
 /// Reads the error of a response that is not a success.
@@ -93,8 +144,15 @@ fn check(response: Result<Response<Body>, ureq::Error>) -> Result<Response<Body>
         return Err(Error::Unauthorized);
     }
     if !status.is_success() {
-        let ErrorBody { code, message } = json(&mut response)?;
-        return Err(Error::Refused { code, message });
+        let ErrorBody {
+            code,
+            message,
+            text,
+        } = json(&mut response)?;
+        return Err(match text {
+            Some(text) => Error::Plugin(text),
+            None => Error::Refused { code, message },
+        });
     }
     Ok(response)
 }
@@ -115,9 +173,26 @@ impl Api for Http {
         self.get("/colleagues")
     }
 
-    fn create_colleague(&self, name: &str) -> Result<Colleague, Error> {
-        let name = name.into();
-        self.post("/colleagues", &NewColleague { name })
+    fn create_colleague(&self, name: &str, instructions: &str) -> Result<Colleague, Error> {
+        let new = NewColleague {
+            name: name.into(),
+            instructions: instructions.into(),
+        };
+        self.post("/colleagues", &new)
+    }
+
+    fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error> {
+        let instructions = instructions.into();
+        let path = format!("/colleagues/{id}/instructions");
+        self.put(&path, &Instructions { instructions })
+    }
+
+    fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(format!("{}/colleagues/{id}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
     }
 
     fn missions(&self) -> Result<Vec<Mission>, Error> {
@@ -134,6 +209,13 @@ impl Api for Http {
             objective: objective.into(),
         };
         self.post("/missions", &new)
+    }
+
+    fn assign(&self, id: Uuid, colleague: Option<Uuid>) -> Result<Mission, Error> {
+        let assignment = Assignment {
+            colleague_id: colleague,
+        };
+        self.put(&format!("/missions/{id}/colleague"), &assignment)
     }
 
     fn journal(&self, id: Uuid, from: usize) -> Result<JournalPage, Error> {
@@ -168,14 +250,62 @@ impl Api for Http {
         self.post("/general/messages", &NewMessage { text })
     }
 
+    fn administration(&self) -> Result<Administration, Error> {
+        self.get("/administration")
+    }
+
+    fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {
+        let path = format!("/colleagues/{colleague}/cap");
+        self.put::<Cap>(&path, &Cap { monthly }).map(drop)
+    }
+
+    fn trust_site(&self, domain: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .put(self.site(domain)?)
+            .header("authorization", &self.authorization);
+        check(request.send_empty()).map(drop)
+    }
+
+    fn distrust_site(&self, domain: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(self.site(domain)?)
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
+    }
+
+    fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
+        let values = values.clone();
+        let request = self
+            .agent
+            .put(format!("{}/plugins/{id}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.send_json(PluginValues { values })).map(drop)
+    }
+
+    fn remove_plugin(&self, id: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(format!("{}/plugins/{id}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
+    }
+
+    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error> {
+        let values = values.clone();
+        let test: PluginTest =
+            self.post(&format!("/plugins/{id}/test"), &PluginValues { values })?;
+        Ok(test.text)
+    }
+
     fn updates(&self) -> Result<Updates, Error> {
         let request = self
             .agent
             .get(format!("{}/updates", self.base))
             .header("authorization", &self.authorization)
-            // It lasts until the API stops.
             .config()
-            .timeout_global(None)
+            .timeout_global(Some(UPDATES_TIMEOUT))
             .build();
         let response = check(request.call())?;
         let lines = BufReader::new(response.into_body().into_reader()).lines();

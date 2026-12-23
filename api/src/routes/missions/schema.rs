@@ -2,7 +2,7 @@
 //! describes the parameters of the routes.
 
 use protocol::{
-    Action, Author, Channel, Entry, Event, JournalPage, Mission, MissionStatus, Note, State,
+    Action, Author, Channel, Entry, Event, JournalPage, Mission, MissionStatus, Note, Report, State,
 };
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -36,6 +36,7 @@ pub(in crate::routes) fn mission(view: &MissionView) -> Mission {
                 State::AwaitingAnswer { request, question }
             }
             engine::State::Idle => State::Idle,
+            engine::State::Unassigned => State::Unassigned,
             engine::State::Inactive(_) => State::Inactive,
         },
         running: view.running,
@@ -73,6 +74,7 @@ enum StateKind {
     AwaitingApproval,
     AwaitingAnswer,
     Idle,
+    Unassigned,
     Inactive,
 }
 
@@ -84,6 +86,7 @@ impl Filter {
             State::AwaitingApproval { .. } => StateKind::AwaitingApproval,
             State::AwaitingAnswer { .. } => StateKind::AwaitingAnswer,
             State::Idle => StateKind::Idle,
+            State::Unassigned => StateKind::Unassigned,
             State::Inactive => StateKind::Inactive,
         };
         self.status.is_none_or(|status| status == mission.status)
@@ -203,6 +206,16 @@ fn event(event: engine::Event) -> Event {
             text,
             channel: channel(from),
         },
+        E::Requested { text } => Event::Requested { text },
+        E::MissionReported {
+            mission,
+            objective,
+            report: from,
+        } => Event::MissionReported {
+            mission,
+            objective,
+            report: report(from),
+        },
         E::AgentSaid {
             text,
             channel: from,
@@ -215,11 +228,31 @@ fn event(event: engine::Event) -> Event {
         E::NoteRejected { title, error } => Event::NoteRejected { title, error },
         E::BrainFailed { error } => Event::BrainFailed { error },
         E::StepLimitReached => Event::StepLimitReached,
+        E::OutOfBudget { until } => Event::OutOfBudget {
+            until: timestamp(until),
+        },
         E::Slept { until } => Event::Slept {
             until: timestamp(until),
         },
         E::Idled => Event::Idled,
+        E::Assigned { colleague } => Event::Assigned { colleague },
+        E::Unassigned => Event::Unassigned,
+        E::Redefined { objective } => Event::Redefined { objective },
         E::Completed { summary } => Event::Completed { summary },
+    }
+}
+
+fn report(report: engine::Report) -> Report {
+    use engine::Report as R;
+
+    match report {
+        R::Said { text } => Report::Said { text },
+        R::Asked { question } => Report::Asked { question },
+        R::NeedsApproval { skill } => Report::NeedsApproval { skill },
+        R::Completed { summary } => Report::Completed { summary },
+        R::OutOfBudget { until } => Report::OutOfBudget {
+            until: timestamp(until),
+        },
     }
 }
 

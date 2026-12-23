@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2e38"/>
+      <stop offset="1" stop-color="#0c0d10"/>
+    </linearGradient>
+  </defs>
+  <!-- The margin is the one of the icons of macOS. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#back)"/>
+  <path d="M352 292 H672 A92 92 0 0 1 764 384 V560 A92 92 0 0 1 672 652 H500 L372 756 V652 H352 A92 92 0 0 1 260 560 V384 A92 92 0 0 1 352 292 Z" fill="#3f6eec"/>
+  <circle cx="392" cy="472" r="38" fill="#ffffff"/>
+  <circle cx="512" cy="472" r="38" fill="#ffffff"/>
+  <circle cx="632" cy="472" r="38" fill="#ffffff"/>
+</svg>

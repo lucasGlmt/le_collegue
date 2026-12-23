@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::http::{self, Client, invalid};
-use crate::{Llm, LlmError, Request, ToolCall};
+use crate::{Answer, Llm, LlmError, Request, ToolCall, Usage};
 
 /// OpenAI's Responses API.
 ///
@@ -49,12 +49,14 @@ impl OpenAi {
 }
 
 impl Llm for OpenAi {
-    fn call_tool(&mut self, request: &Request) -> Result<ToolCall, LlmError> {
-        parse(
-            &self
-                .client
-                .post("/responses", &body(&self.model, request))?,
-        )
+    fn call_tool(&mut self, request: &Request) -> Result<Answer, LlmError> {
+        let body = self
+            .client
+            .post("/responses", &body(&self.model, request))?;
+        Ok(Answer {
+            call: parse(&body),
+            usage: usage(&body),
+        })
     }
 }
 
@@ -99,6 +101,41 @@ enum Item {
     /// Reasoning, messages...
     #[serde(other)]
     Other,
+}
+
+/// What it consumed, whether the rest is usable or not.
+fn usage(body: &str) -> Usage {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Billed {
+        usage: Tokens,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Tokens {
+        /// All of them.
+        input_tokens: u64,
+        input_tokens_details: Details,
+        /// Including reasoning.
+        output_tokens: u64,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Details {
+        cached_tokens: u64,
+        cache_write_tokens: u64,
+    }
+
+    let Billed { usage } = http::usage(body);
+    let details = usage.input_tokens_details;
+    Usage {
+        input: usage
+            .input_tokens
+            .saturating_sub(details.cached_tokens + details.cache_write_tokens),
+        cached_input: details.cached_tokens,
+        cache_writes: details.cache_write_tokens,
+        output: usage.output_tokens,
+    }
 }
 
 fn parse(body: &str) -> Result<ToolCall, LlmError> {

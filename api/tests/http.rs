@@ -23,7 +23,7 @@ impl Client {
     fn new(script: Script) -> Self {
         let database = Database::new();
         Self {
-            router: api::router(database.start(script), Secret::new(TOKEN, 1).unwrap()),
+            router: api::router(database.start(script), Secret::new(TOKEN, 1).unwrap(), None),
             _database: database,
         }
     }
@@ -312,7 +312,11 @@ async fn openapi_describes_all_routes() {
     assert_eq!(
         routes,
         [
+            "delete /v1/colleagues/{id}",
+            "delete /v1/plugins/{id}",
+            "delete /v1/sites/{domain}",
             "get /health",
+            "get /v1/administration",
             "get /v1/colleagues",
             "get /v1/general",
             "get /v1/general/messages",
@@ -327,6 +331,12 @@ async fn openapi_describes_all_routes() {
             "post /v1/general/read",
             "post /v1/missions",
             "post /v1/missions/{id}/actions",
+            "post /v1/plugins/{id}/test",
+            "put /v1/colleagues/{id}/cap",
+            "put /v1/colleagues/{id}/instructions",
+            "put /v1/missions/{id}/colleague",
+            "put /v1/plugins/{id}",
+            "put /v1/sites/{domain}",
         ]
     );
     assert_references_exist(&openapi, &openapi);
@@ -411,4 +421,18 @@ async fn general_channel_is_written_and_read() {
     let (status, error) = client.post(path, json!({ "text": " " })).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(error["code"], "invalid_message");
+}
+
+#[tokio::test]
+async fn colleague_is_named_or_explicitly_nobody() {
+    let client = Client::new(sleep);
+    let mission = client.create_mission().await;
+    let path = format!("{mission}/colleague");
+    // Forgetting it must not take the mission away.
+    let (status, _) = client.send(request(Method::PUT, &path, "{}")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let nobody = r#"{"colleague_id":null}"#;
+    let (status, updated) = client.send(request(Method::PUT, &path, nobody)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["colleague_id"], Value::Null);
 }

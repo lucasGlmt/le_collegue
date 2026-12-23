@@ -18,7 +18,7 @@ pub fn notes(notes: &[Note], cx: &App) -> impl IntoElement + use<> {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("Écrite par {}", labels::author(note.author))),
+                        .child(labels::author(note.author)),
                 )
         })
         .collect();

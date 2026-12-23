@@ -44,10 +44,10 @@ pub mod mission;
 pub mod skill;
 pub mod snapshot;
 
-pub use brain::{Brain, Context, Decision};
-pub use colleague::{Colleague, ColleagueError};
+pub use brain::{Brain, Context, Decision, MissionBrief};
+pub use colleague::{Colleague, ColleagueError, MAX_INSTRUCTIONS};
 pub use engine::{Engine, EngineError, Limits, MAX_MESSAGE, State, check_message};
-pub use journal::{Channel, Entry, Event};
+pub use journal::{Channel, Entry, Event, Report};
 pub use memory::{Author, Memory, MemoryError, Note};
 pub use mission::{Mission, MissionError, MissionStatus};
 pub use skill::{Skill, SkillInfo};

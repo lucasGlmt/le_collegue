@@ -10,13 +10,14 @@ protocol = { path = "../protocol" }
 serde = "1.0.230"
 serde_json = "1.0.157"
 thiserror = "2.0.23"
-ureq = { version = "3.6.0", default-features = false, features = ["json"] }
+ureq = { version = "3.6.0", default-features = false, features = ["json", "rustls"] }
 uuid = { version = "1.30.0", features = ["v4"] }
 
 [dev-dependencies]
 api = { path = "../api" }
 axum = "0.8.9"
 engine = { path = "../engine" }
+plugins = { path = "../plugins" }
 server = { path = "../server" }
 store = { path = "../store" }
 tokio = { version = "1.55.0", features = ["net", "rt-multi-thread"] }

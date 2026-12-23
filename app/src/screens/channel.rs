@@ -1,24 +1,39 @@
 use std::sync::Arc;
 
 use client::Api;
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ListAlignment, ParentElement, Render, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, div, px,
+    Anchor, AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ListAlignment, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit_assets::IconName;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use protocol::{Action, Mission, MissionStatus, State};
+use uuid::Uuid;
 
-use crate::components::{error_alert, message, raw_text};
-use crate::labels;
+use crate::colleague_form::ColleagueForm;
+use crate::components::{
+    Arrival, Message, confirm, entrance, error_alert, message, presence, raw_text, toast,
+    toast_error, toast_warning, top_bar,
+};
+use crate::i18n::tr;
+use crate::memory_dialog::MemoryDialog;
 use crate::route::{Navigate, Route};
-use crate::state::{Line, Live, Missions, Place, Thread, Unsent};
+use crate::state::{Line, Live, Missions, Notice, Place, Thread, Unsent};
+use crate::{labels, site, theme as colors};
 
 /// A channel, where the human writes to one or all colleagues.
 pub struct ChannelScreen {
+    api: Arc<dyn Api>,
+    live: Entity<Live>,
     thread: Entity<Thread>,
     /// Knows the names of colleagues.
     missions: Entity<Missions>,
@@ -26,8 +41,13 @@ pub struct ChannelScreen {
     scroller: Entity<MessageScrollerState>,
     /// Those that `scroller` knows.
     lines: Vec<Line>,
+    /// For each line, when it came if the human could see it.
+    arrivals: Vec<Option<Arrival>>,
+    /// Whether the first messages were shown: the next ones are new.
+    is_ready: bool,
     /// Whether this screen is the current one.
     is_shown: bool,
+    is_deleting: bool,
 }
 
 impl EventEmitter<Navigate> for ChannelScreen {}
@@ -41,7 +61,7 @@ impl ChannelScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let thread = cx.new(|cx| Thread::new(api, live, place, cx));
+        let thread = cx.new(|cx| Thread::new(Arc::clone(&api), live, place, cx));
         cx.observe_in(&thread, window, |this, _, window, cx| {
             this.show_lines(cx);
             this.mark_read(window, cx);
@@ -57,13 +77,19 @@ impl ChannelScreen {
             });
         })
         .detach();
+        cx.subscribe_in(&thread, window, |_, _, notice, window, cx| match notice {
+            Notice::Failed(error) => toast_error(error, window, cx),
+            Notice::Trusted(site) => toast(tr!("trusted", site = site.as_str()), window, cx),
+            Notice::Unheard => toast_warning(tr!("unheard"), window, cx),
+        })
+        .detach();
         cx.observe(&missions, |_, _, cx| cx.notify()).detach();
 
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder(labels::WRITE)
+                .placeholder(tr!("write"))
         });
         cx.subscribe_in(&draft, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
@@ -76,12 +102,17 @@ impl ChannelScreen {
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
         Self {
+            api,
+            live: live.clone(),
             thread,
             missions,
             draft,
             scroller,
             lines: Vec::new(),
+            arrivals: Vec::new(),
+            is_ready: false,
             is_shown: false,
+            is_deleting: false,
         }
     }
 
@@ -93,9 +124,57 @@ impl ChannelScreen {
         self.mark_read(window, cx);
     }
 
+    /// Must be called when the language changes.
+    pub fn translate(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.update(cx, |draft, cx| {
+            draft.set_placeholder(tr!("write"), window, cx);
+        });
+    }
+
     /// Must be called when another screen replaces this one.
     pub fn leave(&mut self) {
         self.is_shown = false;
+    }
+
+    /// Asks to confirm, as this can't be undone.
+    fn confirm_deletion(&self, colleague: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let missions = self.missions.read(cx);
+        let name = missions.colleague_name(colleague);
+        let title = tr!("delete-question", name = labels::name(name));
+        let text = tr!("delete-help", missions = missions.count_ongoing(colleague));
+        let this = cx.weak_entity();
+        let delete = move |window: &mut Window, cx: &mut App| {
+            // Fails if the colleague was deleted elsewhere.
+            let _ = this.update(cx, |this, cx| this.delete(colleague, window, cx));
+        };
+        confirm(title, text, tr!("delete"), delete, window, cx);
+    }
+
+    /// The app then leaves this screen, as the colleague no longer exists.
+    fn delete(&mut self, colleague: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_deleting {
+            return;
+        }
+        self.is_deleting = true;
+        cx.notify();
+        let name = channel_name(self.thread.read(cx).place(), &self.missions, cx);
+        let deleted = self
+            .missions
+            .update(cx, |missions, cx| missions.delete_colleague(colleague, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = deleted.await;
+            // Fails if the window was closed.
+            let _ = cx.update(|window, cx| match &result {
+                Ok(()) => toast(tr!("colleague-deleted", name = name.as_str()), window, cx),
+                Err(error) => toast_error(error, window, cx),
+            });
+            // Fails if this is done.
+            let _ = this.update(cx, |this, cx| {
+                this.is_deleting = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Unless the human can't see messages.
@@ -117,10 +196,17 @@ impl ChannelScreen {
             .take_while(|(a, b)| a == b)
             .count();
         let (replaced, count) = (start..old.len() - end, new.len() - end - start);
+        let is_new = self.is_ready && end == 0;
+        self.is_ready |= self.thread.read(cx).is_loaded();
         if !replaced.is_empty() || count > 0 {
             self.scroller.update(cx, |scroller, cx| {
-                scroller.splice(replaced, count, cx);
+                scroller.splice(replaced.clone(), count, cx);
             });
+            // One that is now sent did not just come.
+            let kept: Vec<_> = self.arrivals[replaced.clone()].to_vec();
+            let added = std::iter::repeat_with(|| is_new.then(Arrival::now));
+            let arrivals: Vec<_> = kept.into_iter().chain(added).take(count).collect();
+            self.arrivals.splice(replaced, arrivals);
             self.lines = new;
         }
         cx.notify();
@@ -141,63 +227,135 @@ impl ChannelScreen {
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let thread = self.thread.read(cx);
         let place = thread.place();
-        let details = match (place, thread.mission()) {
-            (Place::General, _) => Some("Tous tes collègues, ou @Nom pour un seul".into()),
+        let details: Option<String> = match (place, thread.mission()) {
+            (Place::General, _) => Some(tr!("general-help")),
             (_, Some(mission)) if mission.status == MissionStatus::Paused => {
-                Some(labels::status(mission.status).into())
+                Some(labels::status(mission.status))
             }
             (_, mission) => mission.and_then(labels::state),
         };
-        let journal = match place {
-            Place::General => None,
-            Place::Private { conversation, .. } => Some(
-                Button::new("journal")
-                    .debug_selector(|| "journal".into())
-                    .ghost()
-                    .label("Journal et notes")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(Navigate(Route::Conversation {
-                            id: conversation,
-                            place,
-                        }));
-                    })),
-            ),
+        let details = match self.is_deleting {
+            true => Some(tr!("deleting")),
+            false => details,
         };
+        let presence = thread.mission().map(|mission| presence(mission, cx));
 
-        h_flex()
-            .flex_none()
-            .px_6()
-            .py_3()
-            .gap_4()
-            .justify_between()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_lg()
-                            .child(channel_name(place, &self.missions, cx)),
-                    )
-                    .children(details.map(|details: String| muted(details, cx))),
-            )
-            .children(journal)
+        top_bar(
+            h_flex()
+                .w_full()
+                .gap_4()
+                .justify_between()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(channel_name(place, &self.missions, cx)),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .children(presence)
+                                .children(details),
+                        ),
+                )
+                .children(self.actions(place, cx))
+                .into_any_element(),
+            cx,
+        )
+    }
+
+    /// What can be done with a colleague.
+    fn actions(&self, place: Place, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Place::Private {
+            colleague,
+            conversation,
+        } = place
+        else {
+            return None;
+        };
+        let this = cx.weak_entity();
+        // Builds an entry of the menu.
+        let item = move |name: &'static str,
+                         label: String,
+                         run: fn(&mut Self, Place, Uuid, Uuid, &mut Window, &mut Context<Self>)| {
+            let this = this.clone();
+            let shown = label.clone();
+            PopupMenuItem::element(move |_, cx| {
+                let entry = div().debug_selector(|| name.into()).child(shown.clone());
+                match name {
+                    "delete" => entry.text_color(cx.theme().danger),
+                    _ => entry,
+                }
+            })
+            .accessibility_label(label)
+            .on_click(move |_, window, cx| {
+                // Fails if the colleague was deleted elsewhere.
+                let _ = this.update(cx, |this, cx| {
+                    run(this, place, colleague, conversation, window, cx);
+                });
+            })
+        };
+        Some(
+            Button::new("actions")
+                .debug_selector(|| "actions".into())
+                .ghost()
+                .icon(IconName::Ellipsis)
+                .tooltip(tr!("actions"))
+                .disabled(self.is_deleting)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    menu.item(item(
+                        "configure",
+                        tr!("configure"),
+                        |this, _, id, _, window, cx| {
+                            let colleague = this.missions.read(cx).colleague(id).cloned();
+                            if colleague.is_some() {
+                                ColleagueForm::open(this.missions.clone(), colleague, window, cx);
+                            }
+                        },
+                    ))
+                    .item(item(
+                        "memory",
+                        tr!("memory"),
+                        |this, place, _, id, window, cx| {
+                            let name = channel_name(place, &this.missions, cx).to_string();
+                            let api = Arc::clone(&this.api);
+                            MemoryDialog::open(api, &this.live, id, name, window, cx);
+                        },
+                    ))
+                    .item(item("journal", tr!("journal"), |_, place, _, id, _, cx| {
+                        cx.emit(Navigate(Route::Conversation { id, place }));
+                    }))
+                    .separator()
+                    .item(item(
+                        "delete",
+                        tr!("delete-ask"),
+                        |this, _, id, _, window, cx| {
+                            this.confirm_deletion(id, window, cx);
+                        },
+                    ))
+                }),
+        )
     }
 
     fn messages(&self, cx: &Context<Self>) -> AnyElement {
         let thread = self.thread.read(cx);
         if self.lines.is_empty() {
             let text = match thread.is_loaded() {
-                true => "Aucun message pour l'instant.",
+                true => tr!("no-message"),
                 // The error says enough.
-                false if thread.error().is_some() => "",
-                false => "Chargement…",
+                false if thread.error().is_some() => String::new(),
+                false => tr!("loading"),
             };
             return div()
                 .flex_1()
                 .p_6()
-                .child(muted(text.into(), cx))
+                .child(muted(text, cx))
                 .into_any_element();
         }
 
@@ -205,31 +363,119 @@ impl ChannelScreen {
         MessageScroller::new("messages", self.scroller.clone(), move |index, _, cx| {
             let line = this
                 .upgrade()
-                .and_then(|this| this.read(cx).line(index, cx));
-            div().w_full().px_6().py_1().children(line)
+                .and_then(|entity| entity.read(cx).line(index, &this, cx));
+            div().w_full().children(line)
         })
-        .with_row_style(StyleRefinement::default().pb(px(4.0)))
-        .with_jump_button_label("Aller au dernier message")
+        .with_row_style(StyleRefinement::default().pb(px(0.0)))
+        .with_jump_button_label(tr!("last-message"))
         .flex_1()
         .min_h_0()
         .into_any_element()
     }
 
-    fn line(&self, index: usize, cx: &App) -> Option<AnyElement> {
-        Some(match self.lines.get(index)? {
+    /// A line, under the day if it is the first one of it.
+    fn line(&self, index: usize, this: &WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
+        let line = self.lines.get(index)?;
+        let previous = index.checked_sub(1).and_then(|index| self.lines.get(index));
+        let is_next = previous.is_some_and(|previous| follows(previous, line));
+        let day = day(line);
+        let separator = previous
+            .is_none_or(|previous| self::day(previous) != day)
+            .then(|| day_separator(labels::day(day, today()), cx));
+
+        let row = v_flex()
+            .w_full()
+            // The list adds as much, to be aligned with the text field.
+            .px_3()
+            .pt(px(if is_next { 4.0 } else { 16.0 }))
+            .when(index + 1 == self.lines.len(), |row| row.pb_4())
+            .children(separator)
+            .child(self.line_content(index, line, is_next, this, cx))
+            .into_any_element();
+        let arrival = self.arrivals.get(index).and_then(Option::as_ref);
+        Some(entrance(arrival, row, cx))
+    }
+
+    fn line_content(
+        &self,
+        index: usize,
+        line: &Line,
+        is_next: bool,
+        this: &WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let name =
+            |id| -> SharedString { labels::name(self.missions.read(cx).colleague_name(id)).into() };
+        let id = ("message", index).into();
+        match line {
+            Line::Report {
+                author,
+                at,
+                mission,
+                objective,
+                report,
+            } => {
+                let (this, mission) = (this.clone(), *mission);
+                let hover = theme.border;
+                let open = h_flex()
+                    .id(("mission", index))
+                    .debug_selector(move || format!("report-{index}"))
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .on_click(move |_, _, cx| {
+                        // Fails if the channel was closed.
+                        let _ = this.update(cx, |_, cx| {
+                            cx.emit(Navigate(Route::Mission(mission)));
+                        });
+                    })
+                    .child(Icon::new(IconName::ListTodo).xsmall())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(labels::mission(objective)),
+                    )
+                    .child(Icon::new(IconName::ChevronRight).xsmall());
+                let report = Message {
+                    id,
+                    author: Some(name(*author)),
+                    at: Some(*at),
+                    text: &labels::report(report),
+                    is_next,
+                    footer: Some(open.into_any_element()),
+                };
+                message(report, cx).into_any_element()
+            }
             Line::Message { author, at, text } => {
-                let author = author.map(|id| {
-                    let name = self.missions.read(cx).colleague_name(id);
-                    name.unwrap_or("Collègue").to_owned().into()
-                });
-                message(author, *at, text.clone().into(), cx).into_any_element()
+                let said = Message {
+                    id,
+                    author: author.map(name),
+                    at: *at,
+                    text,
+                    is_next,
+                    footer: None,
+                };
+                message(said, cx).into_any_element()
             }
-            Line::Activity(entry) => {
-                let title = labels::event(&entry.event).0;
-                let time = labels::short_time(entry.at);
-                muted(format!("{title} · {time}"), cx).into_any_element()
-            }
-        })
+            Line::Activity(entry) => h_flex()
+                .px_1()
+                .gap_2()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(div().size(px(4.0)).rounded_full().bg(theme.input))
+                .child(labels::activity(&entry.event))
+                .child(labels::hour(entry.at))
+                .into_any_element(),
+        }
     }
 
     /// What the agent wants to do, if it needs an approval.
@@ -243,7 +489,12 @@ impl ChannelScreen {
             return None;
         };
         let request = *request;
-        let button = |name: &'static str, label, action: Action| {
+        let missions = self.missions.read(cx);
+        let name = mission
+            .colleague_id
+            .and_then(|id| missions.colleague_name(id));
+        let (title, text) = labels::approval(name, skill, input, |id| missions.objective(id));
+        let button = |name: &'static str, label: String, action: Action| {
             Button::new(name)
                 .debug_selector(|| name.into())
                 .label(label)
@@ -253,10 +504,21 @@ impl ChannelScreen {
                     this.thread.update(cx, |thread, cx| thread.act(action, cx));
                 }))
         };
+        let trust = site::requested(skill, input).map(|site| {
+            Button::new("trust")
+                .debug_selector(|| "trust".into())
+                .label(tr!("trust", site = site.as_str()))
+                .disabled(self.thread.read(cx).is_acting())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let site = site.clone();
+                    this.thread
+                        .update(cx, |thread, cx| thread.trust(site, request, cx));
+                }))
+        });
         let approve = Action::Approve { request };
         let deny = Action::Deny {
             request,
-            reason: "refusé".into(),
+            reason: tr!("denied"),
         };
 
         Some(
@@ -266,55 +528,77 @@ impl ChannelScreen {
                 .gap_3()
                 .border_1()
                 .border_color(cx.theme().warning)
-                .rounded_md()
-                .child(labels::approval(skill))
+                .rounded(px(10.0))
+                .bg(colors::colleague_message())
+                .child(title)
                 .child(
                     div()
                         .id(("request", request))
                         .max_h(px(220.0))
                         .overflow_y_scroll()
-                        .child(raw_text(input.clone().into(), cx)),
+                        .child(raw_text(text.to_owned().into(), cx)),
                 )
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .gap_2()
-                        .child(button("approve", "Approuver", approve).primary())
-                        .child(button("deny", "Refuser", deny)),
+                        .child(button("approve", tr!("approve"), approve).primary())
+                        .children(trust)
+                        .child(button("deny", tr!("deny"), deny)),
                 ),
         )
     }
 
-    fn composer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn composer(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let is_empty = self.draft.read(cx).value().trim().is_empty();
-        h_flex()
-            .items_end()
-            .gap_2()
+        let theme = cx.theme();
+        let is_focused = self.draft.focus_handle(cx).is_focused(window);
+        v_flex()
+            .gap_1()
             .child(
-                div()
-                    .debug_selector(|| "draft".into())
-                    .flex_1()
-                    .min_w_0()
-                    .child(Textarea::new(&self.draft)),
+                h_flex()
+                    .items_end()
+                    .gap_2()
+                    .p(px(6.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(if is_focused { theme.ring } else { theme.input })
+                    .bg(colors::field())
+                    .child(
+                        div()
+                            .debug_selector(|| "draft".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(Textarea::new(&self.draft).appearance(false)),
+                    )
+                    .child(
+                        Button::new("send")
+                            .debug_selector(|| "send".into())
+                            .primary()
+                            .icon(IconName::ArrowUp)
+                            .tooltip(tr!("send"))
+                            .disabled(is_empty)
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    ),
             )
             .child(
-                Button::new("send")
-                    .debug_selector(|| "send".into())
-                    .primary()
-                    .label("Envoyer")
-                    .disabled(is_empty)
-                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr!("write-help")),
             )
     }
 }
 
 impl Render for ChannelScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let thread = self.thread.read(cx);
         let older = thread.has_older().then(|| {
             h_flex().flex_none().justify_center().pt_2().child(
                 Button::new("older")
                     .ghost()
-                    .label("Messages plus anciens")
+                    .label(tr!("older-messages"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.thread.update(cx, |thread, cx| thread.load_older(cx));
                     })),
@@ -323,13 +607,7 @@ impl Render for ChannelScreen {
         let is_paused = thread
             .mission()
             .is_some_and(|mission| mission.status == MissionStatus::Paused);
-        let notice = if thread.is_unheard() {
-            Some("Personne n'a reçu ce message : aucun collègue concerné n'est actif.")
-        } else if is_paused {
-            Some("En pause : tes messages seront lus à la reprise, depuis « Journal et notes ».")
-        } else {
-            None
-        };
+        let notice = is_paused.then(|| tr!("conversation-paused"));
 
         v_flex()
             .size_full()
@@ -341,26 +619,76 @@ impl Render for ChannelScreen {
                     .flex_none()
                     .px_6()
                     .pt_2()
-                    .pb_4()
+                    .pb_3()
                     .gap_3()
                     .children(thread.error().map(error_alert))
-                    .children(notice.map(|notice| muted(notice.into(), cx)))
+                    .children(notice.map(|notice| muted(notice, cx)))
                     .children(
                         thread
                             .mission()
                             .and_then(|mission| self.request(mission, cx)),
                     )
-                    .child(self.composer(cx)),
+                    .child(self.composer(window, cx)),
             )
     }
 }
 
+/// Whether `line` goes on with `previous`, soon after and from the same author.
+fn follows(previous: &Line, line: &Line) -> bool {
+    let of = |line: &Line| match line {
+        Line::Message { author, at, .. } => Some((*author, at.unwrap_or_else(Timestamp::now))),
+        Line::Report { author, at, .. } => Some((Some(*author), *at)),
+        Line::Activity(_) => None,
+    };
+    match (of(previous), of(line)) {
+        (Some((author, before)), Some((next, after))) => {
+            author == next
+                && day(previous) == day(line)
+                && after.duration_since(before) < SignedDuration::from_mins(5)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// When a line was written, where the human is.
+fn day(line: &Line) -> Date {
+    let at = match line {
+        Line::Message { at, .. } => at.unwrap_or_else(Timestamp::now),
+        Line::Report { at, .. } => *at,
+        Line::Activity(entry) => entry.at,
+    };
+    at.to_zoned_datetime(TimeZone::system()).date()
+}
+
+fn today() -> Date {
+    Timestamp::now()
+        .to_zoned_datetime(TimeZone::system())
+        .date()
+}
+
+fn day_separator(name: String, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let border = theme.border;
+    let line = move || div().flex_1().h(px(1.0)).bg(border);
+    h_flex()
+        .w_full()
+        .pb_4()
+        .gap_3()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(line())
+        .child(name)
+        .child(line())
+}
+
 fn channel_name(place: Place, missions: &Entity<Missions>, cx: &App) -> String {
     match place {
-        Place::General => "Général".into(),
+        Place::General => tr!("general"),
         Place::Private { colleague, .. } => {
             let name = missions.read(cx).colleague_name(colleague);
-            name.unwrap_or("Collègue").into()
+            labels::name(name)
         }
     }
 }
@@ -370,4 +698,53 @@ fn muted(text: String, cx: &App) -> impl IntoElement + use<> {
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use client::Demo;
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn only_new_messages_come_in(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let api: Arc<dyn Api> = Arc::new(Demo::new());
+        let live = cx.new(|_| Live::silent());
+        let missions = cx.new(|cx| Missions::new(Arc::clone(&api), &live, cx));
+        let (screen, cx) = cx.add_window_view(|window, cx| {
+            ChannelScreen::new(api, &live, missions, Place::General, window, cx)
+        });
+        cx.run_until_parked();
+        let known = screen.read_with(cx, |screen, _| {
+            assert!(screen.arrivals.iter().all(Option::is_none));
+            assert_eq!(screen.arrivals.len(), screen.lines.len());
+            screen.lines.len()
+        });
+
+        let thread = screen.read_with(cx, |screen, _| screen.thread.clone());
+        thread.update(cx, |thread, cx| thread.say("Du nouveau ?".into(), cx));
+        cx.run_until_parked();
+        screen.read_with(cx, |screen, _| {
+            assert!(screen.lines.len() > known);
+            assert_eq!(screen.arrivals.len(), screen.lines.len());
+            let (old, new) = screen.arrivals.split_at(known);
+            assert!(old.iter().all(Option::is_none) && new.iter().all(Option::is_some));
+        });
+    }
+
+    #[test]
+    fn messages_that_follow_each_other_are_grouped() {
+        let line = |author, minutes: i64| Line::Message {
+            author,
+            // Around noon, so that these are on the same day almost everywhere.
+            at: Some(Timestamp::from_second(1_800_014_400 + minutes * 60).unwrap()),
+            text: String::new(),
+        };
+        let ada = Some(Uuid::nil());
+        assert!(follows(&line(ada, 0), &line(ada, 4)));
+        assert!(!follows(&line(ada, 0), &line(ada, 6)));
+        assert!(!follows(&line(ada, 0), &line(None, 1)));
+    }
 }

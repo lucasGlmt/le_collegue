@@ -1,14 +1,21 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
-    Action, Author, Channel, Colleague, Delivery, Entry, Event, GeneralMessage, JournalPage,
-    Mission, MissionStatus, Note, State, Update,
+    Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
+    Entry, Event, GeneralMessage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
+    MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price, Report, SettingKind, Setup,
+    Spent, State, Text, Update,
 };
 use uuid::Uuid;
 
-use crate::{Api, Error, Updates};
+use crate::{Api, Error, Updates, check_domain};
+
+/// How many days of spending are detailed.
+const DAYS: i32 = 30;
 
 const PAGE: usize = 50;
 const MAX_MESSAGE: usize = 4_000;
@@ -24,6 +31,11 @@ struct World {
     missions: Vec<Simulated>,
     general: Vec<GeneralMessage>,
     general_read: Timestamp,
+    /// The last ones, today being the last.
+    days: Vec<Spent>,
+    sites: BTreeSet<String>,
+    /// Whether the settings of the plugin are filled in.
+    is_plugged: bool,
     watchers: Vec<Sender<Update>>,
 }
 
@@ -31,8 +43,12 @@ struct World {
 struct Member {
     id: Uuid,
     name: String,
+    instructions: String,
     conversation: Simulated,
     read: Timestamp,
+    /// Since the start of the month, its missions excluded.
+    spent: Spent,
+    cap: Option<u64>,
 }
 
 impl Member {
@@ -45,7 +61,7 @@ impl Member {
                     Event::AgentSaid {
                         channel: Channel::Private,
                         ..
-                    }
+                    } | Event::MissionReported { .. }
                 ) && entry.at > self.read
             })
             .count()
@@ -55,6 +71,7 @@ impl Member {
         Colleague {
             id: self.id,
             name: self.name.clone(),
+            instructions: self.instructions.clone(),
             unread: self.unread(),
             conversation: self.conversation.mission.clone(),
         }
@@ -65,8 +82,12 @@ impl Member {
 struct Simulated {
     mission: Mission,
     is_conversation: bool,
+    /// What it was doing when its colleague was taken away.
+    suspended: Option<State>,
     journal: Vec<Entry>,
     notes: Vec<Note>,
+    /// Since the start of the month.
+    spent: Spent,
 }
 
 impl Demo {
@@ -78,14 +99,34 @@ impl Demo {
     /// With missions in all situations.
     pub fn new() -> Self {
         let mut world = World::default();
-        let ada = world.add_colleague("Ada").id;
-        let marcel = world.add_colleague("Marcel").id;
-        world.add_colleague("Zoé");
+        let ada = world
+            .add_colleague(
+                "Ada",
+                "Tu es mon assistante. Réponds en deux phrases au plus, et vouvoie mes clients.",
+            )
+            .id;
+        let marcel = world
+            .add_colleague(
+                "Marcel",
+                "Tu es comptable. Vérifie chaque chiffre deux fois.",
+            )
+            .id;
+        let zoe = world.add_colleague("Zoé", "").id;
 
         world.announce("Bonjour à tous ! Qui peut préparer la réunion de jeudi ?");
         world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
 
         let conversation = &mut world.members[0].conversation;
+        conversation.note(
+            "Style des mails",
+            "Des mails courts, qui vont droit au but. Signer « Lucie ».",
+            Author::Agent,
+        );
+        conversation.note(
+            "Disponibilités",
+            "Jamais de rendez-vous avant 10 h ni le vendredi après-midi.",
+            Author::Human,
+        );
         conversation.hear(
             "Salut Ada, surveille mes mails et réponds pour jeudi",
             Channel::Private,
@@ -96,6 +137,9 @@ impl Demo {
             "send_mail",
             "To: zoe@example.com\nSubject: Re: Jeudi\n\nBonjour Zoé,\n\nJeudi à 10 h me convient.",
         );
+
+        let conversation = &mut world.members[2].conversation;
+        conversation.hear("Récupère les actualités", Channel::Private);
 
         let conversation = &mut world.members[1].conversation;
         conversation.hear("Tu as fini le bilan des ventes ?", Channel::Private);
@@ -120,9 +164,15 @@ impl Demo {
         let mission = world.add(marcel, "Prépare le bilan des ventes du trimestre");
         mission.start();
         mission.log(succeeded("list_files", "", "ventes-t3.csv\nventes-t4.csv"));
-        mission.ask("Dois-je comparer avec le même trimestre de l'an dernier ?");
+        let question = "Dois-je comparer avec le même trimestre de l'an dernier ?";
+        mission.ask(question);
+        let report = Report::Asked {
+            question: question.into(),
+        };
+        let event = mission.reported(report);
+        world.members[1].conversation.log(event);
 
-        let mission = world.add(ada, "Résume chaque matin l'actualité de Rust");
+        let mission = world.add(zoe, "Résume chaque matin l'actualité de Rust");
         mission.start();
         // Several pages of journal.
         for day in 1..=40 {
@@ -130,6 +180,16 @@ impl Demo {
             mission.log(succeeded("create_file", &format!("jour-{day}.md"), &output));
             mission.sleep();
         }
+        let event = mission.reported(Report::Said {
+            text: "À la une du [blog de Rust](https://blog.rust-lang.org) :\n\
+                   • **crates.io** : l'API `GET /crates` change le 1er février.\n\
+                   • **rustup** : la version *1.29.4* est sortie.\n\n\
+                   Pour l'installer :\n\n\
+                   ```\nrustup self update\n```\n\
+                   ![Logo](https://example.com/logo.png)"
+                .into(),
+        });
+        world.members[2].conversation.log(event);
 
         let mission = world.add(marcel, "Trie les factures du dossier");
         mission.start();
@@ -154,6 +214,32 @@ impl Demo {
         mission.set(MissionStatus::Completed, State::Inactive);
         mission.mission.running = false;
 
+        let mission = world.add(marcel, "Compare les offres de trois hébergeurs");
+        mission.start();
+        mission.log(succeeded("read_page", "https://example.com", "Offres 2027"));
+        mission.sleep();
+        mission.assign(None);
+
+        for (member, cost) in world.members.iter_mut().zip([412_000, 38_000, 96_000]) {
+            member.spent = spent(cost);
+        }
+        world.members[0].cap = Some(2_000_000);
+        world.members[2].cap = Some(500_000);
+        let costs = [230_000, 87_000, 371_000, 4_000, 12_000, 0, 55_000, 21_000];
+        for (mission, cost) in world.missions.iter_mut().zip(costs) {
+            mission.spent = spent(cost);
+        }
+        // Less at weekends, and more and more.
+        let today = ZonedDateTime::now().date();
+        world.days = (0..DAYS)
+            .map(|day| {
+                let date = today.saturating_sub((DAYS - 1 - day).days());
+                let is_weekend = date.weekday().to_monday_zero_offset() >= 5;
+                let cost = 18_000 + 1_300 * day.unsigned_abs() + 9_000 * (day.unsigned_abs() % 4);
+                spent(u64::from(if is_weekend { cost / 6 } else { cost }))
+            })
+            .collect();
+
         Self(Mutex::new(world))
     }
 
@@ -167,7 +253,7 @@ impl World {
         self.watchers.retain(|watcher| watcher.send(update).is_ok());
     }
 
-    fn add_colleague(&mut self, name: &str) -> Colleague {
+    fn add_colleague(&mut self, name: &str, instructions: &str) -> Colleague {
         let id = Uuid::new_v4();
         let objective = format!("Tu es {name}, un collègue de l'humain.");
         let mut conversation = Simulated::new(id, &objective);
@@ -176,8 +262,11 @@ impl World {
         let member = Member {
             id,
             name: name.into(),
+            instructions: instructions.into(),
             conversation,
             read: Timestamp::UNIX_EPOCH,
+            spent: Spent::default(),
+            cap: None,
         };
         let colleague = member.describe();
         self.members.push(member);
@@ -220,6 +309,13 @@ impl World {
         self.missions.last_mut().expect("it was just added")
     }
 
+    fn member(&mut self, id: Uuid) -> Result<&mut Member, Error> {
+        let mut members = self.members.iter_mut();
+        members
+            .find(|member| member.id == id)
+            .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))
+    }
+
     fn find(&mut self, id: Uuid) -> Result<&mut Simulated, Error> {
         let conversations = self.members.iter_mut().map(|m| &mut m.conversation);
         self.missions
@@ -235,7 +331,7 @@ impl Simulated {
         Self {
             mission: Mission {
                 id: Uuid::new_v4(),
-                colleague_id,
+                colleague_id: Some(colleague_id),
                 objective: objective.into(),
                 status: MissionStatus::Draft,
                 state: State::Inactive,
@@ -243,8 +339,10 @@ impl Simulated {
                 journal_len: 0,
             },
             is_conversation: false,
+            suspended: None,
             journal: Vec::new(),
             notes: Vec::new(),
+            spent: Spent::default(),
         }
     }
 
@@ -256,8 +354,23 @@ impl Simulated {
             channel,
         });
         if self.mission.status != MissionStatus::Active
-            || matches!(self.mission.state, State::AwaitingApproval { .. })
+            || matches!(
+                self.mission.state,
+                State::AwaitingApproval { .. } | State::Unassigned
+            )
         {
+            return None;
+        }
+        // Enough to try it: real agents understand any wording.
+        if self.is_conversation
+            && channel == Channel::Private
+            && text.to_lowercase().starts_with("chaque")
+        {
+            self.request_approval("create_mission", text);
+            return None;
+        }
+        if self.is_conversation && channel == Channel::Private && text.starts_with("https://") {
+            self.request_approval("read_web_page", text);
             return None;
         }
 
@@ -275,6 +388,15 @@ impl Simulated {
             text: text.into(),
             channel: Channel::Private,
         });
+    }
+
+    /// What the conversation of its colleague shows.
+    fn reported(&self, report: Report) -> Event {
+        Event::MissionReported {
+            mission: self.mission.id,
+            objective: self.mission.objective.clone(),
+            report,
+        }
     }
 
     fn idle(&mut self) {
@@ -306,6 +428,48 @@ impl Simulated {
 
     fn start(&mut self) {
         self.set(MissionStatus::Active, State::Ready);
+    }
+
+    fn is_over(&self) -> bool {
+        matches!(
+            self.mission.status,
+            MissionStatus::Completed | MissionStatus::Cancelled
+        )
+    }
+
+    /// Without a colleague, an active mission does nothing.
+    fn suspend(&mut self) {
+        if self.mission.colleague_id.is_none()
+            && self.mission.status == MissionStatus::Active
+            && self.mission.state != State::Unassigned
+        {
+            let state = mem::replace(&mut self.mission.state, State::Unassigned);
+            self.suspended = Some(state);
+        }
+    }
+
+    fn assign(&mut self, colleague: Option<(Uuid, String)>) {
+        let id = colleague.as_ref().map(|(id, _)| *id);
+        if id == self.mission.colleague_id {
+            return;
+        }
+        self.mission.colleague_id = id;
+        self.log(match colleague {
+            Some((_, colleague)) => Event::Assigned { colleague },
+            None => Event::Unassigned,
+        });
+
+        if self.mission.state == State::Unassigned {
+            self.mission.state = self.suspended.take().unwrap_or(State::Ready);
+        }
+        // It has to ask again.
+        if matches!(self.mission.state, State::AwaitingApproval { .. }) {
+            self.mission.state = State::Ready;
+        }
+        if id.is_some() && self.mission.state == State::Ready {
+            self.rest();
+        }
+        self.suspend();
     }
 
     fn sleep(&mut self) {
@@ -355,7 +519,9 @@ impl Simulated {
             (Action::Submit, S::Draft, state) => self.set(S::Pending, state),
             (Action::Activate, S::Pending, _) | (Action::Resume, S::Paused, _) => {
                 self.start();
-                self.rest();
+                if self.mission.colleague_id.is_some() {
+                    self.rest();
+                }
             }
             (Action::Pause, S::Active, _) => self.set(S::Paused, State::Inactive),
             (Action::Cancel, S::Completed | S::Cancelled, _) => {
@@ -436,7 +602,17 @@ impl Simulated {
                 return Err(refused("invalid_transition", message));
             }
         }
+        self.suspend();
         Ok(())
+    }
+}
+
+/// Made-up requests for a cost.
+fn spent(cost: u64) -> Spent {
+    Spent {
+        cost,
+        requests: cost.div_ceil(450),
+        unpriced: 0,
     }
 }
 
@@ -444,6 +620,16 @@ fn check_message(text: &str) -> Result<(), Error> {
     if text.trim().is_empty() || text.chars().count() > MAX_MESSAGE {
         let message = "a message must have between 1 and 4000 characters";
         return Err(refused("invalid_message", message));
+    }
+    Ok(())
+}
+
+fn check_instructions(instructions: &str) -> Result<(), Error> {
+    if instructions.chars().count() > MAX_INSTRUCTIONS {
+        return Err(refused(
+            "invalid_colleague",
+            "the instructions are too long",
+        ));
     }
     Ok(())
 }
@@ -468,14 +654,44 @@ impl Api for Demo {
         Ok(self.world().members.iter().map(Member::describe).collect())
     }
 
-    fn create_colleague(&self, name: &str) -> Result<Colleague, Error> {
+    fn create_colleague(&self, name: &str, instructions: &str) -> Result<Colleague, Error> {
         if name.trim().is_empty() {
             return Err(refused("invalid_colleague", "a colleague needs a name"));
         }
+        check_instructions(instructions)?;
         let mut world = self.world();
-        let colleague = world.add_colleague(name);
+        let colleague = world.add_colleague(name, instructions);
         world.publish(Update::Everything);
         Ok(colleague)
+    }
+
+    fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error> {
+        let mut world = self.world();
+        let member = world.member(id)?;
+        check_instructions(instructions)?;
+        member.instructions = instructions.into();
+        let colleague = member.describe();
+        world.publish(Update::Everything);
+        Ok(colleague)
+    }
+
+    fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {
+        let mut world = self.world();
+        world.member(id)?;
+        world.members.retain(|member| member.id != id);
+        world.general.retain(|message| message.author != Some(id));
+        for simulated in &mut world.missions {
+            if simulated.mission.colleague_id != Some(id) {
+                continue;
+            }
+            if simulated.is_over() {
+                simulated.mission.colleague_id = None;
+            } else {
+                simulated.assign(None);
+            }
+        }
+        world.publish(Update::Everything);
+        Ok(())
     }
 
     fn missions(&self) -> Result<Vec<Mission>, Error> {
@@ -489,17 +705,31 @@ impl Api for Demo {
 
     fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error> {
         let mut world = self.world();
-        if !world.members.iter().any(|c| c.id == colleague) {
-            return Err(refused(
-                "unknown_colleague",
-                "this colleague does not exist",
-            ));
-        }
+        world.member(colleague)?;
         if objective.trim().is_empty() {
             return Err(refused("invalid_mission", "a mission needs an objective"));
         }
         let mission = world.add(colleague, objective).mission.clone();
         world.publish(Update::Everything);
+        Ok(mission)
+    }
+
+    fn assign(&self, id: Uuid, colleague: Option<Uuid>) -> Result<Mission, Error> {
+        let mut world = self.world();
+        let colleague = colleague
+            .map(|id| world.member(id).map(|member| (id, member.name.clone())))
+            .transpose()?;
+        let simulated = world.find(id)?;
+        if simulated.is_conversation {
+            let message = "can't reassign a conversation";
+            return Err(refused("invalid_transition", message));
+        }
+        if simulated.is_over() {
+            return Err(refused("mission_over", "the mission is over"));
+        }
+        simulated.assign(colleague);
+        let mission = simulated.mission.clone();
+        world.publish(Update::Mission { id });
         Ok(mission)
     }
 
@@ -540,11 +770,7 @@ impl Api for Demo {
 
     fn mark_read(&self, colleague: Uuid, until: Timestamp) -> Result<(), Error> {
         let mut world = self.world();
-        let member = world
-            .members
-            .iter_mut()
-            .find(|member| member.id == colleague)
-            .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))?;
+        let member = world.member(colleague)?;
         member.read = member.read.max(until.min(Timestamp::now()));
         let id = member.conversation.mission.id;
         world.publish(Update::Mission { id });
@@ -559,6 +785,127 @@ impl Api for Demo {
         Ok(delivery)
     }
 
+    fn administration(&self) -> Result<Administration, Error> {
+        let world = self.world();
+        let mut month = Spent::default();
+        let mut add = |spent: Spent| {
+            month.cost += spent.cost;
+            month.requests += spent.requests;
+        };
+        let mut colleagues: Vec<_> = Vec::new();
+        for member in &world.members {
+            let mut spent = member.spent;
+            for mission in &world.missions {
+                if mission.mission.colleague_id == Some(member.id) {
+                    spent.cost += mission.spent.cost;
+                    spent.requests += mission.spent.requests;
+                }
+            }
+            add(spent);
+            colleagues.push(ColleagueSpending {
+                colleague_id: Some(member.id),
+                spent,
+                cap: member.cap,
+            });
+        }
+        let mut missions: Vec<_> = world
+            .missions
+            .iter()
+            .filter(|simulated| simulated.spent.requests > 0)
+            .map(|simulated| MissionSpending {
+                mission_id: simulated.mission.id,
+                objective: simulated.mission.objective.clone(),
+                spent: simulated.spent,
+            })
+            .collect();
+        missions.sort_by_key(|mission| std::cmp::Reverse(mission.spent.cost));
+
+        let today = ZonedDateTime::now().date();
+        let days = (0..DAYS)
+            .map(|day| DaySpending {
+                date: today.saturating_sub((DAYS - 1 - day).days()),
+                spent: usize::try_from(day)
+                    .ok()
+                    .and_then(|day| world.days.get(day).copied())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        Ok(Administration {
+            version: env!("CARGO_PKG_VERSION").into(),
+            sites: world.sites.iter().cloned().collect(),
+            plugins: vec![telegram(world.is_plugged)],
+            setup: Setup {
+                provider: "openai".into(),
+                model: "gpt-6-luna".into(),
+                price: Some(Price {
+                    input: 100_000,
+                    output: 500_000,
+                }),
+                web_sites: vec!["rust-lang.org".into(), "lemonde.fr".into()],
+                mail: Some("equipe@example.com".into()),
+            },
+            month,
+            days,
+            colleagues,
+            missions,
+        })
+    }
+
+    fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {
+        let mut world = self.world();
+        world.member(colleague)?.cap = monthly.map(|cap| cap.min(MAX_CAP));
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn trust_site(&self, domain: &str) -> Result<(), Error> {
+        check_domain(domain)?;
+        let mut world = self.world();
+        world.sites.insert(domain.to_lowercase());
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn distrust_site(&self, domain: &str) -> Result<(), Error> {
+        check_domain(domain)?;
+        let mut world = self.world();
+        world.sites.remove(&domain.to_lowercase());
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
+        check_settings(id, values)?;
+        let mut world = self.world();
+        world.is_plugged = true;
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn remove_plugin(&self, id: &str) -> Result<(), Error> {
+        check_plugin(id)?;
+        let mut world = self.world();
+        world.is_plugged = false;
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    /// Only a value with a colon, as real ones have, is accepted.
+    fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error> {
+        check_plugin(id)?;
+        if values.is_empty() && self.world().is_plugged {
+            return Ok(text("@demo_bot is responding.", "@demo_bot répond."));
+        }
+        check_settings(id, values)?;
+        if values.values().all(|value| value.contains(':')) {
+            return Ok(text("@demo_bot is responding.", "@demo_bot répond."));
+        }
+        Err(Error::Plugin(text(
+            "Telegram rejected the bot token",
+            "clé du bot refusée par Telegram",
+        )))
+    }
+
     fn updates(&self) -> Result<Updates, Error> {
         let (watcher, updates) = mpsc::channel();
         self.world().watchers.push(watcher);
@@ -568,11 +915,77 @@ impl Api for Demo {
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {
         let mut world = self.world();
         let simulated = world.find(id)?;
+        let before = simulated.mission.clone();
         simulated.act(action.clone())?;
         let mission = simulated.mission.clone();
+        if let (
+            Action::Approve { .. },
+            Some(colleague),
+            State::AwaitingApproval { skill, input, .. },
+        ) = (action, before.colleague_id, before.state)
+            && skill == "create_mission"
+        {
+            let created = world.add(colleague, &input);
+            created.start();
+            created.sleep();
+            world.publish(Update::Everything);
+        }
         world.publish(Update::Mission { id });
         Ok(mission)
     }
+}
+
+fn text(english: &str, french: &str) -> Text {
+    Text::untranslated(english).with("fr", french)
+}
+
+/// The only plugin.
+fn telegram(is_plugged: bool) -> Plugin {
+    Plugin {
+        id: "telegram".into(),
+        name: "Telegram".into(),
+        description: text(
+            "The General channel in a conversation with your bot.",
+            "Le canal Général dans une conversation avec votre bot.",
+        ),
+        hosts: vec!["api.telegram.org".into()],
+        settings: vec![PluginSetting {
+            key: "token".into(),
+            label: text("Bot token", "Clé du bot"),
+            help: text(
+                "Send /newbot to @BotFather on Telegram to get it.",
+                "Envoyez /newbot à @BotFather sur Telegram pour l'obtenir.",
+            ),
+            kind: SettingKind::Secret,
+        }],
+        status: if is_plugged {
+            PluginStatus::ToLink {
+                text: text(
+                    "Open @demo_bot and press Start",
+                    "Ouvrez @demo_bot et appuyez sur Démarrer",
+                ),
+                url: "https://t.me/demo_bot?start=demo".into(),
+            }
+        } else {
+            PluginStatus::Off
+        },
+    }
+}
+
+fn check_plugin(id: &str) -> Result<(), Error> {
+    match id {
+        "telegram" => Ok(()),
+        _ => Err(refused("unknown_plugin", "there is no such plugin")),
+    }
+}
+
+fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
+    check_plugin(id)?;
+    let token = values.get("token").map_or("", |token| token.trim());
+    if token.is_empty() || values.len() > 1 {
+        return Err(refused("invalid_settings", "invalid settings"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -584,7 +997,7 @@ mod tests {
         let demo = Demo::new();
         let marcel = demo.colleagues().unwrap()[1].clone();
         let start = (marcel.unread, demo.general_unread().unwrap());
-        assert_eq!(start, (2, 4));
+        assert_eq!(start, (3, 4));
         demo.mark_read(marcel.id, Timestamp::now()).unwrap();
         demo.mark_general_read(Timestamp::now()).unwrap();
         assert_eq!(demo.colleagues().unwrap()[1].unread, 0);

@@ -1,61 +1,89 @@
 //! The desktop app. See the README for how it is organised.
 
+// Without a console next to the window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app_view;
+mod cap_form;
+mod colleague_form;
 mod components;
+mod i18n;
 mod labels;
+mod login_form;
+mod memory_dialog;
+mod mission_form;
+mod plugin_form;
 mod route;
 mod screens;
+mod shell;
+mod site;
 mod state;
 mod theme;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use client::{Api, Demo, Http};
+use client::Demo;
 use gpui::{
-    App, AppContext, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
+    App, AppContext, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, TitleBar};
 
-use app_view::AppView;
-use state::Live;
+use i18n::{APP_NAME, tr};
+use shell::{Shell, Start};
+use state::{Credentials, connect};
 
 fn main() -> ExitCode {
-    match connect() {
-        Ok(api) => {
-            run(api);
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    // The demo must not change anything.
+    i18n::init(std::env::args().len() == 1);
+    match start() {
+        Ok(start) => {
+            run(start);
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("Erreur : {error}");
+            eprintln!("{}", tr!("startup-error", error = error.to_string()));
             ExitCode::FAILURE
         }
     }
 }
 
-/// The API of the settings, or a made-up one with `--demo`.
-fn connect() -> Result<Arc<dyn Api>, Box<dyn std::error::Error>> {
+/// A made-up API with `--demo`, the one of the environment if there is a token, or
+/// the one that the human gave.
+fn start() -> Result<Start, Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
-        Some("--demo") => return Ok(Arc::new(Demo::new())),
-        Some(other) => return Err(format!("argument inconnu : {other}").into()),
+        Some("--demo") => return Ok(Start::Ready(Arc::new(Demo::new()))),
+        Some(other) => return Err(tr!("unknown-argument", argument = other).into()),
         None => {}
     }
 
-    match dotenvy::dotenv() {
-        Err(error) if !error.not_found() => return Err(error.into()),
-        _ => {}
+    // An installed app must not depend on the folder it is started from.
+    if cfg!(debug_assertions) {
+        match dotenvy::dotenv() {
+            Err(error) if !error.not_found() => return Err(error.into()),
+            _ => {}
+        }
     }
     let variable = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let address = variable("API_ADDRESS").unwrap_or_else(|| "127.0.0.1:3000".into());
-    let token =
-        variable("API_TOKEN").ok_or("API_TOKEN manque dans .env (ou lance l'app avec --demo)")?;
-    Ok(Arc::new(Http::new(&address, &token)?))
+    Ok(match variable("API_TOKEN") {
+        Some(token) => Start::Settings(Credentials {
+            address: variable("API_URL")
+                .or_else(|| variable("API_ADDRESS"))
+                .unwrap_or_else(|| "127.0.0.1:3000".into()),
+            token,
+        }),
+        None => Start::Saved,
+    })
 }
 
-fn run(api: Arc<dyn Api>) {
+fn run(start: Start) {
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(gpui_kit_assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
@@ -65,16 +93,20 @@ fn run(api: Arc<dyn Api>) {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    // The name of the desktop file on Linux, to find its icon.
+                    app_id: Some("io.github.lucasglmt.le-collegue".into()),
+                    window_min_size: Some(size(px(720.0), px(480.0))),
+                    // Drawn by `top_bar`, but the system still names the window.
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Le Collègue".into()),
-                        ..Default::default()
+                        title: Some(APP_NAME.into()),
+                        traffic_light_position: Some(point(px(18.0), px(21.0))),
+                        ..TitleBar::title_bar_options()
                     }),
-                    ..Default::default()
+                    ..TitleBar::window_options()
                 },
                 |window, cx| {
-                    let live = cx.new(|cx| Live::new(Arc::clone(&api), cx));
-                    let view = cx.new(|cx| AppView::new(api, live, window, cx));
-                    cx.new(|cx| Root::new(view, window, cx))
+                    let shell = cx.new(|cx| Shell::new(start, Arc::new(connect), window, cx));
+                    cx.new(|cx| Root::new(shell, window, cx))
                 },
             )
             .detach_and_log_err(cx);

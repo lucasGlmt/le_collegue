@@ -5,17 +5,28 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use api::{AgentFactory, Supervisor};
+use api::{AgentFactory, Meter, Supervisor};
 use engine::{BoxError, Brain, Context, Decision, Mission, Skill};
-use store::Store;
+use protocol::{Price, Setup};
+use store::{Expense, Store};
 use uuid::Uuid;
+
+/// What each decision costs, in millionths of a dollar.
+pub const COST: u64 = 100;
 
 pub type Script = fn(&Context<'_>) -> Decision;
 
-struct Scripted(Script);
+struct Scripted(Script, Meter);
 
 impl Brain for Scripted {
     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+        (self.1)(Expense {
+            model: "scripted".into(),
+            input: 10,
+            cached_input: 0,
+            output: 1,
+            cost: Some(COST * 1_000),
+        });
         Ok(self.0(context))
     }
 }
@@ -44,8 +55,18 @@ impl Skill for Send {
 pub struct Factory(pub Script);
 
 impl AgentFactory for Factory {
-    fn brain(&self) -> Result<Box<dyn Brain>, BoxError> {
-        Ok(Box::new(Scripted(self.0)))
+    fn brain(&self, meter: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        Ok(Box::new(Scripted(self.0, meter)))
+    }
+
+    fn setup(&self) -> Setup {
+        Setup {
+            price: Some(Price {
+                input: 1,
+                output: 1,
+            }),
+            ..Setup::default()
+        }
     }
 
     fn skills(&self, _: &Mission) -> Vec<Box<dyn Skill>> {
@@ -99,7 +120,7 @@ impl Database {
     }
 
     pub fn start(&self, script: Script) -> Arc<Supervisor> {
-        Arc::new(Supervisor::start(self.store(), Factory(script)).unwrap())
+        Supervisor::start(self.store(), Factory(script)).unwrap()
     }
 }
 

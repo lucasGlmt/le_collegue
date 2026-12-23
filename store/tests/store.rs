@@ -8,7 +8,7 @@ use engine::{
     Author, Channel, Colleague, Entry, Event, Memory, Mission, MissionStatus, Snapshot, State,
 };
 use rusqlite::Connection;
-use store::{GeneralMessage, Store, StoreError};
+use store::{Expense, GeneralMessage, Spending, Store, StoreError};
 use uuid::Uuid;
 
 /// A database deleted at the end of the test.
@@ -226,8 +226,20 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v2, expected);
     let v3 = check_fixture(include_str!("fixtures/v3.sql"), new_events.clone());
     assert_eq!(v3, expected);
-    let v4 = check_fixture(include_str!("fixtures/v4.sql"), new_events);
+    let v4 = check_fixture(include_str!("fixtures/v4.sql"), new_events.clone());
     assert_eq!(v4, expected);
+    let v5 = check_fixture(include_str!("fixtures/v5.sql"), new_events.clone());
+    assert_eq!(v5, expected);
+    let v6 = check_fixture(include_str!("fixtures/v6.sql"), new_events.clone());
+    assert_eq!(v6, expected);
+    let v7 = check_fixture(include_str!("fixtures/v7.sql"), new_events.clone());
+    assert_eq!(v7, expected);
+    let v8 = check_fixture(include_str!("fixtures/v8.sql"), new_events.clone());
+    assert_eq!(v8, expected);
+    let v9 = check_fixture(include_str!("fixtures/v9.sql"), new_events.clone());
+    assert_eq!(v9, expected);
+    let v10 = check_fixture(include_str!("fixtures/v10.sql"), new_events);
+    assert_eq!(v10, expected);
 }
 
 #[test]
@@ -280,7 +292,7 @@ fn conversations_of_version_3_can_still_be_read() {
 fn colleague_has_a_single_conversation() {
     let (_database, mut store, mission) = setup();
     let mut save = || {
-        let mission = Mission::conversation(mission.colleague_id(), "Help").unwrap();
+        let mission = Mission::conversation(mission.colleague_id().unwrap(), "Help").unwrap();
         store.save(&Snapshot::new(mission, State::Idle, vec![]))
     };
     save().unwrap();
@@ -339,7 +351,7 @@ fn check_fixture(sql: &str, new_events: Vec<Event>) -> Memory {
     expected.extend(new_events);
     let snapshot = store.load(id(1)).unwrap().unwrap();
     assert_eq!(snapshot.mission().objective(), "Mission 1");
-    assert_eq!(snapshot.mission().colleague_id(), id(12));
+    assert_eq!(snapshot.mission().colleague_id(), Some(id(12)));
     assert_eq!(snapshot.journal().len(), expected.len());
     for (i, (entry, event)) in snapshot.journal().iter().zip(expected).enumerate() {
         assert_eq!(entry.at, at(i as u64, i as u32));
@@ -405,7 +417,7 @@ fn notes_are_saved_replaced_and_deleted() {
 #[test]
 fn messages_of_agents_are_unread_until_marked() {
     let (_database, mut store, other) = setup();
-    let ada = other.colleague_id();
+    let ada = other.colleague_id().unwrap();
     let said = |seconds, channel| Entry {
         at: at(seconds, 5),
         event: Event::AgentSaid {
@@ -447,4 +459,183 @@ fn messages_of_agents_are_unread_until_marked() {
     store.mark_read(Some(ada), at(1, 5)).unwrap();
     store.mark_read(None, future).unwrap();
     assert_eq!(store.unread().unwrap(), [(Some(ada), 1)].into());
+}
+
+#[test]
+fn missions_outlive_their_colleague_but_not_its_conversation() {
+    let (_database, mut store, mission) = setup();
+    let ada = mission.colleague_id().unwrap();
+    let bob = Colleague::new("Bob").unwrap();
+    store.save_colleague(&bob).unwrap();
+    let said = |text: &str| Entry {
+        at: at(1, 0),
+        event: Event::AgentSaid {
+            text: text.into(),
+            channel: Channel::General,
+        },
+    };
+    let mut memory = Memory::default();
+    memory.save(at(1, 2), Author::Agent, "a", "1").unwrap();
+    let mut talk = |colleague, text| {
+        let conversation = Mission::conversation(colleague, "Help").unwrap();
+        let id = conversation.id();
+        let snapshot = Snapshot::new(conversation, State::Idle, vec![said(text)]);
+        store.save(&snapshot.with_memory(memory.clone())).unwrap();
+        id
+    };
+    let (deleted, kept) = (talk(ada, "Ada"), talk(bob.id(), "Bob"));
+    let snapshot = Snapshot::new(mission.clone(), State::Ready, vec![slept(1), said("Hi")]);
+    store.save(&snapshot.with_memory(memory.clone())).unwrap();
+
+    assert!(store.delete_colleague(ada).unwrap());
+    assert!(!store.delete_colleague(ada).unwrap());
+    assert_eq!(store.colleagues().unwrap(), std::slice::from_ref(&bob));
+    assert_eq!(store.load(deleted).unwrap(), None);
+    assert!(store.journal(deleted, 0, 10).unwrap().is_empty());
+    assert_eq!(store.notes(deleted).unwrap(), Memory::default());
+    assert!(store.load(kept).unwrap().is_some());
+    // Nobody else seems to have written what it said.
+    let general = store.general(10).unwrap();
+    let authors: Vec<_> = general.iter().map(|message| message.author).collect();
+    assert_eq!(authors, [Some(bob.id())]);
+
+    let overview = store.mission(mission.id()).unwrap().unwrap();
+    assert_eq!(overview.mission.colleague_id(), None);
+    assert_eq!(overview.state, State::Unassigned);
+    let snapshot = store.load(mission.id()).unwrap().unwrap();
+    assert_eq!(snapshot.journal().len(), 2);
+    assert_eq!(snapshot.memory(), &memory);
+
+    // It can be given to someone else.
+    let mut mission = snapshot.mission().clone();
+    mission.assign(Some(bob.id())).unwrap();
+    store
+        .save(&Snapshot::new(
+            mission.clone(),
+            State::Ready,
+            snapshot.journal().to_vec(),
+        ))
+        .unwrap();
+    let overview = store.mission(mission.id()).unwrap().unwrap();
+    assert_eq!(overview.mission, mission);
+    assert_eq!(overview.state, State::Ready);
+}
+
+#[test]
+fn instructions_of_a_colleague_are_replaced() {
+    let database = Database::new();
+    let mut store = database.open();
+    let mut ada = Colleague::new("Ada").unwrap();
+    for instructions in ["", "Be formal.\nIt's important", ""] {
+        ada = ada.with_instructions(instructions).unwrap();
+        store.save_colleague(&ada).unwrap();
+        assert_eq!(store.colleagues().unwrap(), std::slice::from_ref(&ada));
+    }
+}
+
+#[test]
+fn spending_of_version_8_can_still_be_read() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v8.sql"));
+    let store = database.open();
+    let colleague = Uuid::from_u128(12);
+    assert_eq!(store.spent(colleague, UNIX_EPOCH).unwrap(), 700);
+    assert_eq!(store.caps().unwrap(), [(colleague, 5000)].into());
+    assert_eq!(store.spending(UNIX_EPOCH).unwrap().len(), 2);
+}
+
+#[test]
+fn trusted_sites_are_kept() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v9.sql"));
+    let mut store = database.open();
+    assert_eq!(store.sites().unwrap(), ["rust-lang.org"]);
+    store.save_site("flutter.dev").unwrap();
+    store.save_site("flutter.dev").unwrap();
+    assert_eq!(store.sites().unwrap(), ["flutter.dev", "rust-lang.org"]);
+    store.delete_site("rust-lang.org").unwrap();
+    drop(store);
+    assert_eq!(database.open().sites().unwrap(), ["flutter.dev"]);
+}
+
+#[test]
+fn plugins_forget_everything_with_other_settings() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v10.sql"));
+    let mut store = database.open();
+    let settings = |token: &str| [("token".to_owned(), token.to_owned())].into();
+    assert_eq!(
+        store.plugin_settings("telegram").unwrap(),
+        settings("12:ab")
+    );
+    let chat = |store: &Store| store.plugin_state("telegram", "chat").unwrap();
+    assert_eq!(chat(&store).as_deref(), Some("7"));
+    store.save_plugin_state("telegram", "chat", "8").unwrap();
+    assert_eq!(chat(&store).as_deref(), Some("8"));
+
+    store
+        .save_plugin_settings("telegram", &settings("13:cd"))
+        .unwrap();
+    assert_eq!(
+        store.plugin_settings("telegram").unwrap(),
+        settings("13:cd")
+    );
+    assert_eq!(chat(&store), None);
+    store.save_plugin_settings("telegram", &[].into()).unwrap();
+    assert!(store.plugin_settings("telegram").unwrap().is_empty());
+}
+
+#[test]
+fn spending_is_grouped_and_outlives_colleagues() {
+    let database = Database::new();
+    let mut store = database.open();
+    let ada = Colleague::new("Ada").unwrap();
+    store.save_colleague(&ada).unwrap();
+    let chat = Mission::conversation(ada.id(), "Help").unwrap();
+    let chat_id = chat.id();
+    store
+        .save(&Snapshot::new(chat, State::Idle, Vec::new()))
+        .unwrap();
+
+    let expense = |cost| Expense {
+        model: "small".into(),
+        input: 10,
+        cached_input: 5,
+        output: 2,
+        cost,
+    };
+    store
+        .save_expense(at(899, 0), chat_id, &expense(Some(1)))
+        .unwrap();
+    store
+        .save_expense(at(900, 0), chat_id, &expense(Some(20)))
+        .unwrap();
+    store
+        .save_expense(at(1799, 9), chat_id, &expense(None))
+        .unwrap();
+    assert_eq!(store.spent(ada.id(), UNIX_EPOCH).unwrap(), 21);
+    assert_eq!(store.spent(ada.id(), at(900, 0)).unwrap(), 20);
+    let grouped = Spending {
+        at: at(900, 0),
+        colleague: Some(ada.id()),
+        mission: Some(chat_id),
+        requests: 2,
+        unpriced: 1,
+        cost: 20,
+    };
+    assert_eq!(store.spending(at(900, 0)).unwrap(), [grouped]);
+
+    assert_eq!(store.cap(ada.id()).unwrap(), None);
+    store.save_cap(ada.id(), Some(7)).unwrap();
+    // Instructing it changes nothing to its cap.
+    store.save_colleague(&ada).unwrap();
+    assert_eq!(store.cap(ada.id()).unwrap(), Some(7));
+
+    assert!(store.delete_colleague(ada.id()).unwrap());
+    let left = store.spending(UNIX_EPOCH).unwrap();
+    assert_eq!(left.iter().map(|spending| spending.cost).sum::<u64>(), 21);
+    assert!(
+        left.iter()
+            .all(|s| s.colleague.is_none() && s.mission.is_none())
+    );
 }

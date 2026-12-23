@@ -13,6 +13,8 @@ const MIN_TOKEN: usize = 32;
 pub struct Config {
     /// Where to listen.
     pub address: SocketAddr,
+    /// The domain through which it is reached, besides local names.
+    pub host: Option<String>,
     /// What clients must send to prove who they are.
     pub token: Secret,
     /// The SQLite database.
@@ -31,6 +33,9 @@ pub enum ConfigError {
     /// `API_ADDRESS` is not a local address.
     #[error("API_ADDRESS is invalid: {0}")]
     Address(#[from] AddressError),
+    /// `API_HOST` is not a domain.
+    #[error("API_HOST must be a domain such as collegue.example.com, without https://")]
+    Host,
     /// `API_TOKEN` is missing or too short.
     #[error("API_TOKEN is invalid: {0}. Generate one with `openssl rand -hex 32`")]
     Token(#[from] SecretError),
@@ -46,6 +51,7 @@ impl Config {
     /// - `API_ADDRESS`: `127.0.0.1:3000` by default;
     /// - `ALLOW_PUBLIC_ADDRESS`: `true` to listen elsewhere than on this machine,
     ///   see [`listen_address`];
+    /// - `API_HOST`: the domain of the proxy that encrypts, none by default;
     /// - `API_DATABASE`: `.le_collegue/api.db` by default;
     /// - `WORKSPACE_DIR`: `.le_collegue/workspace` by default;
     /// - `WEB_SITES`: domains separated by commas, none by default;
@@ -70,6 +76,7 @@ impl Config {
 
         Ok(Self {
             address: listen_address(&or_default("API_ADDRESS", "127.0.0.1:3000"), allow_public)?,
+            host: host(&or_default("API_HOST", ""))?,
             token: Secret::new(&or_default("API_TOKEN", ""), MIN_TOKEN)?,
             database: or_default("API_DATABASE", ".le_collegue/api.db").into(),
             workspace: or_default("WORKSPACE_DIR", ".le_collegue/workspace").into(),
@@ -80,6 +87,16 @@ impl Config {
                 .collect(),
             mail: mail(&variable)?,
         })
+    }
+}
+
+/// A domain, in lowercase as when compared to the one of requests.
+fn host(host: &str) -> Result<Option<String>, ConfigError> {
+    let is_domain = |character: char| character.is_ascii_alphanumeric() || "-.".contains(character);
+    if host.chars().all(is_domain) {
+        Ok((!host.is_empty()).then(|| host.to_ascii_lowercase()))
+    } else {
+        Err(ConfigError::Host)
     }
 }
 
@@ -144,6 +161,16 @@ mod tests {
         for missing in ["MAIL_ADDRESS", "MAIL_PASSWORD", "MAIL_IMAP", "MAIL_SMTP"] {
             let error = mail_with(missing).unwrap_err();
             assert!(matches!(error, ConfigError::Mail(name) if name == missing));
+        }
+    }
+
+    #[test]
+    fn host_is_a_domain() {
+        let host = |host| with("API_HOST", host).map(|config| config.host);
+        assert_eq!(host("").unwrap(), None);
+        assert_eq!(host("Ada.example.com").unwrap().unwrap(), "ada.example.com");
+        for invalid in ["https://a.com", "a.com:443", "a.com/", "a.com,b.com"] {
+            assert!(matches!(host(invalid), Err(ConfigError::Host)), "{invalid}");
         }
     }
 

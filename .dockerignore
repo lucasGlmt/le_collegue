@@ -3,13 +3,12 @@
 !Cargo.toml
 !Cargo.lock
 !LICENCE
-!admin
-!all-in-one
 !api
 !app
 !client
 !engine
 !llm
+!plugins
 !protocol
 !server
 !skills
@@ -18,6 +17,4 @@
 **/.env*
 **/.DS_Store
 **/.le_collegue
-**/node_modules
 **/target
-admin/web/dist

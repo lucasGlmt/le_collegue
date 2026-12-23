@@ -4,8 +4,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use engine::{Engine, State};
+use engine::{Colleague, Engine, Report, Skill, State};
 use store::StoreError;
+use uuid::Uuid;
 
 use super::{Action, SupervisorError};
 
@@ -15,8 +16,69 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 
 type ActionResult = Result<(), SupervisorError>;
 
+/// What a worker can be asked.
+pub(super) enum Order {
+    Act(Action),
+    /// Tells the agent what changed about its colleague.
+    Introduce(Colleague),
+    /// Lets the agent act again if its budget allows it now.
+    ReconsiderBudget,
+    /// Passes on what the human asked in the conversation.
+    Request(String),
+    /// Adds to a conversation what a mission told the human.
+    Report {
+        mission: Uuid,
+        objective: String,
+        report: Report,
+    },
+    /// Replaces the objective of the mission.
+    Redefine(String),
+    /// Gives the mission to a colleague, or to nobody, with the skills it needs.
+    Assign {
+        colleague: Option<Colleague>,
+        skills: Vec<Box<dyn Skill>>,
+    },
+}
+
+impl From<Action> for Order {
+    fn from(action: Action) -> Self {
+        Self::Act(action)
+    }
+}
+
+impl Order {
+    fn apply(self, engine: &mut Engine, now: SystemTime) -> ActionResult {
+        match self {
+            Self::Act(action) => action.apply(engine, now),
+            Self::Introduce(colleague) => {
+                engine.introduce(colleague);
+                Ok(())
+            }
+            Self::ReconsiderBudget => {
+                engine.reconsider_budget();
+                Ok(())
+            }
+            Self::Request(text) => Ok(engine.request(now, text)?),
+            Self::Report {
+                mission,
+                objective,
+                report,
+            } => {
+                engine.report(now, mission, objective, report);
+                Ok(())
+            }
+            Self::Redefine(objective) => Ok(engine.redefine(now, objective)?),
+            Self::Assign { colleague, skills } => {
+                engine.replace_skills(skills)?;
+                engine.assign(now, colleague.as_ref())?;
+                Ok(())
+            }
+        }
+    }
+}
+
 struct Command {
-    action: Action,
+    order: Order,
     reply: Sender<ActionResult>,
 }
 
@@ -25,21 +87,22 @@ pub(super) struct Worker {
     thread: JoinHandle<()>,
 }
 
-/// Sends actions to a worker.
+/// Sends orders to a worker.
 pub(super) struct Handle(Sender<Command>);
 
 impl Handle {
-    /// Waits for the action to be done and saved. `None` if the worker stopped.
-    pub(super) fn perform(&self, action: Action) -> Option<ActionResult> {
-        self.send(action).recv().ok()
+    /// Waits for the order to be done and saved. `None` if the worker stopped.
+    pub(super) fn perform(&self, order: impl Into<Order>) -> Option<ActionResult> {
+        self.send(order).recv().ok()
     }
 
     /// Same as [`perform`](Self::perform), without waiting. The receiver fails if
     /// the worker stopped.
-    pub(super) fn send(&self, action: Action) -> Receiver<ActionResult> {
+    pub(super) fn send(&self, order: impl Into<Order>) -> Receiver<ActionResult> {
         let (reply, result) = mpsc::channel();
         // If this fails, so does the receiver: `reply` is dropped.
-        let _ = self.0.send(Command { action, reply });
+        let order = order.into();
+        let _ = self.0.send(Command { order, reply });
         result
     }
 }
@@ -110,7 +173,7 @@ fn run(
             Err(Interruption::Unsaved(error)) => return Err(error),
         };
 
-        let result = command.action.apply(&mut engine, SystemTime::now());
+        let result = command.order.apply(&mut engine, SystemTime::now());
         if result.is_ok() {
             // Without a reply, the sender knows that the agent stopped.
             save(&engine)?;
@@ -131,6 +194,7 @@ fn wait(state: &State, commands: &Receiver<Command>) -> Result<Command, RecvTime
         State::Idle
         | State::AwaitingApproval { .. }
         | State::AwaitingAnswer { .. }
+        | State::Unassigned
         | State::Inactive(_) => {
             return commands.recv().map_err(|_| RecvTimeoutError::Disconnected);
         }

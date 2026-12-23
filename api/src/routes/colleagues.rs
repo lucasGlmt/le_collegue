@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{Colleague, ErrorBody, NewColleague, ReadMark};
+use protocol::{Cap, Colleague, ErrorBody, Instructions, NewColleague, ReadMark};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -14,13 +14,24 @@ use uuid::Uuid;
 pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
+        .routes(routes!(delete))
+        .routes(routes!(instruct))
+        .routes(routes!(set_cap))
         .routes(routes!(mark_read))
 }
+
+const _: () = assert!(protocol::MAX_INSTRUCTIONS == engine::MAX_INSTRUCTIONS);
+const _: () = assert!(
+    protocol::MAX_NOTES == engine::memory::MAX_NOTES
+        && protocol::MAX_NOTE_TITLE == engine::memory::MAX_TITLE
+        && protocol::MAX_NOTE_TEXT == engine::memory::MAX_TEXT
+);
 
 fn describe(view: ColleagueView) -> Colleague {
     Colleague {
         id: view.colleague.id(),
         name: view.colleague.name().into(),
+        instructions: view.colleague.instructions().into(),
         unread: view.unread,
         conversation: mission(&view.conversation),
     }
@@ -60,10 +71,95 @@ async fn create(
     Json(new): Json<NewColleague>,
 ) -> Result<(StatusCode, axum::Json<Colleague>), ApiError> {
     let colleague = blocking(supervisor, move |supervisor| {
-        supervisor.create_colleague(&new.name)
+        supervisor.create_colleague(&new.name, &new.instructions)
     })
     .await?;
     Ok((StatusCode::CREATED, axum::Json(describe(colleague))))
+}
+
+/// Instruct a colleague
+///
+/// Replaces its role and how to behave, in its conversation and all its
+/// missions. It follows them from its next decision, without being woken up.
+#[utoipa::path(
+    put,
+    path = "/{id}/instructions",
+    tag = "colleagues",
+    operation_id = "instruct_colleague",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    request_body = Instructions,
+    responses(
+        (status = OK, body = Colleague),
+        (
+            status = UNPROCESSABLE_ENTITY,
+            description = "Unknown colleague, or instructions too long",
+            body = ErrorBody
+        ),
+    )
+)]
+async fn instruct(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(new): Json<Instructions>,
+) -> Result<axum::Json<Colleague>, ApiError> {
+    let colleague = blocking(supervisor, move |supervisor| {
+        supervisor.instruct(id, &new.instructions)
+    })
+    .await?;
+    Ok(axum::Json(describe(colleague)))
+}
+
+/// Limit what a colleague spends
+///
+/// Each month, in its conversation and all its missions. If it was stopped by the
+/// previous limit, it goes on at once unless it is over the new one.
+#[utoipa::path(
+    put,
+    path = "/{id}/cap",
+    tag = "colleagues",
+    operation_id = "limit_colleague",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    request_body = Cap,
+    responses(
+        (status = OK, body = Cap),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown colleague", body = ErrorBody),
+        (status = CONFLICT, description = "The price of the model is not known", body = ErrorBody),
+    )
+)]
+async fn set_cap(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(cap): Json<Cap>,
+) -> Result<axum::Json<Cap>, ApiError> {
+    let cap = blocking(supervisor, move |supervisor| supervisor.set_cap(id, cap)).await?;
+    Ok(axum::Json(cap))
+}
+
+/// Delete a colleague
+///
+/// For good, with its conversation and what it wrote in the general channel.
+/// Its missions are kept, but wait for another colleague. The files it created
+/// are kept too. If it is busy, this answers after its current step.
+#[utoipa::path(
+    delete,
+    path = "/{id}",
+    tag = "colleagues",
+    operation_id = "delete_colleague",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    responses(
+        (status = NO_CONTENT),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown colleague", body = ErrorBody),
+    )
+)]
+async fn delete(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    blocking(supervisor, move |supervisor| {
+        supervisor.delete_colleague(id)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Mark a conversation as read

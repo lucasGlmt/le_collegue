@@ -7,29 +7,40 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 - `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort. On peut lui écrire à tout moment, ce qui le réveille
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
+- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et le connecteur Telegram
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
   - Chaque collègue a une conversation privée qui ne se termine jamais. Il s'y réveille au plus toutes les 15 minutes, ou dès qu'on lui écrit
+  - On lui confie des missions en lui parlant. Créer, modifier, reprendre ou arrêter une mission demande un accord, la mettre en pause non
+  - Ses notes sont sa mémoire : il y garde ce qu'on lui dit de durable, et toutes ses missions les lisent. On peut les relire, les corriger et les effacer dans l'app
   - Le canal Général (`/v1/general/messages`) écrit à tous les collègues actifs, ou seulement à ceux nommés, comme `@Ada`
-  - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse. L'admin ne le relaie pas : son interface s'actualise toutes les 3 secondes
-- `admin` : l'app web d'administration, un petit serveur qui sert l'interface (`admin/web`, en React et MUI) et relaie ses requêtes vers l'API
-- `server` : ce que ces deux serveurs ont en commun
-- `all-in-one` : les deux dans un seul programme, pour le conteneur
+  - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse.
+- `server` : ce dont l'API a besoin pour être servie sans risque : jeton, adresse d'écoute, noms de domaine acceptés
 - `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients
 - `client` : de quoi appeler l'API en Rust, et une fausse API (`Demo`) aux données inventées
 - `app` : l'app de bureau, en gpui
 
 ## Développement
 
-On travaille sur la branche `develop`. La fusionner dans `main` met en ligne une nouvelle version. À chaque push sur l'une des deux, GitHub Actions (`.github/workflows/ci.yml`) vérifie le format, clippy et les tests, puis construit, démarre et publie l'image du conteneur pour arm64 et amd64 :
+On travaille sur la branche `develop`. À chaque push, GitHub Actions (`.github/workflows/ci.yml`) vérifie le format, clippy et les tests, comme pour les pull requests.
 
-| Branche | Image |
-|---|---|
-| `main` | `ghcr.io/lucasglmt/le_collegue:latest` |
-| `develop` | `ghcr.io/lucasglmt/le_collegue:develop` |
+Fusionner `develop` dans `main` met en ligne une nouvelle version. Après les mêmes vérifications, la CI construit, démarre et publie :
 
-Chaque version a aussi une étiquette `sha-…`, du nom de son commit, pour y revenir. Les pull requests sont vérifiées et construites, mais pas publiées.
+- l'image du conteneur, pour arm64 et amd64 : `ghcr.io/lucasglmt/le_collegue:latest`
+- l'app de bureau, pour Windows et Linux (x86-64) : [app-latest](https://github.com/lucasGlmt/le_collegue/releases/tag/app-latest)
+
+Rien n'est publié si l'une d'elles échoue.
+
+L'app macOS se publie depuis un Mac (puce Apple), car GitHub manque souvent de machines pour elle. Une fois la CI terminée, sur `main` et au commit publié :
+
+```bash
+just publish-macos
+```
+
+Chaque nouvelle publication retire l'app macOS précédente, qui ne correspondrait plus au serveur : il faut donc relancer cette commande.
+
+Chaque version de l'image a aussi une étiquette `sha-…`, du nom de son commit, pour y revenir.
 
 ```bash
 cargo test --workspace
@@ -63,6 +74,7 @@ Ces exemples envoient au fournisseur les noms des fichiers du dossier regardé (
 |---|---|
 | `LLM_PROVIDER` | `mistral` (par défaut), `openai` ou `anthropic` |
 | `LLM_MODEL` | Un autre modèle que celui par défaut du fournisseur |
+| `LLM_INPUT_PRICE`, `LLM_OUTPUT_PRICE` | Prix du modèle en dollars par million de tokens, lus et écrits (ex. `0.15` et `0.60`), à la place de ceux publiés. Les deux ou aucun |
 | `MISTRAL_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | La clé du fournisseur choisi |
 
 ## App de bureau
@@ -73,20 +85,84 @@ Pour travailler sur l'interface sans API ni LLM, avec une mission inventée dans
 cargo run -p app -- --demo
 ```
 
-Pour l'utiliser avec la vraie API, lancée à côté (voir plus bas), qui partage ses réglages `API_TOKEN` et `API_ADDRESS` :
+Pour l'utiliser avec la vraie API :
 
 ```bash
 cargo run -p app
 ```
 
+Au démarrage, l'app vérifie sa connexion, puis s'ouvre ou demande l'adresse du serveur et sa clé privée (l'`API_TOKEN` du serveur). Ce qui marche est retenu dans le trousseau du système. « Se déconnecter », dans Administration, l'en retire. Hors de cette machine, le serveur doit être en HTTPS avec un certificat reconnu : l'app refuse d'envoyer la clé autrement.
+
+### Installer l'app
+
+Télécharge-la depuis la version de la même branche que ton serveur (voir Développement). Ni adresse ni clé n'y sont incluses, et elle ne lit pas `.env` : chacun saisit les siennes.
+
+| Système | Fichier | Installation |
+|---|---|---|
+| macOS 13 ou plus, puce Apple | `.dmg` | Ouvre-le et glisse l'app dans Applications |
+| Windows 10 ou 11 | `.zip` | Extrais `le-collegue.exe` où tu veux, il n'y a rien à installer |
+| Ubuntu 24.04, Debian 13 ou plus récents | `.deb` | `sudo apt install ./le-collegue-linux-x86_64.deb` |
+| Autre Linux | `.tar.gz` | Copie le contenu de `usr` dans `~/.local` |
+
+Elle n'est pas signée par une identité vérifiée, ce qui est payant. Chaque système prévient donc à sa façon :
+
+- macOS la bloque à la première ouverture : autorise-la dans Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ». Après une mise à jour, il peut demander le mot de passe de la session pour lui rendre l'accès au trousseau
+- Windows affiche « Windows a protégé votre ordinateur » : clique sur « Informations complémentaires », puis « Exécuter quand même »
+
+`SHA256SUMS` permet de vérifier les fichiers. Sous Linux, un trousseau comme GNOME Keyring doit être présent, sinon la connexion est à saisir à chaque lancement.
+
+Pour la fabriquer toi-même, sur le système voulu :
+
+```bash
+just app-macos
+```
+
+```bash
+just app-linux
+```
+
+```bash
+just app-windows
+```
+
+### Réglages de développement
+
+En développement, `cargo run` lit `.env` et saute le formulaire si `API_TOKEN` y est. Ces variables, facultatives, passent avant le trousseau :
+
+| Variable | Rôle |
+|---|---|
+| `API_TOKEN` | Le même que pour l'API. Il ouvre tout : garde-le comme un mot de passe |
+| `API_URL` | L'API si elle est sur un serveur, comme `https://collegue.example.com` |
+| `API_ADDRESS` | Sinon, son adresse sur cette machine, `127.0.0.1:3000` par défaut |
+
 L'app s'ouvre sur le canal Général. Chaque collègue a son canal, avec un point orange s'il attend ton accord. Le nombre à côté d'un canal compte les messages non lus : l'API les retient, même quand l'app est fermée. Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver ».
+
+Le bouton « + » ajoute un collègue, avec son nom, son rôle et ses consignes. Il les suit dans sa conversation et dans toutes ses missions. « Configurer », dans le menu « … » de son canal, les modifie : elles comptent dès sa prochaine décision.
+
+Un collègue connaît ses missions. Demande-lui dans son canal d'en exécuter une ou de répondre à sa question : il la réveille tout de suite. Ce que ses missions t'écrivent, te demandent ou terminent arrive dans ce même canal, avec un lien vers la mission. Seuls les accords se donnent sur la mission elle-même.
+
+« Administration », en bas à gauche, montre ce qui concerne tout le monde : les dépenses, les plafonds et les réglages du serveur.
 
 Dans `app/src` :
 
 - `screens` : un fichier par écran. Un écran affiche l'état et transforme les clics en actions
 - `components` : les morceaux d'écrans. Ils affichent ce qu'on leur donne, sans connaître ni l'API ni l'état
 - `state` : les données affichées. C'est le seul endroit qui appelle l'API, en arrière-plan
-- `theme.rs` : les couleurs, et `labels.rs` : les textes en français
+- `shell.rs` : l'écran de démarrage, qui mène au formulaire de connexion ou à l'app
+- `theme.rs` : les couleurs, et `labels.rs` : comment les données sont dites
+- `i18n.rs` et `i18n/<langue>/app.ftl` : les textes, voir ci-dessous
+
+### Textes et traductions
+
+Aucun texte visible n'est écrit dans le code. Tous sont dans `app/i18n/<langue>/app.ftl`, au format [Fluent](https://projectfluent.org), en français et en anglais. Le ton à suivre est décrit au début de chaque fichier.
+
+- **Changer un texte** : modifie-le dans le fichier de sa langue
+- **Ajouter un texte** : écris-le dans toutes les langues, puis utilise-le avec `tr!("ma-cle", nom = valeur)`
+- **Ajouter une langue** : traduis une copie du fichier anglais, puis ajoute-la à `Language` dans `i18n.rs`
+
+Le code ne compile pas si un texte n'existe pas ou s'il lui manque une valeur. Les tests échouent si une langue est incomplète, si un texte ne sert plus, ou si un texte est resté dans le code.
+
+L'app suit la langue du système, sauf si une autre est choisie dans Administration. Les plugins ont leurs propres textes, dans `plugins/i18n` : le serveur les envoie dans toutes les langues et l'app choisit. Sur Telegram, le bot suit la langue de Telegram.
 
 Pour ajouter un écran : un fichier dans `screens`, une variante dans `route.rs` et une ligne dans la fonction `open` de `app_view.rs`. Les boutons, champs et listes viennent de [gpui-component](https://gpui-kit.com).
 
@@ -110,57 +186,40 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 |---|---|
 | `API_TOKEN` | Jeton que les clients doivent envoyer (`Authorization: Bearer …`), obligatoire, 32 caractères minimum |
 | `API_ADDRESS` | Adresse d'écoute, `127.0.0.1:3000` par défaut |
+| `API_HOST` | Nom de domaine de l'API si elle en a un, servi en HTTPS par un proxy, sans `https://` |
 | `API_DATABASE` | Base SQLite, `.le_collegue/api.db` par défaut |
 | `WEB_SITES` | Sites que les agents lisent sans demander, séparés par des virgules (ex. `lemonde.fr,rust-lang.org`), aucun par défaut |
 | `MAIL_ADDRESS`, `MAIL_PASSWORD`, `MAIL_IMAP`, `MAIL_SMTP` | Compte mail des agents : tout ou rien, aucun par défaut. Serveurs sous la forme `hôte` ou `hôte:port` (993 et 465 par défaut) |
 | `MAIL_USER` | Identifiant du compte mail, si ce n'est pas l'adresse |
 | `WORKSPACE_DIR` | Seul dossier dont les agents voient les fichiers, `.le_collegue/workspace` par défaut |
 
-Rien n'est chiffré : l'API n'accepte donc que des adresses locales.
+L'API ne chiffre rien elle-même : elle n'accepte donc que des adresses locales. Pour y accéder d'ailleurs, voir Conteneur.
 
-Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES`. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
+Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES` et ceux que tu autorises depuis l'app (« Toujours autoriser… » sur une demande, à retirer dans Administration). Une page que tu as acceptée n'est pas redemandée au même agent, tant que le serveur tourne. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.
 
-## Administration
+### Telegram
 
-Choisis un mot de passe d'au moins 12 caractères et ajoute-le à `.env` :
+Le canal Général peut aussi vivre dans une conversation avec un bot Telegram :
 
-```
-ADMIN_PASSWORD=
-```
+1. Sur Telegram, écris `/newbot` à @BotFather, qui te donne la clé du bot
+2. Dans l'app, Administration > Connecteurs > Telegram > « Configurer… » : colle la clé, « Tester », puis « Enregistrer »
+3. Clique sur « Relier », puis sur Démarrer dans Telegram
 
-Construis l'interface, une fois puis après chaque modification (il faut Node.js) :
+Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répondent t'est envoyé. Ils peuvent aussi t'y prévenir directement, depuis une conversation privée ou une mission : « chaque matin, envoie-moi la météo sur Telegram ». Les messages que tu écris dans l'app n'y sont pas recopiés, les conversations privées et les demandes d'accord n'y passent pas. Le bot n'écoute que la conversation reliée. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
 
-```bash
-npm --prefix admin/web ci
-```
+### Dépenses
 
-```bash
-npm --prefix admin/web run build
-```
+L'API note ce que consomme chaque demande au LLM, et l'estime en dollars d'après les prix publiés du modèle. L'app l'affiche dans « Administration » : par jour, par collègue et par mission.
 
-Puis lance l'app à côté de l'API, et ouvre <http://127.0.0.1:4000> :
+On peut y donner un plafond mensuel à un collègue, pour sa conversation et toutes ses missions. Une fois le plafond atteint, il prévient et s'arrête jusqu'au mois prochain, ou jusqu'à ce qu'on le change. Sa dernière demande peut le dépasser un peu.
 
-```bash
-cargo run -p admin
-```
-
-| Variable | Rôle |
-|---|---|
-| `ADMIN_PASSWORD` | Mot de passe de l'app, obligatoire |
-| `ADMIN_ADDRESS` | Adresse d'écoute, `127.0.0.1:4000` par défaut |
-| `ADMIN_HOST` | Nom de domaine de l'app si elle en a un, servi en HTTPS par un proxy, sans `https://` |
-| `ADMIN_WEB_DIR` | Interface construite, `admin/web/dist` par défaut |
-| `API_TOKEN`, `API_ADDRESS` | Les mêmes que pour l'API |
-
-Le navigateur ne connaît jamais le jeton de l'API : il ouvre une session avec le mot de passe, et c'est `admin` qui ajoute le jeton aux requêtes. Une session dure 12 heures, ou jusqu'à l'arrêt d'`admin`.
-
-Pour développer l'interface avec rechargement automatique, laisse `admin` tourner et lance `npm --prefix admin/web run dev`. Après un changement des routes de l'API, `npm --prefix admin/web run types` met à jour les types TypeScript. Les tests se lancent avec `npm --prefix admin/web test`.
+Les prix sont dans `llm/src/price.rs`. Pour un modèle qui n'y est pas, ou si un prix a changé, règle `LLM_INPUT_PRICE` et `LLM_OUTPUT_PRICE`. Sans prix, les demandes sont comptées mais pas leur coût, et les plafonds sont refusés.
 
 ## Conteneur
 
-Une seule image contient l'API et l'administration. Elle est publiée sur `ghcr.io/lucasglmt/le_collegue` (voir Développement), à mettre à la place de `le-collegue` dans les commandes suivantes. Pour la construire toi-même :
+L'image contient l'API. Elle est publiée sur `ghcr.io/lucasglmt/le_collegue` (voir Développement), à mettre à la place de `le-collegue` dans les commandes suivantes. Pour la construire toi-même :
 
 ```bash
 docker build -t le-collegue .
@@ -172,27 +231,29 @@ Les réglages viennent de `.env`, qui n'est jamais copié dans l'image. Les `-e`
 
 ```bash
 docker run -d --name le-collegue --restart unless-stopped --stop-timeout 20 \
-  --env-file .env -e API_ADDRESS=0.0.0.0:3000 -e ADMIN_ADDRESS=0.0.0.0:4000 \
+  --env-file .env -e API_ADDRESS=0.0.0.0:3000 \
   -e API_DATABASE=/data/api.db -e WORKSPACE_DIR=/data/workspace -e TZ=Europe/Paris \
-  -p 127.0.0.1:3000:3000 -p 127.0.0.1:4000:4000 -v le-collegue:/data \
+  -p 127.0.0.1:3000:3000 -v le-collegue:/data \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   le-collegue
 ```
 
 - Dans `.env`, n'entoure pas les valeurs de guillemets : Docker les garderait
-- Garde `127.0.0.1:` devant les ports : sans lui, Docker les ouvre à tout le réseau, sans chiffrement
+- Garde `127.0.0.1:` devant le port : sans lui, Docker l'ouvre à tout le réseau, sans chiffrement
 - La base et les fichiers des agents sont dans le volume `le-collegue`, à sauvegarder. Le programme tourne sans être root : si tu montes un dossier à la place, donne-le à l'utilisateur 65532
 - `TZ` est le fuseau horaire des agents, UTC par défaut
 
-Pour ouvrir l'administration sur un nom de domaine, mets devant un proxy qui chiffre et transmet le nom demandé, comme Caddy, et ajoute `-e ADMIN_HOST=admin.example.com` :
+Pour y accéder avec l'app de bureau, mets devant un proxy qui chiffre et transmet le nom demandé, comme Caddy :
 
 ```
-admin.example.com {
-    reverse_proxy 127.0.0.1:4000
+collegue.example.com {
+    reverse_proxy 127.0.0.1:3000
 }
 ```
 
-L'API, elle, ne répond qu'à travers une adresse locale. Pour l'app de bureau, passe par un tunnel SSH :
+Ajoute `-e API_HOST=collegue.example.com` à la commande `docker run`, puis connecte l'app à `collegue.example.com`.
+
+Sans nom de domaine, passe par un tunnel SSH et connecte l'app à `localhost` :
 
 ```bash
 ssh -N -L 3000:127.0.0.1:3000 <serveur>

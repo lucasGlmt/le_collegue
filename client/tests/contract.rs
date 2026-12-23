@@ -1,12 +1,14 @@
 //! Checks that the real API and the demo behave the same way for clients.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ::api::{AgentFactory, Supervisor, router};
+use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use protocol::{Action, Author, Channel, Event, MissionStatus, State, Update};
+use plugins::{Host, Manifest, Plugin, Problem, Telegram};
+use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Text, Update};
 use server::Secret;
 use store::Store;
 use uuid::Uuid;
@@ -25,7 +27,21 @@ impl Brain for Sleepers {
 }
 
 impl AgentFactory for Sleepers {
-    fn brain(&self) -> Result<Box<dyn Brain>, BoxError> {
+    fn setup(&self) -> protocol::Setup {
+        protocol::Setup {
+            price: Some(protocol::Price {
+                input: 1,
+                output: 1,
+            }),
+            ..protocol::Setup::default()
+        }
+    }
+
+    fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
+        vec![Arc::new(FakeTelegram)]
+    }
+
+    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
         Ok(Box::new(Self))
     }
 
@@ -34,11 +50,46 @@ impl AgentFactory for Sleepers {
     }
 }
 
+/// Described as the real one, but reaches nothing.
+struct FakeTelegram;
+
+impl Plugin for FakeTelegram {
+    fn manifest(&self) -> Manifest {
+        Telegram.manifest()
+    }
+
+    fn test(&self, host: &dyn Host) -> Result<Text, Problem> {
+        if host.load("is_kept")?.is_some() {
+            return Ok(Text::untranslated("kept"));
+        }
+        Err(Problem(Text::untranslated("refused")))
+    }
+
+    fn status(&self, host: &dyn Host) -> Result<PluginStatus, Problem> {
+        host.save("is_kept", "yes")?;
+        let text = Text::untranslated("ready");
+        Ok(PluginStatus::On { text })
+    }
+
+    fn receive(&self, _: &dyn Host) -> Result<Vec<String>, Problem> {
+        std::thread::sleep(Duration::from_millis(20));
+        Ok(Vec::new())
+    }
+
+    fn send(&self, _: &dyn Host, _: &str, _: &str) -> Result<(), Problem> {
+        Ok(())
+    }
+
+    fn tell(&self, _: &dyn Host, _: &Text) -> Result<(), Problem> {
+        Ok(())
+    }
+}
+
 /// Runs a real API while `test` is given its address.
 fn with_api(test: impl FnOnce(&str)) {
     let directory = std::env::temp_dir().join(format!("client-test-{}", Uuid::new_v4()));
     let store = Store::open(directory.join("api.db")).unwrap();
-    let supervisor = Arc::new(Supervisor::start(store, Sleepers).unwrap());
+    let supervisor = Supervisor::start(store, Sleepers).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -48,7 +99,7 @@ fn with_api(test: impl FnOnce(&str)) {
         .unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let token = Secret::new(TOKEN, 32).unwrap();
-    runtime.spawn(axum::serve(listener, router(supervisor, token)).into_future());
+    runtime.spawn(axum::serve(listener, router(supervisor, token, None)).into_future());
 
     test(&address);
     drop(runtime);
@@ -58,13 +109,23 @@ fn with_api(test: impl FnOnce(&str)) {
 fn code<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
     match result.unwrap_err() {
         Error::Refused { code, .. } => code,
+        Error::Plugin(_) => "plugin_failed".into(),
         error => panic!("{error:?}"),
+    }
+}
+
+#[track_caller]
+fn wait_until_asleep(api: &dyn Api, id: Uuid) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(api.mission(id).unwrap().state, State::Sleeping { .. }) {
+        assert!(Instant::now() < deadline, "it never sleeps");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
 fn check(api: &dyn Api) {
     assert!(api.missions().unwrap().is_empty());
-    let ada = api.create_colleague("Ada").unwrap();
+    let ada = api.create_colleague("Ada", "").unwrap();
     assert_eq!(ada.name, "Ada");
     assert_eq!(api.colleagues().unwrap(), std::slice::from_ref(&ada));
 
@@ -78,9 +139,7 @@ fn check(api: &dyn Api) {
     assert_eq!(code(api.act(id, &Action::Activate)), "invalid_transition");
     api.act(id, &Action::Submit).unwrap();
     api.act(id, &Action::Activate).unwrap();
-    while !matches!(api.mission(id).unwrap().state, State::Sleeping { .. }) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until_asleep(api, id);
     let journal = api.journal(id, 0).unwrap();
     assert_eq!((journal.entries.len(), journal.next), (1, None));
     assert!(api.journal(id, 1).unwrap().entries.is_empty());
@@ -88,9 +147,7 @@ fn check(api: &dyn Api) {
     // It wakes up the agent.
     let say = |text: &str| Action::Say { text: text.into() };
     api.act(id, &say("Bonjour")).unwrap();
-    while !matches!(api.mission(id).unwrap().state, State::Sleeping { .. }) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until_asleep(api, id);
     let journal = api.journal(id, 1).unwrap().entries;
     let said = Event::HumanSaid {
         text: "Bonjour".into(),
@@ -120,7 +177,7 @@ fn check(api: &dyn Api) {
     assert_eq!(code(api.act(id, &delete)), "unknown_note");
     assert_eq!(code(api.act(id, &note(" "))), "invalid_note");
     assert_eq!(code(api.mission(Uuid::nil())), "unknown_mission");
-    assert_eq!(code(api.create_colleague(" ")), "invalid_colleague");
+    assert_eq!(code(api.create_colleague(" ", "")), "invalid_colleague");
     assert_eq!(code(api.create_mission(ada.id, " ")), "invalid_mission");
     let unknown = api.create_mission(Uuid::nil(), "Test");
     assert_eq!(code(unknown), "unknown_colleague");
@@ -133,14 +190,163 @@ fn check(api: &dyn Api) {
     assert_eq!(code(api.act(id, &say("Bonjour"))), "mission_over");
 }
 
+fn check_assignments(api: &dyn Api) {
+    let ada = api.create_colleague("Ada", "").unwrap();
+    let bob = api.create_colleague("Bob", "").unwrap();
+    let id = api.create_mission(ada.id, "Test").unwrap().id;
+    api.act(id, &Action::Submit).unwrap();
+
+    let mission = api.assign(id, None).unwrap();
+    assert_eq!(mission.colleague_id, None);
+    assert_eq!(mission.state, State::Inactive);
+    let mission = api.act(id, &Action::Activate).unwrap();
+    assert_eq!(mission.state, State::Unassigned);
+    assert!(mission.running);
+    api.act(id, &Action::Pause).unwrap();
+    let resumed = api.act(id, &Action::Resume).unwrap();
+    assert_eq!(resumed.state, State::Unassigned);
+
+    api.assign(id, Some(ada.id)).unwrap();
+    wait_until_asleep(api, id);
+    let journal = api.journal(id, 0).unwrap().entries;
+    assert_eq!(journal[0].event, Event::Unassigned);
+    let colleague = "Ada".to_owned();
+    assert_eq!(journal[1].event, Event::Assigned { colleague });
+
+    let nobody = Uuid::new_v4();
+    assert_eq!(code(api.assign(id, Some(nobody))), "unknown_colleague");
+    assert_eq!(code(api.assign(nobody, None)), "unknown_mission");
+    let conversation = api.assign(bob.conversation.id, None);
+    assert_eq!(code(conversation), "invalid_transition");
+
+    api.delete_colleague(ada.id).unwrap();
+    assert_eq!(code(api.delete_colleague(ada.id)), "unknown_colleague");
+    assert_eq!(api.colleagues().unwrap(), std::slice::from_ref(&bob));
+    assert_eq!(code(api.mission(ada.conversation.id)), "unknown_mission");
+    let mission = api.mission(id).unwrap();
+    assert_eq!(mission.colleague_id, None);
+    assert_eq!(mission.state, State::Unassigned);
+
+    api.act(id, &Action::Cancel).unwrap();
+    assert_eq!(code(api.assign(id, Some(bob.id))), "mission_over");
+}
+
+#[test]
+fn assignments_behave_the_same() {
+    check_assignments(&Demo::empty());
+    with_api(|address| check_assignments(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_caps(api: &dyn Api) {
+    let ada = api.create_colleague("Ada", "").unwrap().id;
+    let administration = api.administration().unwrap();
+    assert_eq!(administration.month, protocol::Spent::default());
+    assert_eq!(administration.days.len(), 30);
+    assert!(administration.missions.is_empty());
+    let cap = || api.administration().unwrap().colleagues[0].cap;
+    assert_eq!(cap(), None);
+    api.set_cap(ada, Some(1_500_000)).unwrap();
+    assert_eq!(cap(), Some(1_500_000));
+    api.set_cap(ada, Some(u64::MAX)).unwrap();
+    assert_eq!(cap(), Some(protocol::MAX_CAP));
+    api.set_cap(ada, None).unwrap();
+    assert_eq!(cap(), None);
+    assert_eq!(code(api.set_cap(Uuid::nil(), None)), "unknown_colleague");
+}
+
+#[test]
+fn caps_behave_the_same() {
+    check_caps(&Demo::empty());
+    with_api(|address| check_caps(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_sites(api: &dyn Api) {
+    let sites = || api.administration().unwrap().sites;
+    assert!(sites().is_empty());
+    for site in ["rust-lang.org", "Flutter.dev", "flutter.dev"] {
+        api.trust_site(site).unwrap();
+    }
+    assert_eq!(sites(), ["flutter.dev", "rust-lang.org"]);
+    api.distrust_site("flutter.dev").unwrap();
+    api.distrust_site("unknown.org").unwrap();
+    assert_eq!(sites(), ["rust-lang.org"]);
+    for invalid in ["", "com", "a.com/b", "../a.com"] {
+        assert_eq!(code(api.trust_site(invalid)), "invalid_site");
+    }
+}
+
+#[test]
+fn sites_behave_the_same() {
+    check_sites(&Demo::empty());
+    with_api(|address| check_sites(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_plugins(api: &dyn Api) {
+    let plugin = || api.administration().unwrap().plugins.remove(0);
+    let values = |token: &str| BTreeMap::from([("token".to_owned(), token.to_owned())]);
+    let none = BTreeMap::new();
+    assert_eq!(plugin().status, PluginStatus::Off);
+    assert_eq!(plugin().settings[0].kind, protocol::SettingKind::Secret);
+    assert_eq!(code(api.test_plugin("telegram", &none)), "invalid_settings");
+    assert_eq!(
+        code(api.test_plugin("telegram", &values("no"))),
+        "plugin_failed"
+    );
+    for invalid in [none.clone(), values(" "), [("a".into(), "b".into())].into()] {
+        assert_eq!(
+            code(api.set_up_plugin("telegram", &invalid)),
+            "invalid_settings"
+        );
+    }
+    assert_eq!(
+        code(api.set_up_plugin("other", &values("1:a"))),
+        "unknown_plugin"
+    );
+    assert_eq!(code(api.remove_plugin("other")), "unknown_plugin");
+    assert_eq!(plugin().status, PluginStatus::Off);
+
+    api.set_up_plugin("telegram", &values("1:a")).unwrap();
+    assert_ne!(plugin().status, PluginStatus::Off);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while plugin().status == PluginStatus::Starting {
+        assert!(Instant::now() < deadline, "it never starts");
+    }
+    api.test_plugin("telegram", &none).unwrap();
+    let described = serde_json::to_string(&api.administration().unwrap()).unwrap();
+    assert!(!described.contains("1:a"), "secrets are never given");
+    api.remove_plugin("telegram").unwrap();
+    assert_eq!(plugin().status, PluginStatus::Off);
+}
+
+#[test]
+fn plugins_behave_the_same() {
+    check_plugins(&Demo::empty());
+    with_api(|address| check_plugins(&Http::new(address, TOKEN).unwrap()));
+}
+
 /// Its agents always wait for a message, and never reply.
 fn check_channels(api: &dyn Api) {
-    let ada = api.create_colleague("Ada").unwrap();
-    let bob = api.create_colleague("Bob").unwrap();
+    let ada = api.create_colleague("Ada", "").unwrap();
+    let bob = api.create_colleague("Bob", "").unwrap();
     assert_eq!(ada.conversation.state, State::Idle);
     assert_eq!(ada.conversation.status, MissionStatus::Active);
     assert!(api.missions().unwrap().is_empty());
     assert!(api.general().unwrap().is_empty());
+
+    let eve = api.create_colleague("Eve", "Be brief").unwrap();
+    assert_eq!(eve.instructions, "Be brief");
+    assert_eq!(api.instruct(eve.id, "").unwrap().instructions, "");
+    let longest = "é".repeat(4_000);
+    let eve = api.instruct(eve.id, &longest).unwrap();
+    assert_eq!(eve.instructions, longest);
+    assert_eq!(api.colleagues().unwrap()[2], eve);
+    let longer = longest + "é";
+    assert_eq!(code(api.instruct(eve.id, &longer)), "invalid_colleague");
+    let refused = api.create_colleague("Max", &longer);
+    assert_eq!(code(refused), "invalid_colleague");
+    let unknown = api.instruct(Uuid::new_v4(), "");
+    assert_eq!(code(unknown), "unknown_colleague");
+    api.delete_colleague(eve.id).unwrap();
 
     // Nobody has written yet, but this must be accepted.
     let now = jiff::Timestamp::now();
@@ -193,10 +399,36 @@ fn failures_are_told_apart() {
 }
 
 #[test]
-fn token_is_only_sent_to_this_machine() {
-    for address in ["192.168.1.2:3000", "0.0.0.0:3000", "example.com:80", ""] {
+fn connection_is_checked() {
+    with_api(|address| {
+        let check = |token| Http::new(address, token).unwrap().check();
+        assert_eq!(check(TOKEN), Ok(()));
+        assert_eq!(check("wrong"), Err(Error::Unauthorized));
+    });
+}
+
+#[test]
+fn token_is_only_sent_to_this_machine_or_encrypted() {
+    for address in [
+        "192.168.1.2:3000",
+        "0.0.0.0:3000",
+        "example.com:80",
+        "",
+        "http://example.com",
+        "https://",
+        "https://example.com/api",
+        "https://me@example.com",
+        "https://example.com?a",
+    ] {
         let error = Http::new(address, TOKEN).unwrap_err();
         assert!(matches!(error, Error::InvalidAddress(_)), "{address}");
+    }
+    for address in [
+        "https://collegue.example.com",
+        "https://collegue.example.com/",
+        "https://192.168.1.2:8443",
+    ] {
+        assert!(Http::new(address, TOKEN).is_ok(), "{address}");
     }
     let http = Http::new("[::1]:3000", TOKEN).unwrap();
     assert!(!format!("{http:?}").contains(TOKEN));
@@ -231,12 +463,12 @@ fn demo_requests_can_be_replied_to() {
 }
 
 fn check_updates(api: &dyn Api) {
-    let id = api.create_colleague("Ada").unwrap().conversation.id;
+    let id = api.create_colleague("Ada", "").unwrap().conversation.id;
     let mut updates = api.updates().unwrap();
     assert_eq!(updates.next(), Some(Update::Everything));
     api.act(id, &Action::Pause).unwrap();
     assert_eq!(updates.next(), Some(Update::Mission { id }));
-    api.create_colleague("Bob").unwrap();
+    api.create_colleague("Bob", "").unwrap();
     assert_eq!(updates.next(), Some(Update::Everything));
 }
 

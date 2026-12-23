@@ -21,6 +21,7 @@ impl ApiError {
             body: ErrorBody {
                 code: code.into(),
                 message: message.to_string(),
+                text: None,
             },
         }
     }
@@ -88,12 +89,21 @@ impl From<SupervisorError> for ApiError {
             E::Memory(
                 MemoryError::Blank | MemoryError::TitleTooLong | MemoryError::TextTooLong,
             ) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note"),
+            E::InvalidSite(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_site"),
+            E::UnknownPlugin(_) => (StatusCode::NOT_FOUND, "unknown_plugin"),
+            E::InvalidSettings(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_settings"),
+            E::Plugin(_) => (StatusCode::BAD_GATEWAY, "plugin_failed"),
             E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
+            E::UnknownPrice => (StatusCode::CONFLICT, "unknown_price"),
             E::MissionOver(_) => (StatusCode::CONFLICT, "mission_over"),
             E::AgentStopped => (StatusCode::SERVICE_UNAVAILABLE, "agent_stopped"),
             E::Store(_) | E::Factory(_) => return Self::internal(error),
         };
-        Self::new(status, code, error)
+        let mut answer = Self::new(status, code, &error);
+        if let E::Plugin(problem) = error {
+            answer.body.text = Some(problem.0);
+        }
+        answer
     }
 }
 

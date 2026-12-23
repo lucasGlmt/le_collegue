@@ -1,10 +1,14 @@
 //! Runs agents, without knowing how they are administered.
 
 mod action;
+mod missions;
+mod plugins;
+mod sites;
+mod spending;
 mod worker;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -12,33 +16,55 @@ use engine::{
     BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State,
 };
-use protocol::Update;
-use store::{GeneralMessage, MissionOverview, Store, StoreError};
+use protocol::{Setup, Update};
+use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
 use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+use ::plugins::Problem;
 pub use action::Action;
-use worker::Worker;
+use missions::OwnMissions;
+use plugins::Plugins;
+use worker::{Order, Worker};
 
 /// How to behave in a conversation, given to colleagues instead of a mission.
-const CONVERSATION: &str = "un collègue de l'humain. Aide-le selon ce qu'il te demande";
+const CONVERSATION: &str = "a colleague of the human. Help them with what they ask";
 
 /// Shortest sleep in a conversation, as each wake-up is billed by the LLM's
 /// provider. Messages wake up the agent anyway.
 const MIN_SLEEP: Duration = Duration::from_secs(15 * 60);
 
-/// Gives agents what they need to work. Called once per mission.
+/// Told what each request to a model consumed.
+pub type Meter = Box<dyn FnMut(Expense) + Send>;
+
+/// Gives agents what they need to work.
 pub trait AgentFactory: Send + Sync {
-    /// Creates the brain of an agent.
+    /// Creates the brain of the agent in charge of a mission. It tells the meter what
+    /// it consumes.
     ///
     /// # Errors
     ///
     /// Any failure. The mission is then not created.
-    fn brain(&self) -> Result<Box<dyn Brain>, BoxError>;
+    fn brain(&self, meter: Meter) -> Result<Box<dyn Brain>, BoxError>;
 
     /// Creates the skills of the agent in charge of a mission.
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>>;
+
+    /// Lets all agents, including those already at work, read these sites without
+    /// asking, and no longer the previous ones.
+    fn trust(&self, _sites: Vec<String>) {}
+
+    /// The plugins that the human can use.
+    fn plugins(&self) -> Vec<Arc<dyn ::plugins::Plugin>> {
+        Vec::new()
+    }
+
+    /// Describes how agents are set up, to the human. Without a price, what they
+    /// spend can't be limited.
+    fn setup(&self) -> Setup {
+        Setup::default()
+    }
 }
 
 /// Errors returned by a [`Supervisor`].
@@ -65,6 +91,21 @@ pub enum SupervisorError {
     /// The agent is now waiting for something else than what was replied to.
     #[error("request {0} is not the one the agent is waiting for")]
     OutdatedRequest(usize),
+    /// A limit would have no effect.
+    #[error("spending can't be limited: the price of the model is not known")]
+    UnknownPrice,
+    /// This is not the domain of a site.
+    #[error("invalid site: {0}")]
+    InvalidSite(#[source] BoxError),
+    /// No plugin has this id.
+    #[error("unknown plugin {0:?}")]
+    UnknownPlugin(String),
+    /// The settings of a plugin can't be used.
+    #[error("invalid settings, {0}")]
+    InvalidSettings(String),
+    /// A plugin does not work. This is written for the human.
+    #[error("{0}")]
+    Plugin(Problem),
     /// The mission is over: nothing can be done anymore.
     #[error("the mission is {0}")]
     MissionOver(MissionStatus),
@@ -117,9 +158,15 @@ const MAX_LATE_UPDATES: usize = 256;
 /// Its methods block, for as long as a decision of the brain for
 /// [`act`](Self::act): don't call them from asynchronous code directly.
 pub struct Supervisor {
+    /// Given to the skills that act on missions.
+    itself: Weak<Self>,
     store: Arc<Mutex<Store>>,
     factory: Box<dyn AgentFactory>,
-    workers: Mutex<HashMap<Uuid, Worker>>,
+    workers: Arc<Mutex<HashMap<Uuid, Worker>>>,
+    plugins: Plugins,
+    /// Held while missions are given to colleagues or these deleted, so that no
+    /// mission is given to a deleted one.
+    assigning: Mutex<()>,
     /// `None` once stopped, to end subscriptions.
     updates: Mutex<Option<broadcast::Sender<Update>>>,
 }
@@ -136,14 +183,18 @@ impl Supervisor {
     pub fn start(
         store: Store,
         factory: impl AgentFactory + 'static,
-    ) -> Result<Self, SupervisorError> {
-        let supervisor = Self {
+    ) -> Result<Arc<Self>, SupervisorError> {
+        let supervisor = Arc::new_cyclic(|itself| Self {
+            itself: itself.clone(),
             store: Arc::new(Mutex::new(store)),
+            plugins: Plugins::new(factory.plugins()),
             factory: Box::new(factory),
-            workers: Mutex::default(),
+            workers: Arc::default(),
+            assigning: Mutex::default(),
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
-        };
+        });
 
+        supervisor.apply_sites()?;
         let mut engines = Vec::new();
         // Not in the loop's header, which would keep the store locked.
         let missions = supervisor.store().missions()?;
@@ -151,11 +202,15 @@ impl Supervisor {
             if overview.mission.status().is_terminal() {
                 continue;
             }
-            if let Some(snapshot) = supervisor.store().load(overview.mission.id())? {
+            // Not in the condition either: creating the engine reads the store.
+            let snapshot = supervisor.store().load(overview.mission.id())?;
+            if let Some(snapshot) = snapshot {
                 engines.push(supervisor.engine(snapshot)?);
             }
         }
-        // Only once everything is known to be valid.
+        // Only once everything is known to be valid. Plugins first, not to miss
+        // what agents say.
+        supervisor.start_plugins()?;
         for engine in engines {
             supervisor.spawn(engine);
         }
@@ -192,8 +247,12 @@ impl Supervisor {
     /// # Errors
     ///
     /// Any [`SupervisorError`].
-    pub fn create_colleague(&self, name: &str) -> Result<ColleagueView, SupervisorError> {
-        let colleague = Colleague::new(name)?;
+    pub fn create_colleague(
+        &self,
+        name: &str,
+        instructions: &str,
+    ) -> Result<ColleagueView, SupervisorError> {
+        let colleague = Colleague::new(name)?.with_instructions(instructions)?;
         self.store().save_colleague(&colleague)?;
         let conversation = self.start_conversation(&colleague)?;
         Ok(ColleagueView {
@@ -203,8 +262,93 @@ impl Supervisor {
         })
     }
 
+    /// Replaces the instructions of a colleague: its role and how to behave, in its
+    /// conversation and all its missions. It follows them from its next decision,
+    /// without being woken up.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownColleague`], [`SupervisorError::Colleague`] or
+    /// [`SupervisorError::Store`].
+    pub fn instruct(&self, id: Uuid, instructions: &str) -> Result<ColleagueView, SupervisorError> {
+        let _assigning = lock(&self.assigning);
+        let colleague = self.find_colleague(id)?.with_instructions(instructions)?;
+        self.store().save_colleague(&colleague)?;
+
+        let mut missions = self.store().missions()?;
+        missions.retain(|overview| overview.mission.colleague_id() == Some(id));
+        for overview in missions {
+            if let Some(worker) = self.workers().get(&overview.mission.id()) {
+                // No need to wait: orders are followed one after the other. An agent
+                // that stopped will read them when it restarts.
+                drop(worker.handle().send(Order::Introduce(colleague.clone())));
+            }
+        }
+        self.publish(Update::Everything);
+        self.colleague(id)
+    }
+
+    fn colleague(&self, id: Uuid) -> Result<ColleagueView, SupervisorError> {
+        let mut colleagues = self.colleagues()?.into_iter();
+        colleagues
+            .find(|view| view.colleague.id() == id)
+            .ok_or(SupervisorError::UnknownColleague(id))
+    }
+
+    /// Deletes a colleague and its conversation, including what it wrote in the
+    /// general channel. Its missions are kept, without any colleague.
+    ///
+    /// If it is busy, this waits for the end of its current steps.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownColleague`] or [`SupervisorError::Store`].
+    pub fn delete_colleague(&self, id: Uuid) -> Result<(), SupervisorError> {
+        let _assigning = lock(&self.assigning);
+        self.find_colleague(id)?;
+        let mut missions = self.store().missions()?;
+        missions.retain(|overview| overview.mission.colleague_id() == Some(id));
+
+        // Agents must not save their mission with a colleague that is deleted.
+        // All are asked before waiting for any.
+        let mut unassigned = Vec::new();
+        let mut stopping = Vec::new();
+        for overview in &missions {
+            let mission_id = overview.mission.id();
+            if overview.mission.is_conversation() {
+                let worker = self.workers().remove(&mission_id);
+                stopping.extend(worker.map(Worker::stop));
+            } else if let Some(worker) = self.workers().get(&mission_id) {
+                unassigned.push(worker.handle().send(Order::Assign {
+                    colleague: None,
+                    skills: Vec::new(),
+                }));
+            }
+        }
+        for result in unassigned {
+            // Fails if the mission is over or its agent stopped: the store does
+            // what is left.
+            let _ = result.recv();
+        }
+        for thread in stopping {
+            // An agent that panicked doesn't save anything either.
+            let _ = thread.join();
+        }
+
+        self.store().delete_colleague(id)?;
+        self.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn find_colleague(&self, id: Uuid) -> Result<Colleague, SupervisorError> {
+        let mut colleagues = self.store().colleagues()?.into_iter();
+        colleagues
+            .find(|colleague| colleague.id() == id)
+            .ok_or(SupervisorError::UnknownColleague(id))
+    }
+
     fn start_conversation(&self, colleague: &Colleague) -> Result<MissionView, SupervisorError> {
-        let objective = format!("Tu es {}, {CONVERSATION}.", colleague.name());
+        let objective = format!("You are {}, {CONVERSATION}.", colleague.name());
         let mission = Mission::conversation(colleague.id(), objective)?;
         self.add(Snapshot::new(mission, State::Idle, Vec::new()))
     }
@@ -224,7 +368,7 @@ impl Supervisor {
             let index = conversations
                 .iter()
                 // One that is being created may have none yet.
-                .position(|overview| overview.mission.colleague_id() == colleague.id())?;
+                .position(|overview| overview.mission.colleague_id() == Some(colleague.id()))?;
             Some(ColleagueView {
                 unread: unread.get(&Some(colleague.id())).copied().unwrap_or(0),
                 colleague,
@@ -317,10 +461,7 @@ impl Supervisor {
     ) -> Result<ColleagueView, SupervisorError> {
         let until = until.min(SystemTime::now());
         self.store().mark_read(Some(colleague), until)?;
-        let mut colleagues = self.colleagues()?.into_iter();
-        let view = colleagues
-            .find(|view| view.colleague.id() == colleague)
-            .ok_or(SupervisorError::UnknownColleague(colleague))?;
+        let view = self.colleague(colleague)?;
         self.publish(Update::Mission {
             id: view.conversation.overview.mission.id(),
         });
@@ -347,13 +488,34 @@ impl Supervisor {
         colleague_id: Uuid,
         objective: &str,
     ) -> Result<MissionView, SupervisorError> {
-        let colleagues = self.store().colleagues()?;
-        if !colleagues.iter().any(|c| c.id() == colleague_id) {
-            return Err(SupervisorError::UnknownColleague(colleague_id));
-        }
-
+        let _assigning = lock(&self.assigning);
+        self.find_colleague(colleague_id)?;
         let mission = Mission::new(colleague_id, objective)?;
         self.add(Snapshot::new(mission, State::Ready, Vec::new()))
+    }
+
+    /// Gives a mission to a colleague, or to nobody: it then waits for one. Its
+    /// journal and notes are kept, but not a request for approval.
+    ///
+    /// If the agent is busy, this waits for the end of its current step.
+    ///
+    /// # Errors
+    ///
+    /// Any [`SupervisorError`], notably if this is a conversation.
+    pub fn assign(
+        &self,
+        id: Uuid,
+        colleague: Option<Uuid>,
+    ) -> Result<MissionView, SupervisorError> {
+        let _assigning = lock(&self.assigning);
+        let colleague = colleague.map(|id| self.find_colleague(id)).transpose()?;
+        let mut mission = self.mission(id)?.overview.mission;
+        if mission.status().is_terminal() {
+            return Err(SupervisorError::MissionOver(mission.status()));
+        }
+        mission.assign(colleague.as_ref().map(Colleague::id))?;
+        let skills = self.skills(&mission);
+        self.order(id, Order::Assign { colleague, skills })
     }
 
     /// Saves a new mission and starts its agent.
@@ -423,10 +585,14 @@ impl Supervisor {
     ///
     /// Any [`SupervisorError`].
     pub fn act(&self, id: Uuid, action: Action) -> Result<MissionView, SupervisorError> {
+        self.order(id, action)
+    }
+
+    fn order(&self, id: Uuid, order: impl Into<Order>) -> Result<MissionView, SupervisorError> {
         // The lock must not be held while waiting for the agent.
         let handle = self.workers().get(&id).map(Worker::handle);
 
-        match handle.and_then(|handle| handle.perform(action)) {
+        match handle.and_then(|handle| handle.perform(order)) {
             Some(result) => {
                 result?;
                 self.mission(id)
@@ -441,6 +607,7 @@ impl Supervisor {
     /// Stops all agents, waiting up to `timeout` for the end of their current
     /// step. Returns whether they all stopped in time.
     pub fn stop(&self, timeout: Duration) -> bool {
+        self.plugins.stop();
         // Agents have the other senders.
         lock(&self.updates).take();
         let threads: Vec<_> = self
@@ -459,15 +626,55 @@ impl Supervisor {
         true
     }
 
+    /// The skills that depend on neither the mission nor the state of the agent.
+    fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
+        let mut skills = self.factory.skills(mission);
+        if let Some(colleague) = mission.colleague_id() {
+            skills.extend(self.notify_skill(colleague));
+        }
+        skills
+    }
+
     fn engine(&self, snapshot: Snapshot) -> Result<Engine, SupervisorError> {
-        let brain = self.factory.brain().map_err(SupervisorError::Factory)?;
-        let skills = self.factory.skills(snapshot.mission());
+        let meter = spending::meter(&self.store, snapshot.mission().id());
+        let brain = self
+            .factory
+            .brain(meter)
+            .map_err(SupervisorError::Factory)?;
+        let mut skills = self.skills(snapshot.mission());
         let is_conversation = snapshot.mission().is_conversation();
-        let mut engine = Engine::restore(snapshot, brain);
-        if is_conversation {
-            engine = engine.with_limits(Limits {
-                min_sleep: MIN_SLEEP,
-                ..Limits::default()
+        let colleague = match snapshot.mission().colleague_id() {
+            Some(id) => Some(self.find_colleague(id)?),
+            None => None,
+        };
+        let store = Arc::clone(&self.store);
+        let mut engine = Engine::restore(snapshot, brain)
+            .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
+        if let Some(colleague) = colleague {
+            engine.introduce(colleague);
+        }
+        if is_conversation && let Some(colleague) = engine.mission().colleague_id() {
+            let missions = OwnMissions {
+                colleague,
+                conversation: engine.mission().id(),
+                supervisor: self.itself.clone(),
+            };
+            skills.extend(missions.skills());
+            engine = engine
+                .with_missions(move || missions.list())
+                .with_limits(Limits {
+                    min_sleep: MIN_SLEEP,
+                    ..Limits::default()
+                });
+        } else {
+            let store = Arc::clone(&self.store);
+            engine = engine.with_shared_memory(move |colleague| {
+                lock(&store)
+                    .colleague_notes(colleague)
+                    .unwrap_or_else(|error| {
+                        tracing::error!(%error, "can't read what a colleague knows");
+                        Memory::default()
+                    })
             });
         }
         for skill in skills {
@@ -481,6 +688,7 @@ impl Supervisor {
     fn spawn(&self, engine: Engine) {
         let id = engine.mission().id();
         let store = Arc::clone(&self.store);
+        let workers = Arc::downgrade(&self.workers);
         let updates = lock(&self.updates).clone();
         let mut known = engine.journal().len();
         let worker = Worker::spawn(engine, move |engine| {
@@ -488,6 +696,16 @@ impl Supervisor {
 
             let new = &engine.journal()[known..];
             known = engine.journal().len();
+            let mission = engine.mission();
+            if !mission.is_conversation() {
+                let reports: Vec<_> = new
+                    .iter()
+                    .filter_map(|entry| missions::report(&entry.event))
+                    .collect();
+                if !reports.is_empty() {
+                    missions::send_reports(mission, reports, &store, &workers);
+                }
+            }
             if let Some(updates) = &updates {
                 // They fail when nobody listens.
                 let _ = updates.send(Update::Mission { id });

@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::error::ApiError;
 use super::extract::{Json, Path, Query};
 use super::{Shared, blocking};
-use protocol::{Action, ErrorBody, JournalPage, Mission, NewMission, Note};
+use protocol::{Action, Assignment, ErrorBody, JournalPage, Mission, NewMission, Note};
 use schema::{Filter, Page};
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
@@ -19,6 +19,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(journal))
         .routes(routes!(notes))
         .routes(routes!(act))
+        .routes(routes!(assign))
 }
 
 /// List missions
@@ -152,6 +153,42 @@ async fn notes(
             .map(|(title, note)| schema::note(title, note))
             .collect(),
     ))
+}
+
+/// Give a mission to a colleague
+///
+/// Or take it away, with `null`: the mission then waits for another one. Its
+/// journal and notes are kept, but an approval being asked is cancelled. This
+/// answers once done and saved: if the agent is busy, after its current step.
+#[utoipa::path(
+    put,
+    path = "/{id}/colleague",
+    tag = "missions",
+    operation_id = "assign_mission",
+    params(("id" = Uuid, Path, description = "Id of the mission")),
+    request_body = Assignment,
+    responses(
+        (status = OK, description = "The updated mission", body = Mission),
+        (status = NOT_FOUND, description = "Unknown mission", body = ErrorBody),
+        (status = CONFLICT, description = "Conversation, or mission over", body = ErrorBody),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown colleague", body = ErrorBody),
+        (
+            status = SERVICE_UNAVAILABLE,
+            description = "The agent stopped because of an error",
+            body = ErrorBody
+        ),
+    )
+)]
+async fn assign(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(assignment): Json<Assignment>,
+) -> Result<axum::Json<Mission>, ApiError> {
+    let mission = blocking(supervisor, move |supervisor| {
+        supervisor.assign(id, assignment.colleague_id)
+    })
+    .await?;
+    Ok(axum::Json(schema::mission(&mission)))
 }
 
 /// Act on a mission

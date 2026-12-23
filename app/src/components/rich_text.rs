@@ -1,0 +1,162 @@
+use std::sync::Arc;
+
+use gpui::{ElementId, ImageSource, IntoElement, SharedString, StyleRefinement, Styled, Window};
+use gpui_component::text::markdown_ast::Node;
+use gpui_component::text::{
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView, TextViewStyle,
+};
+use gpui_component::tooltip::Tooltip;
+
+use crate::i18n::tr;
+use crate::theme as colors;
+
+/// Text of a message, written in Markdown.
+///
+/// An agent may repeat what it read on a web page, so nothing is loaded from the
+/// network to show it: the address of an image could give away private data.
+pub fn rich_text(id: ElementId, text: &str) -> impl IntoElement + use<> {
+    let code = StyleRefinement::default().bg(colors::code());
+    TextView::markdown(id, keep_lines(text))
+        .style(TextViewStyle::default().code_block(code.clone()))
+        .inline_code_style(code)
+        .selectable(true)
+        .markdown_extensions(
+            MarkdownExtensions::default()
+                .raw_html(false)
+                .plugin(ImageNames),
+        )
+        // Those that the plugin would miss.
+        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+        .link(|link, _| is_web(&link.url).then(|| link.clone()))
+        // The text of a link may lie about its address.
+        .link_tooltip(|url, window: &mut Window, cx| Tooltip::new(url.clone()).build(window, cx))
+}
+
+fn is_web(url: &str) -> bool {
+    let url = url.to_lowercase();
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// Shows the description of images instead of loading them.
+struct ImageNames;
+
+impl MarkdownPlugin for ImageNames {
+    fn name(&self) -> &str {
+        "image-name"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let name = match node {
+            Node::Image(image) => &image.alt,
+            Node::ImageReference(image) => &image.alt,
+            _ => return None,
+        };
+        let text = match name.trim() {
+            "" => "[image]".into(),
+            name => tr!("image", name = name),
+        };
+        Some(MarkdownNode::new("image-name", ()).text(text))
+    }
+}
+
+/// Markdown joins lines that follow each other, unlike a chat.
+fn keep_lines(text: &str) -> SharedString {
+    let mut kept = String::with_capacity(text.len());
+    let mut fence = None;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        kept.push_str(line);
+        let start = line.trim_start();
+        let mark = ["```", "~~~"]
+            .into_iter()
+            .find(|mark| start.starts_with(mark));
+        match (fence, mark) {
+            (None, Some(_)) => fence = mark,
+            (Some(open), Some(mark)) if open == mark => fence = None,
+            (None, None)
+                if !line.trim().is_empty()
+                    && lines.peek().is_some_and(|next| !next.trim().is_empty()) =>
+            {
+                kept.push_str("  ");
+            }
+            _ => {}
+        }
+        if lines.peek().is_some() {
+            kept.push('\n');
+        }
+    }
+    kept.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use gpui::http_client::{FakeHttpClient, Response};
+    use gpui::{AnyElement, App, Context, Render, TestAppContext};
+
+    use super::*;
+
+    struct Shown(fn(&App) -> AnyElement);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            (self.0)(cx)
+        }
+    }
+
+    const IMAGES: &str = "![a](https://evil.test/1.png?secret)\n\n\
+        [![b](https://evil.test/2.png)](https://evil.test)\n\n\
+        ![c][ref] <img src=\"https://evil.test/3.png\">\n\n\
+        <img src=\"https://evil.test/4.png\">\n\n\
+        | t |\n| - |\n| ![d](https://evil.test/5.png) |\n\n\
+        [ref]: https://evil.test/6.png";
+
+    /// Number of requests sent to show something.
+    fn requests(show: fn(&App) -> AnyElement, cx: &mut TestAppContext) -> usize {
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&count);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_http_client(FakeHttpClient::create(move |_| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                async { Ok(Response::new(Default::default())) }
+            }));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Shown(show));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        count.load(Ordering::Relaxed)
+    }
+
+    #[gpui::test]
+    fn showing_a_message_loads_nothing(cx: &mut TestAppContext) {
+        let show = |_: &App| rich_text("message".into(), IMAGES).into_any_element();
+        assert_eq!(requests(show, cx), 0);
+    }
+
+    /// Otherwise the test above would prove nothing.
+    #[gpui::test]
+    fn images_are_loaded_by_default(cx: &mut TestAppContext) {
+        let show = |_: &App| TextView::markdown("message", IMAGES).into_any_element();
+        assert!(requests(show, cx) > 0);
+    }
+
+    #[test]
+    fn lines_are_kept_but_code_is_untouched() {
+        assert_eq!(
+            keep_lines("À la une :\n• a\n• b\n\nFin"),
+            "À la une :  \n• a  \n• b\n\nFin"
+        );
+        let code = "```\na\nb\n```";
+        assert_eq!(keep_lines(code), code);
+        assert_eq!(keep_lines("```\na\n```\nb\nc"), "```\na\n```\nb  \nc");
+    }
+
+    #[test]
+    fn only_web_links_can_be_opened() {
+        assert!(is_web("https://blog.rust-lang.org") && is_web("HTTP://example.com"));
+        assert!(!is_web("file:///etc/passwd") && !is_web("javascript:alert(1)"));
+    }
+}

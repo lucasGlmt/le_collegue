@@ -1,6 +1,7 @@
 use std::net::{AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{StatusCode, header, uri::Authority};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -66,7 +67,7 @@ pub fn connect_address(address: &str) -> Result<SocketAddr, AddressError> {
 }
 
 /// The name through which a request was made, without the port.
-pub fn requested_host(request: &Request) -> Option<String> {
+fn requested_host(request: &Request) -> Option<String> {
     let host = request
         .headers()
         .get(header::HOST)
@@ -76,23 +77,30 @@ pub fn requested_host(request: &Request) -> Option<String> {
 }
 
 /// Whether this name always means this machine.
-pub fn is_local_host(host: &str) -> bool {
+fn is_local_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
-/// Middleware rejecting requests made through a domain name that is not local.
+/// Middleware rejecting requests made through a name that is neither local nor
+/// `domain`, in lowercase.
 ///
 /// Otherwise, a website could point its own domain to this machine and use the
 /// server from the browser of whoever visits it (DNS rebinding).
-pub async fn only_local_hosts(request: Request, next: Next) -> Response {
+pub async fn only_known_hosts(
+    State(domain): State<Option<Arc<str>>>,
+    request: Request,
+    next: Next,
+) -> Response {
     match requested_host(&request) {
-        Some(host) if is_local_host(&host) => next.run(request).await,
+        Some(host) if is_local_host(&host) || Some(&*host) == domain.as_deref() => {
+            next.run(request).await
+        }
         _ => forbidden_host(),
     }
 }
 
 /// The answer to requests made through a name that is not expected.
-pub fn forbidden_host() -> Response {
+fn forbidden_host() -> Response {
     crate::error(
         StatusCode::FORBIDDEN,
         "forbidden_host",
@@ -145,16 +153,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_local_hosts_are_accepted() {
-        let router = Router::new()
-            .route("/", get(|| async {}))
-            .layer(middleware::from_fn(only_local_hosts));
+    async fn only_known_hosts_are_accepted() {
+        let router =
+            Router::new()
+                .route("/", get(|| async {}))
+                .layer(middleware::from_fn_with_state(
+                    Some(Arc::from("ada.example.com")),
+                    only_known_hosts,
+                ));
 
         for (host, accepted) in [
             ("localhost", true),
             ("localhost:3000", true),
             ("127.0.0.1:3000", true),
             ("[::1]:3000", true),
+            ("ada.example.com", true),
+            ("Ada.example.com:443", true),
+            ("bob.ada.example.com", false),
             ("evil.com", false),
             ("evil.com:3000", false),
             ("localhost.evil.com", false),

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{LlmError, ToolCall};
@@ -76,4 +77,9 @@ pub(crate) fn tool_call(name: String, arguments: Value) -> Result<ToolCall, LlmE
         arguments => arguments,
     };
     Ok(ToolCall { name, arguments })
+}
+
+/// Reads what a response consumed. Not knowing it must not lose the response.
+pub(crate) fn usage<T: Default + DeserializeOwned>(body: &str) -> T {
+    serde_json::from_str(body).unwrap_or_default()
 }

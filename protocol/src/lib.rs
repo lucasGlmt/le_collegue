@@ -4,7 +4,11 @@
 //! These types are kept apart from those of the engine, which can so change
 //! without breaking clients.
 
+use std::collections::BTreeMap;
+use std::fmt;
+
 use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
@@ -17,6 +21,13 @@ pub struct Colleague {
     pub id: Uuid,
     #[cfg_attr(feature = "openapi", schema(example = "Ada"))]
     pub name: String,
+    /// Its role and how to behave, in this conversation and all its missions.
+    /// Empty if nothing was said.
+    #[cfg_attr(
+        feature = "openapi",
+        schema(example = "You are our accountant. Be formal.")
+    )]
+    pub instructions: String,
     /// How many of its messages in this conversation are unread.
     pub unread: usize,
     /// The private conversation with it: a mission that never ends. Messages are
@@ -30,6 +41,32 @@ pub struct NewColleague {
     /// Can't be blank.
     #[cfg_attr(feature = "openapi", schema(example = "Ada"))]
     pub name: String,
+    /// See [`Instructions`].
+    #[serde(default)]
+    pub instructions: String,
+}
+
+/// Longest instructions, in characters.
+pub const MAX_INSTRUCTIONS: usize = 4_000;
+
+/// Most notes that an agent keeps in mind.
+pub const MAX_NOTES: usize = 20;
+/// Longest title of a note, in characters.
+pub const MAX_NOTE_TITLE: usize = 80;
+/// Longest text of a note, in characters.
+pub const MAX_NOTE_TEXT: usize = 1_000;
+
+/// The role of a colleague and how to behave, in its conversation and all its
+/// missions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Instructions {
+    /// At most 4000 characters. Empty for none.
+    #[cfg_attr(
+        feature = "openapi",
+        schema(example = "You are our accountant. Be formal.")
+    )]
+    pub instructions: String,
 }
 
 /// An objective given to a colleague.
@@ -37,7 +74,8 @@ pub struct NewColleague {
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct Mission {
     pub id: Uuid,
-    pub colleague_id: Uuid,
+    /// Null if nobody is in charge of it. This never happens to a conversation.
+    pub colleague_id: Option<Uuid>,
     #[cfg_attr(
         feature = "openapi",
         schema(example = "Remind me to take a break every hour")
@@ -91,6 +129,8 @@ pub enum State {
     },
     /// Nothing to do until a human writes.
     Idle,
+    /// The mission is active, but has no colleague.
+    Unassigned,
     /// The mission is not active, see its status.
     Inactive,
 }
@@ -105,6 +145,16 @@ pub struct NewMission {
         schema(example = "Remind me to take a break every hour")
     )]
     pub objective: String,
+}
+
+/// Who is in charge of a mission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Assignment {
+    /// Null for nobody. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required))]
+    pub colleague_id: Option<Uuid>,
 }
 
 /// What to do on a mission.
@@ -198,6 +248,32 @@ pub struct Entry {
     pub event: Event,
 }
 
+/// What a mission tells the human, in the conversation of its colleague.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Report {
+    Said {
+        text: String,
+    },
+    /// It waits for an answer.
+    Asked {
+        question: String,
+    },
+    /// It waits for an approval, to give on the mission itself.
+    NeedsApproval {
+        skill: String,
+    },
+    Completed {
+        summary: String,
+    },
+    /// Its colleague reached its monthly limit, and does nothing until then.
+    OutOfBudget {
+        #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+        until: Timestamp,
+    },
+}
+
 /// Something that happened during a mission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -238,6 +314,17 @@ pub enum Event {
         text: String,
         channel: Channel,
     },
+    /// The human asked something about this mission in the conversation with its
+    /// colleague, who passed it on.
+    Requested {
+        text: String,
+    },
+    /// In a conversation: a mission of the colleague told the human something.
+    MissionReported {
+        mission: Uuid,
+        objective: String,
+        report: Report,
+    },
     /// The agent wrote to the human.
     AgentSaid {
         text: String,
@@ -263,12 +350,30 @@ pub enum Event {
     },
     /// The agent acted too much in a row, and was put to sleep.
     StepLimitReached,
+    /// The colleague reached its monthly limit: the agent does nothing until then,
+    /// or until the limit changes.
+    OutOfBudget {
+        #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+        until: Timestamp,
+    },
     Slept {
         #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
         until: Timestamp,
     },
     /// The agent has nothing to do until a human writes.
     Idled,
+    /// The mission was given to a colleague.
+    Assigned {
+        /// Its name.
+        colleague: String,
+    },
+    /// The mission was taken away from its colleague.
+    Unassigned,
+    /// The human agreed to replace the objective of the mission.
+    Redefined {
+        /// The new one.
+        objective: String,
+    },
     Completed {
         summary: String,
     },
@@ -330,6 +435,220 @@ pub struct Delivery {
     pub recipients: Vec<Uuid>,
 }
 
+/// How agents are set up and what they cost, as estimated from the published
+/// prices. All amounts are in millionths of a dollar, taxes excluded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Administration {
+    /// Version of the API.
+    pub version: String,
+    pub setup: Setup,
+    /// Sites that agents read without asking, in addition to those of the setup.
+    #[serde(default)]
+    pub sites: Vec<String>,
+    /// All plugins, including those that are not used.
+    #[serde(default)]
+    pub plugins: Vec<Plugin>,
+    /// Since the start of the month.
+    pub month: Spent,
+    /// The last 30 days, today being the last one.
+    pub days: Vec<DaySpending>,
+    /// All colleagues, since the start of the month.
+    pub colleagues: Vec<ColleagueSpending>,
+    /// Missions that cost something since the start of the month, the costliest
+    /// first. Conversations are left out.
+    pub missions: Vec<MissionSpending>,
+}
+
+/// A text in several languages, by code: `en` is always there.
+///
+/// Plugins speak to the human through apps that don't know them, each in its own
+/// language.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[cfg_attr(feature = "openapi", schema(example = json!({ "en": "Bot key", "fr": "Clé du bot" })))]
+pub struct Text(BTreeMap<String, String>);
+
+impl Text {
+    /// Used for the languages that a text lacks.
+    const FALLBACK: &str = "en";
+
+    /// The same text in all languages, such as an error of another program.
+    pub fn untranslated(text: impl Into<String>) -> Self {
+        Self(BTreeMap::from([(Self::FALLBACK.into(), text.into())]))
+    }
+
+    /// Adds or replaces a language.
+    #[must_use]
+    pub fn with(mut self, language: &str, text: impl Into<String>) -> Self {
+        self.0.insert(language.into(), text.into());
+        self
+    }
+
+    /// In this language, or else in English.
+    pub fn get(&self, language: &str) -> &str {
+        let text = self.0.get(language).or_else(|| self.0.get(Self::FALLBACK));
+        text.map_or("", String::as_str)
+    }
+}
+
+/// In English.
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.get(Self::FALLBACK))
+    }
+}
+
+/// Something that adds features to the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Plugin {
+    #[cfg_attr(feature = "openapi", schema(example = "telegram"))]
+    pub id: String,
+    pub name: String,
+    pub description: Text,
+    /// The only sites that it can reach.
+    pub hosts: Vec<String>,
+    /// What to fill in to use it. Their values are never given.
+    pub settings: Vec<PluginSetting>,
+    pub status: PluginStatus,
+}
+
+/// Something to fill in, to be drawn without knowing the plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PluginSetting {
+    pub key: String,
+    pub label: Text,
+    /// How to find it.
+    pub help: Text,
+    pub kind: SettingKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub enum SettingKind {
+    /// A text that must not be shown.
+    Secret,
+    /// A text. Those of newer versions are shown as such.
+    #[serde(other)]
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub enum PluginStatus {
+    /// Its settings are not filled in.
+    Off,
+    Starting,
+    /// The human has to open this address to finish.
+    ToLink {
+        text: Text,
+        url: String,
+    },
+    On {
+        text: Text,
+    },
+    /// It tries again by itself.
+    Failed {
+        error: Text,
+    },
+}
+
+/// Values of the settings of a plugin, by key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PluginValues {
+    pub values: BTreeMap<String, String>,
+}
+
+/// What a plugin says of its test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PluginTest {
+    pub text: Text,
+}
+
+/// What can only be changed on the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Setup {
+    /// Who runs the model.
+    #[cfg_attr(feature = "openapi", schema(example = "mistral"))]
+    pub provider: String,
+    #[cfg_attr(feature = "openapi", schema(example = "mistral-small-latest"))]
+    pub model: String,
+    /// Null if it is not known: what is spent is not either.
+    pub price: Option<Price>,
+    /// Sites that agents read without asking.
+    pub web_sites: Vec<String>,
+    /// The mail address of the agents, if they have one.
+    pub mail: Option<String>,
+}
+
+/// Price of a million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Price {
+    /// Read by the model.
+    pub input: u64,
+    /// Written by the model.
+    pub output: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Spent {
+    /// In millionths of a dollar.
+    pub cost: u64,
+    /// Number of requests to the model.
+    pub requests: u64,
+    /// Those among them whose price was not known: they are not in the cost.
+    pub unpriced: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct DaySpending {
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Date))]
+    pub date: Date,
+    pub spent: Spent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ColleagueSpending {
+    /// Null for all those that were deleted.
+    pub colleague_id: Option<Uuid>,
+    pub spent: Spent,
+    /// See [`Cap`].
+    pub cap: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct MissionSpending {
+    pub mission_id: Uuid,
+    pub objective: String,
+    pub spent: Spent,
+}
+
+/// Highest limit, in millionths of a dollar: a million dollars.
+pub const MAX_CAP: u64 = 1_000_000_000_000;
+
+/// What a colleague can spend each month. Once this is reached, it does nothing
+/// until the next month: its last request may exceed it a little.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Cap {
+    /// In millionths of a dollar. Null for no limit. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = 5_000_000))]
+    pub monthly: Option<u64>,
+}
+
 /// Something changed: what is known about it must be read again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -371,6 +690,9 @@ pub struct ErrorBody {
     /// Stable identifier, to be used by programs.
     #[cfg_attr(feature = "openapi", schema(example = "unknown_mission"))]
     pub code: String,
-    /// Explanation for humans. It may change.
+    /// Explanation for humans, in English. It may change.
     pub message: String,
+    /// The same one in other languages, if it comes from a plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<Text>,
 }

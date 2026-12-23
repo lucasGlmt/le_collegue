@@ -4,12 +4,19 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+/// Longest instructions that a colleague can be given, in characters: they are
+/// sent to the LLM at each decision.
+pub const MAX_INSTRUCTIONS: usize = 4_000;
+
 /// Errors returned when creating a [`Colleague`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ColleagueError {
     /// The name is empty or only contains whitespace.
     #[error("a colleague's name can't be blank")]
     BlankName,
+    /// The instructions are longer than [`MAX_INSTRUCTIONS`].
+    #[error("a colleague's instructions can't exceed {MAX_INSTRUCTIONS} characters")]
+    InstructionsTooLong,
 }
 
 /// A proactive agent, identified by a unique id.
@@ -20,6 +27,8 @@ pub enum ColleagueError {
 pub struct Colleague {
     id: Uuid,
     name: String,
+    #[serde(default)]
+    instructions: String,
 }
 
 /// A deserialized [`Colleague`] that is not validated yet.
@@ -27,6 +36,8 @@ pub struct Colleague {
 struct ColleagueData {
     id: Uuid,
     name: String,
+    #[serde(default)]
+    instructions: String,
 }
 
 impl TryFrom<ColleagueData> for Colleague {
@@ -35,7 +46,7 @@ impl TryFrom<ColleagueData> for Colleague {
     fn try_from(data: ColleagueData) -> Result<Self, ColleagueError> {
         Ok(Self {
             id: data.id,
-            ..Self::new(data.name)?
+            ..Self::new(data.name)?.with_instructions(data.instructions)?
         })
     }
 }
@@ -56,7 +67,26 @@ impl Colleague {
         Ok(Self {
             id: Uuid::new_v4(),
             name,
+            instructions: String::new(),
         })
+    }
+
+    /// Replaces the instructions: its role and how to behave, whatever its
+    /// missions. Empty if there is nothing to say.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ColleagueError::InstructionsTooLong`].
+    pub fn with_instructions(
+        mut self,
+        instructions: impl Into<String>,
+    ) -> Result<Self, ColleagueError> {
+        let instructions = instructions.into();
+        if instructions.chars().count() > MAX_INSTRUCTIONS {
+            return Err(ColleagueError::InstructionsTooLong);
+        }
+        self.instructions = instructions;
+        Ok(self)
     }
 
     /// The colleague's unique id.
@@ -67,6 +97,11 @@ impl Colleague {
     /// The colleague's display name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Its role and how to behave, whatever its missions. May be empty.
+    pub fn instructions(&self) -> &str {
+        &self.instructions
     }
 }
 
