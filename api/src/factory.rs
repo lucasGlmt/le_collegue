@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use engine::{BoxError, Brain, Mission, Skill};
+use engine::{BoxError, Brain, Mission, Skill, Watch};
 use llm::LlmBrain;
-use plugins::{Plugin, Telegram};
+use plugins::{Calendar, Plugin, Telegram};
 use skills::files::Workspace;
 use skills::mail::Mail;
 use skills::web::Web;
@@ -65,8 +65,12 @@ impl AgentFactory for LlmFactory {
         self.web.also_trust(sites);
     }
 
+    fn watches(&self) -> Vec<Arc<dyn Watch>> {
+        self.mail.iter().map(Mail::watch).collect()
+    }
+
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
-        vec![Arc::new(Telegram)]
+        vec![Arc::new(Telegram), Arc::new(Calendar)]
     }
 
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {

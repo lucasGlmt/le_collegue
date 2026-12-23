@@ -21,7 +21,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::{BoxError, Skill};
+use engine::{BoxError, Skill, Watch};
 use lettre::Address;
 
 /// For each exchange with a server.
@@ -94,6 +94,11 @@ impl Mail {
             smtp: Server::parse(&account.smtp, 465)?,
             encrypted,
         })))
+    }
+
+    /// Tells when mails arrive.
+    pub fn watch(&self) -> Arc<dyn Watch> {
+        Arc::new(read::NewMail(self.clone()))
     }
 
     /// The skills using this account.

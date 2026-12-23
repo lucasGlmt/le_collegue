@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Author, BoxError, Brain, Channel, Context, Decision, Engine, EngineError, Event, Limits,
-    MAX_MESSAGE, Mission, MissionStatus, Skill, State,
+    MAX_MESSAGE, Mission, MissionStatus, SignalInfo, Skill, State,
 };
 use uuid::Uuid;
 
@@ -482,6 +482,98 @@ fn message_wakes_up_the_agent() {
     assert_eq!(
         events(&engine)[1..3],
         [human_said("Hi"), agent_said("Hello")]
+    );
+}
+
+#[test]
+fn followed_signals_wake_up_the_agent() {
+    let follow = |names: &[&str]| Decision::Follow {
+        signals: names.iter().map(|name| (*name).into()).collect(),
+    };
+    let followed = |name: &str| Event::Followed {
+        signals: vec![name.into()],
+    };
+    let signaled = |text: &str| Event::Signaled {
+        signal: "mail".into(),
+        text: text.into(),
+    };
+    let sleep = || Decision::SleepUntil(at(3600));
+    let sleeping = State::Sleeping { until: at(3600) };
+    let mut engine = engine([
+        follow(&["mail", "unknown"]),
+        sleep(),
+        use_skill("sensitive", "x"),
+        sleep(),
+        follow(&[]),
+        sleep(),
+    ])
+    .with_signals(|| {
+        ["mail", "other"]
+            .map(|name| SignalInfo {
+                name: name.into(),
+                description: String::new(),
+            })
+            .into()
+    });
+    engine.signal(at(0), "mail", "too early");
+    assert!(events(&engine).is_empty());
+    assert_eq!(engine.tick(at(0)), sleeping);
+    assert_eq!(events(&engine)[0], followed("mail"));
+
+    engine.signal(at(1), "other", "x");
+    assert_eq!(engine.state(), sleeping);
+    engine.pause().unwrap();
+    engine.signal(at(1), "mail", "paused");
+    engine.resume().unwrap();
+    assert_eq!(engine.state(), sleeping);
+
+    engine.signal(at(2), "mail", "first");
+    assert_eq!(engine.state(), State::Ready);
+    assert_eq!(events(&engine).last(), Some(&signaled("first")));
+    // It waits for the human, and reads it afterwards.
+    let waiting = engine.tick(at(2));
+    engine.signal(at(3), "mail", "second");
+    assert_eq!(engine.state(), waiting);
+    assert_eq!(events(&engine).last(), Some(&signaled("second")));
+    engine.deny(at(3), "").unwrap();
+    assert_eq!(engine.tick(at(3)), sleeping);
+
+    // It follows nothing anymore.
+    engine.signal(at(4), "mail", "third");
+    engine.tick(at(4));
+    let count = engine.journal().len();
+    engine.signal(at(5), "mail", "fourth");
+    assert_eq!(engine.journal().len(), count);
+    assert_eq!(engine.state(), sleeping);
+}
+
+#[test]
+fn signals_do_not_go_beyond_the_budget() {
+    let mut engine = engine([
+        Decision::Follow {
+            signals: vec!["mail".into()],
+        },
+        complete(),
+    ])
+    .with_signals(|| {
+        vec![SignalInfo {
+            name: "mail".into(),
+            description: String::new(),
+        }]
+    })
+    .with_limits(Limits {
+        max_steps: 1,
+        ..Limits::default()
+    });
+    engine.tick(at(0));
+    let mut engine = engine.with_budget(|_, now| (now < at(1000)).then_some(at(1000)));
+    let stopped = State::Sleeping { until: at(1000) };
+    assert_eq!(engine.tick(at(60)), stopped);
+    engine.signal(at(61), "mail", "x");
+    assert_eq!(engine.state(), stopped);
+    assert_eq!(
+        engine.tick(at(1000)),
+        State::Inactive(MissionStatus::Completed)
     );
 }
 

@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde_json::Value;
 use url::{Host, Url};
 
+use crate::google::{Key, Tokens};
 use crate::i18n::problem;
 use crate::{Answer, Manifest, Problem};
 
@@ -14,8 +15,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
 
 /// Reaches sites on behalf of plugins.
-#[derive(Debug, Clone)]
-pub struct Network(ureq::Agent);
+#[derive(Clone)]
+pub struct Network {
+    agent: ureq::Agent,
+    tokens: Tokens,
+}
 
 impl Default for Network {
     fn default() -> Self {
@@ -29,30 +33,56 @@ impl Default for Network {
             .max_redirects_will_error(false)
             .proxy(None)
             .build();
-        Self(config.into())
+        Self {
+            agent: config.into(),
+            tokens: Tokens::default(),
+        }
     }
 }
 
 impl Network {
-    /// Does [`Host::post`](crate::Host::post) for a plugin with these settings.
+    /// Does [`Host::post`](crate::Host::post) for a plugin with these settings, or
+    /// [`Host::get`](crate::Host::get) without a body.
     ///
     /// # Errors
     ///
     /// If the plugin can't reach this address, or nobody answers.
-    pub fn post(
+    pub fn ask(
         &self,
         manifest: &Manifest,
         settings: &BTreeMap<String, String>,
         url: &str,
-        body: &Value,
+        body: Option<&Value>,
     ) -> Result<Answer, Problem> {
         let (host, url) = address(manifest, settings, url)?;
+        let google = manifest.google.as_ref();
+        let access = google.map(|google| (key(settings, &google.key), &google.scope));
+        let token = access
+            .map(|(key, scope)| self.tokens.get(&self.agent, key, scope))
+            .transpose()?
+            .map(|token| format!("Bearer {token}"));
+
         // The details may hold the address, and so a secret.
-        let mut response = self
-            .0
-            .post(url.as_str())
-            .send_json(body)
-            .map_err(|_| problem!("error-no-answer", host = host.as_str()))?;
+        let mut response = match body {
+            Some(body) => {
+                let mut request = self.agent.post(url.as_str());
+                if let Some(token) = token {
+                    request = request.header("authorization", token);
+                }
+                request.send_json(body)
+            }
+            None => {
+                let mut request = self.agent.get(url.as_str());
+                if let Some(token) = token {
+                    request = request.header("authorization", token);
+                }
+                request.call()
+            }
+        }
+        .map_err(|_| problem!("error-no-answer", host = host.as_str()))?;
+        if let Some((key, scope)) = access.filter(|_| response.status().as_u16() == 401) {
+            self.tokens.forget(key, scope);
+        }
         Ok(Answer {
             status: response.status().as_u16(),
             body: response
@@ -63,6 +93,23 @@ impl Network {
                 .unwrap_or_default(),
         })
     }
+
+    /// Does [`Host::account`](crate::Host::account).
+    ///
+    /// # Errors
+    ///
+    /// If there is no valid key.
+    pub fn account(
+        manifest: &Manifest,
+        settings: &BTreeMap<String, String>,
+    ) -> Result<String, Problem> {
+        let name = manifest.google.as_ref().map_or("", |google| &google.key);
+        Ok(Key::parse(key(settings, name))?.client_email)
+    }
+}
+
+fn key<'a>(settings: &'a BTreeMap<String, String>, name: &str) -> &'a str {
+    settings.get(name).map_or("", String::as_str)
 }
 
 /// Checks an address, then fills it in. Returns its host too.

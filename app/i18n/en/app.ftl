@@ -84,21 +84,23 @@ sign-out-help = The private key will be removed from the keychain and will have 
 keychain-unreadable = The keychain could not be read. Please enter your sign-in details again.
 keychain-unwritable = The keychain could not be updated. You will have to sign in again next time.
 keychain-kept = The private key could not be removed from the keychain. Delete the "le-collegue" entry yourself.
-connection-invalid-address = Invalid address. Expected something like collegue.example.com.
+connection-invalid-address = Invalid address. Expected something like collegue.example.com, or http://10.8.0.1:3000 through a VPN.
 connection-unreachable = { $address } is not responding. Check the address, your connection and the HTTPS certificate of the server.
+connection-unreachable-vpn = { $address } is not responding. Through a VPN, try { $plain }.
 connection-unreachable-local = { $address } is not responding. Check that the API is running.
 connection-unauthorized = The server rejected this private key.
 connection-invalid-response = { $address } did not answer as expected. Check that it is a Le Collègue server, of the same version as the app.
 
 ## Errors
 
-error-invalid-address = Invalid API address. Outside this machine, it must start with https://.
+error-invalid-address = Invalid API address. Outside this machine and a VPN, it must start with https://.
 error-unreachable = The server is not responding.
 error-unauthorized = The server rejected the private key. Sign out from Administration to change it.
 error-invalid-response = Unexpected answer from the server. The app and the server may have different versions.
 error-plugin = Connector failure: { $reason }.
 # { $code } comes from the server, { $message } is in English.
 error-refused = { $code ->
+    [forbidden_host] The server rejects this address. Set it as its API_HOST, without http:// nor port, then recreate it.
     [unknown_mission] This mission no longer exists.
     [unknown_colleague] This colleague no longer exists.
     [invalid_colleague] The name is empty or the instructions are too long.
@@ -179,6 +181,7 @@ approval = { $skill ->
     [create_file] { $name } asks to create this file:
     [replace_file] { $name } asks to change this file:
     [create_mission] { $name } suggests this new mission:
+    [add_event] { $name } asks to add this event to your calendar:
    *[other] { $name } asks to use { $skill } with this data:
 }
 approval-change-mission = { $name } suggests a new objective for "{ $mission }":
@@ -283,6 +286,8 @@ skill = { $name ->
     [pause_mission] Pause a mission
     [resume_mission] Resume a mission
     [cancel_mission] Stop a mission
+    [list_events] Check the calendar
+    [add_event] Add an event to the calendar
    *[other] { $name }
 }
 event-skill-succeeded = { $skill }: succeeded
@@ -305,6 +310,15 @@ event-brain-failed = Model failure
 event-step-limit = Too many actions in a row: forced pause
 event-slept = Asleep until { $time }
 event-idled = Waiting for a message
+event-followed = Will wake up for: { $signals }
+event-unfollowed = No longer follows anything
+event-signaled = Woken up: { $signal }
+signal = { $name ->
+    [new_mail] new mail
+    [event_soon] event coming up
+    [calendar_changed] calendar changed
+   *[other] { $name }
+}
 event-assigned = Assigned to { $name }
 event-unassigned = Left without a colleague
 event-redefined = New objective
@@ -317,6 +331,12 @@ report-budget = Spending limit reached: stopped until { $time }. You can change 
 
 ## Administration
 
+tab-spending = Spending
+tab-connectors = Connectors
+tab-sites = Sites
+tab-settings = Settings
+
+spending-help = Amounts are estimates before tax: only the invoice of the provider is authoritative.
 this-month = This month
 last-days = Last 30 days
 by-colleague = By colleague, this month
@@ -342,7 +362,6 @@ cap-removed = Limit removed.
 cap-reached = Limit reached: stopped until next month
 cap-usage = { $cost } of { $cap }
 
-plugins = Connectors
 plugin-set-up = Configure…
 plugin-link = Link
 plugin-saved = { $name } is configured.
@@ -351,6 +370,7 @@ plugin-remove-help = Its configuration will be deleted from the server and will 
 plugin-failed = Not working, trying again automatically: { $reason }
 
 sites = Sites always allowed
+sites-none = No sites
 site-removed = Site removed.
 site-remove-help = Your approval will be requested again before reading { $site }.
 
@@ -368,4 +388,4 @@ setup-sites-none = None
 setup-mail = Email address
 setup-mail-none = None
 setup-version = API version
-setup-help = These settings are changed in the .env file of the server. Amounts are estimates before tax: only the invoice of the provider is authoritative.
+setup-help = These settings are changed in the .env file of the server.

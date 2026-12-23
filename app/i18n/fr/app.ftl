@@ -87,21 +87,23 @@ sign-out-help = La clé privée sera retirée du trousseau et devra être saisie
 keychain-unreadable = Lecture du trousseau impossible. Veuillez saisir à nouveau vos informations de connexion.
 keychain-unwritable = Enregistrement dans le trousseau impossible. La connexion devra être saisie au prochain lancement.
 keychain-kept = La clé privée n'a pas pu être retirée du trousseau. Supprimez-y vous-même l'entrée « le-collegue ».
-connection-invalid-address = Adresse invalide. Exemple attendu : collegue.example.com.
+connection-invalid-address = Adresse invalide. Exemples attendus : collegue.example.com, ou http://10.8.0.1:3000 à travers un VPN.
 connection-unreachable = { $address } ne répond pas. Vérifiez l'adresse, votre connexion et le certificat HTTPS du serveur.
+connection-unreachable-vpn = { $address } ne répond pas. À travers un VPN, essayez { $plain }.
 connection-unreachable-local = { $address } ne répond pas. Vérifiez que l'API est lancée.
 connection-unauthorized = Clé privée refusée par le serveur.
 connection-invalid-response = { $address } ne renvoie pas la réponse attendue. Vérifiez qu'il s'agit bien d'un serveur Le Collègue, dans la même version que l'app.
 
 ## Erreurs
 
-error-invalid-address = Adresse de l'API invalide. Hors de cette machine, elle doit commencer par https://.
+error-invalid-address = Adresse de l'API invalide. Hors de cette machine et d'un VPN, elle doit commencer par https://.
 error-unreachable = Le serveur ne répond pas.
 error-unauthorized = Clé privée refusée par le serveur. Déconnectez-vous depuis Administration pour en changer.
 error-invalid-response = Réponse inattendue du serveur. L'app et le serveur n'ont peut-être pas la même version.
 error-plugin = Échec du connecteur : { $reason }.
 # { $code } vient du serveur, { $message } est en anglais.
 error-refused = { $code ->
+    [forbidden_host] Le serveur refuse cette adresse. Indiquez-la dans son réglage API_HOST, sans http:// ni port, puis recréez-le.
     [unknown_mission] Cette mission n'existe plus.
     [unknown_colleague] Ce collègue n'existe plus.
     [invalid_colleague] Nom vide ou consignes trop longues.
@@ -182,6 +184,7 @@ approval = { $skill ->
     [create_file] { $name } demande à créer ce fichier :
     [replace_file] { $name } demande à modifier ce fichier :
     [create_mission] { $name } propose cette nouvelle mission :
+    [add_event] { $name } demande à ajouter cet événement à votre agenda :
    *[other] { $name } demande à utiliser { $skill } avec ces données :
 }
 approval-change-mission = { $name } propose un nouvel objectif pour « { $mission } » :
@@ -286,6 +289,8 @@ skill = { $name ->
     [pause_mission] Mettre une mission en pause
     [resume_mission] Reprendre une mission
     [cancel_mission] Arrêter une mission
+    [list_events] Consulter l'agenda
+    [add_event] Ajouter un événement à l'agenda
    *[other] { $name }
 }
 event-skill-succeeded = { $skill } : réussi
@@ -308,6 +313,15 @@ event-brain-failed = Échec du modèle
 event-step-limit = Trop d'actions consécutives : pause forcée
 event-slept = En veille jusqu'au { $time }
 event-idled = En attente d'un message
+event-followed = Se réveillera pour : { $signals }
+event-unfollowed = Ne suit plus rien
+event-signaled = Réveil : { $signal }
+signal = { $name ->
+    [new_mail] nouveau mail
+    [event_soon] rendez-vous proche
+    [calendar_changed] agenda modifié
+   *[other] { $name }
+}
 event-assigned = Confiée à { $name }
 event-unassigned = Retirée à son collègue
 event-redefined = Nouvel objectif
@@ -320,6 +334,12 @@ report-budget = Plafond de dépenses atteint : arrêt jusqu'au { $time }. Vous p
 
 ## Administration
 
+tab-spending = Dépenses
+tab-connectors = Connecteurs
+tab-sites = Sites
+tab-settings = Réglages
+
+spending-help = Les montants sont des estimations hors taxes : seule la facture du fournisseur fait foi.
 this-month = Ce mois-ci
 last-days = 30 derniers jours
 by-colleague = Par collègue, ce mois-ci
@@ -345,7 +365,6 @@ cap-removed = Plafond supprimé.
 cap-reached = Plafond atteint : arrêt jusqu'au mois prochain
 cap-usage = { $cost } sur { $cap }
 
-plugins = Connecteurs
 plugin-set-up = Configurer…
 plugin-link = Relier
 plugin-saved = { $name } est configuré.
@@ -354,6 +373,7 @@ plugin-remove-help = Sa configuration sera supprimée du serveur et devra être 
 plugin-failed = En panne, nouvel essai automatique : { $reason }
 
 sites = Sites toujours autorisés
+sites-none = Aucun site
 site-removed = Site retiré.
 site-remove-help = Votre accord sera de nouveau demandé avant de lire { $site }.
 
@@ -371,4 +391,4 @@ setup-sites-none = Aucun
 setup-mail = Adresse e-mail
 setup-mail-none = Aucune
 setup-version = Version de l'API
-setup-help = Ces réglages se modifient dans le fichier .env du serveur. Les montants sont des estimations hors taxes : seule la facture du fournisseur fait foi.
+setup-help = Ces réglages se modifient dans le fichier .env du serveur.

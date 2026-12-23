@@ -126,6 +126,9 @@ mod tests {
             ("127.0.0.1", "127.0.0.1:3000"),
             ("localhost.example.com", "https://localhost.example.com"),
             ("http://203.0.113.7", "http://203.0.113.7"),
+            (" http://10.8.0.1:4000 ", "http://10.8.0.1:4000"),
+            // Encryption is given up only when asked.
+            ("10.8.0.1:4000", "https://10.8.0.1:4000"),
             ("", ""),
         ] {
             assert_eq!(complete(typed), expected, "{typed}");

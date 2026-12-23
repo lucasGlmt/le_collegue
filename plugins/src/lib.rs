@@ -11,6 +11,8 @@
 
 #![warn(missing_docs)]
 
+mod calendar;
+mod google;
 mod i18n;
 mod network;
 mod telegram;
@@ -21,6 +23,7 @@ use std::fmt;
 use protocol::{PluginStatus, SettingKind, Text};
 use serde_json::Value;
 
+pub use calendar::Calendar;
 pub use network::Network;
 pub use telegram::Telegram;
 
@@ -43,7 +46,8 @@ impl<E: Error> From<E> for Problem {
     }
 }
 
-/// Links the general channel to another service.
+/// Links colleagues to another service: it gives them [tools](Self::tools), or carries
+/// their [conversations](Self::messenger) with the human.
 ///
 /// Its methods may be called at the same time, from several threads. The texts that
 /// they return are in all the languages that the plugin speaks: the app chooses.
@@ -58,6 +62,84 @@ pub trait Plugin: Send + Sync {
     /// Why it does not work.
     fn test(&self, host: &dyn Host) -> Result<Text, Problem>;
 
+    /// How it carries conversations, if it does.
+    fn messenger(&self) -> Option<&dyn Messenger> {
+        None
+    }
+
+    /// What it lets colleagues do. This never changes.
+    fn tools(&self) -> Vec<Tool> {
+        Vec::new()
+    }
+
+    /// What it can look for, for colleagues to react to it. This never changes.
+    fn signals(&self) -> Vec<Signal> {
+        Vec::new()
+    }
+
+    /// Finds what happened since the last time, for one of its signals. `since` is the
+    /// position returned then, `None` the first time.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is tried again later, from the same position.
+    fn look(&self, _host: &dyn Host, signal: &str, _since: Option<&str>) -> Result<News, Problem> {
+        Err(Problem(Text::untranslated(format!(
+            "unknown signal {signal}"
+        ))))
+    }
+
+    /// Finds out whether the input of a tool makes sense, before the human is asked to
+    /// approve it. This reaches nothing.
+    ///
+    /// # Errors
+    ///
+    /// Why it would fail, for the colleague.
+    fn check(&self, _tool: &str, _input: &str) -> Result<(), Problem> {
+        Ok(())
+    }
+
+    /// Runs one of its tools, and tells the colleague what happened.
+    ///
+    /// # Errors
+    ///
+    /// Why it failed.
+    fn run(&self, _host: &dyn Host, tool: &str, _input: &str) -> Result<String, Problem> {
+        Err(Problem(Text::untranslated(format!("unknown tool {tool}"))))
+    }
+}
+
+/// Something that colleagues can do with a plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tool {
+    /// Unique among all that colleagues can do.
+    pub name: String,
+    /// What it does and what input it expects, written for them.
+    pub description: String,
+    /// Whether the human must approve each use.
+    pub requires_approval: bool,
+}
+
+/// Something that a plugin looks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signal {
+    /// Unique among all that colleagues can follow.
+    pub name: String,
+    /// What it tells and when, written for them.
+    pub description: String,
+}
+
+/// What a plugin finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct News {
+    /// Where to look from next time.
+    pub position: String,
+    /// What happened, for colleagues. `None` if nothing did.
+    pub text: Option<String>,
+}
+
+/// Carries conversations between the human and colleagues.
+pub trait Messenger: Send + Sync {
     /// Whether everything is ready, or what the human still has to do. Asked before
     /// each [`receive`](Self::receive).
     ///
@@ -72,7 +154,7 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn receive(&self, host: &dyn Host) -> Result<Vec<String>, Problem>;
+    fn receive(&self, host: &dyn Host) -> Result<Vec<Incoming>, Problem>;
 
     /// Sends a message of a colleague to the human. Only called once
     /// [ready](PluginStatus::On).
@@ -80,15 +162,36 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn send(&self, host: &dyn Host, author: &str, text: &str) -> Result<(), Problem>;
+    fn send(&self, host: &dyn Host, message: &Outgoing<'_>) -> Result<(), Problem>;
 
-    /// Tells something to the human about what they just wrote, in the language that
-    /// they use there.
+    /// Tells something to the human about a conversation, in the language that they use
+    /// there. `thread` is the same as in [`Outgoing`].
     ///
     /// # Errors
     ///
     /// Any failure. This is tried again later.
-    fn tell(&self, host: &dyn Host, text: &Text) -> Result<(), Problem>;
+    fn tell(&self, host: &dyn Host, text: &Text, thread: Option<&str>) -> Result<(), Problem>;
+}
+
+/// What a colleague writes to the human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outgoing<'a> {
+    /// The name of the colleague.
+    pub author: &'a str,
+    /// What it says.
+    pub text: &'a str,
+    /// Identifies a private conversation, `None` for the general channel. It is given
+    /// back with the replies of the human, and means nothing to the plugin.
+    pub thread: Option<&'a str>,
+}
+
+/// What the human writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incoming {
+    /// What they say.
+    pub text: String,
+    /// The one of the message that they reply to, if it was private.
+    pub thread: Option<String>,
 }
 
 /// What a plugin is, and all that it needs.
@@ -104,6 +207,17 @@ pub struct Manifest {
     pub hosts: Vec<String>,
     /// What the human has to fill in. All are required.
     pub settings: Vec<Setting>,
+    /// How its requests are signed for Google, if they are.
+    pub google: Option<Google>,
+}
+
+/// Signs all requests of a plugin with a service account of Google.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Google {
+    /// The setting that holds the key of the account, as JSON.
+    pub key: String,
+    /// What is asked for, as an address.
+    pub scope: String,
 }
 
 /// Something that the human has to fill in.
@@ -121,6 +235,13 @@ pub struct Setting {
 
 /// What a plugin can do outside.
 pub trait Host {
+    /// Same as [`post`](Self::post), to read something.
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn get(&self, url: &str) -> Result<Answer, Problem>;
+
     /// Sends JSON to one of the sites of the [`Manifest`]. `{key}` in the address
     /// is replaced by the value of this setting: this is the only way to use a
     /// secret.
@@ -130,6 +251,13 @@ pub trait Host {
     /// If the address is not allowed, or nobody answers. Whatever the status, an
     /// answer is not an error.
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem>;
+
+    /// The address of the account that signs requests, see [`Manifest::google`].
+    ///
+    /// # Errors
+    ///
+    /// If there is none, or its key is invalid.
+    fn account(&self) -> Result<String, Problem>;
 
     /// A value kept for the plugin, until its settings change.
     ///

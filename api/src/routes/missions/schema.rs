@@ -235,6 +235,8 @@ fn event(event: engine::Event) -> Event {
             until: timestamp(until),
         },
         E::Idled => Event::Idled,
+        E::Followed { signals } => Event::Followed { signals },
+        E::Signaled { signal, text } => Event::Signaled { signal, text },
         E::Assigned { colleague } => Event::Assigned { colleague },
         E::Unassigned => Event::Unassigned,
         E::Redefined { objective } => Event::Redefined { objective },

@@ -7,7 +7,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 - `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort. On peut lui écrire à tout moment, ce qui le réveille
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
-- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et le connecteur Telegram
+- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram et Google Agenda
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
@@ -141,7 +141,7 @@ Le bouton « + » ajoute un collègue, avec son nom, son rôle et ses consignes.
 
 Un collègue connaît ses missions. Demande-lui dans son canal d'en exécuter une ou de répondre à sa question : il la réveille tout de suite. Ce que ses missions t'écrivent, te demandent ou terminent arrive dans ce même canal, avec un lien vers la mission. Seuls les accords se donnent sur la mission elle-même.
 
-« Administration », en bas à gauche, montre ce qui concerne tout le monde : les dépenses, les plafonds et les réglages du serveur.
+« Administration », en bas à gauche, montre ce qui concerne tout le monde, en quatre onglets : les dépenses et les plafonds, les connecteurs, les sites toujours autorisés, et les réglages (la langue et le serveur).
 
 Dans `app/src` :
 
@@ -186,7 +186,7 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 |---|---|
 | `API_TOKEN` | Jeton que les clients doivent envoyer (`Authorization: Bearer …`), obligatoire, 32 caractères minimum |
 | `API_ADDRESS` | Adresse d'écoute, `127.0.0.1:3000` par défaut |
-| `API_HOST` | Nom de domaine de l'API si elle en a un, servi en HTTPS par un proxy, sans `https://` |
+| `API_HOST` | Nom de domaine de l'API si elle en a un, servi en HTTPS par un proxy, sans `https://`, ou son adresse IP dans un VPN |
 | `API_DATABASE` | Base SQLite, `.le_collegue/api.db` par défaut |
 | `WEB_SITES` | Sites que les agents lisent sans demander, séparés par des virgules (ex. `lemonde.fr,rust-lang.org`), aucun par défaut |
 | `MAIL_ADDRESS`, `MAIL_PASSWORD`, `MAIL_IMAP`, `MAIL_SMTP` | Compte mail des agents : tout ou rien, aucun par défaut. Serveurs sous la forme `hôte` ou `hôte:port` (993 et 465 par défaut) |
@@ -207,7 +207,34 @@ Le canal Général peut aussi vivre dans une conversation avec un bot Telegram :
 2. Dans l'app, Administration > Connecteurs > Telegram > « Configurer… » : colle la clé, « Tester », puis « Enregistrer »
 3. Clique sur « Relier », puis sur Démarrer dans Telegram
 
-Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répondent t'est envoyé. Ils peuvent aussi t'y prévenir directement, depuis une conversation privée ou une mission : « chaque matin, envoie-moi la météo sur Telegram ». Les messages que tu écris dans l'app n'y sont pas recopiés, les conversations privées et les demandes d'accord n'y passent pas. Le bot n'écoute que la conversation reliée. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
+Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répondent t'est envoyé. Ils peuvent aussi t'y prévenir directement, depuis une conversation privée ou une mission : « chaque matin, envoie-moi la météo sur Telegram ».
+
+Pour écrire à un seul collègue, réponds à l'un de ses messages marqués « en privé », avec le geste « Répondre » de Telegram. Ta réponse arrive dans votre conversation privée, et la suite t'est envoyée sur Telegram jusqu'à ce que tu lui écrives depuis l'app. Un message écrit sans répondre va dans Général, donc à tous.
+
+Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
+
+### Google Agenda
+
+Tes collègues peuvent consulter ton agenda (« je suis libre quand jeudi ? ») et y ajouter des événements, avec ton accord à chaque fois. Ils y accèdent par un compte de service : un compte technique, gratuit, avec lequel tu partages l'agenda.
+
+1. Sur [Google Cloud](https://console.cloud.google.com), crée un projet, puis active [l'API Google Calendar](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com)
+2. Dans [Comptes de service](https://console.cloud.google.com/iam-admin/serviceaccounts), crée un compte, sans aucun rôle. Ouvre-le, puis Clés > Ajouter une clé > JSON : un fichier est téléchargé
+3. Dans [Google Agenda](https://calendar.google.com), ouvre les paramètres de ton agenda, puis partage-le avec l'adresse du compte (`client_email` dans le fichier). Choisis « Apporter des modifications aux événements », ou « Voir tous les détails » pour la lecture seule
+4. Dans l'app, Administration > Connecteurs > Google Calendar > « Configurer… » : ton adresse Gmail, puis tout le contenu du fichier. « Tester », puis « Enregistrer »
+
+Supprime ensuite le fichier : il donne accès à l'agenda. La clé est enregistrée dans la base du serveur. Le titre, le lieu et l'heure des événements consultés sont envoyés au fournisseur du modèle. Les collègues n'invitent personne, et ne modifient ni ne suppriment rien. Les heures sont celles du serveur (`TZ`).
+
+### Réveils
+
+Un agent choisit quand il se réveille. Il peut aussi suivre des signaux : le serveur regarde chaque minute s'il y a du nouveau, sans rien demander au LLM, et ne réveille que les agents concernés. Il suffit de le demander à un collègue : « préviens-moi quand Paul m'écrit », « prépare-moi un point avant chaque rendez-vous ».
+
+| Signal | Quand |
+|---|---|
+| `new_mail` | un mail arrive dans la boîte de réception, si un compte mail est configuré |
+| `event_soon` | un événement de l'agenda commence dans moins de 30 minutes |
+| `calendar_changed` | un événement des 3 prochains mois est ajouté, modifié ou supprimé par quelqu'un d'autre qu'un collègue |
+
+Ce qui arrive pendant que le serveur est arrêté est signalé à son redémarrage. Chaque signal suivi coûte au moins une demande au LLM : un agent qui suit les mails se réveille à chaque arrivée, même pour une publicité.
 
 ### Dépenses
 
@@ -253,7 +280,9 @@ collegue.example.com {
 
 Ajoute `-e API_HOST=collegue.example.com` à la commande `docker run`, puis connecte l'app à `collegue.example.com`.
 
-Sans nom de domaine, passe par un tunnel SSH et connecte l'app à `localhost` :
+À travers un VPN qui chiffre déjà, comme WireGuard, le proxy est inutile. Pour un serveur à l'adresse `10.8.0.1` du VPN, publie le port sur elle seule (`-p 10.8.0.1:3000:3000`), ajoute `-e API_HOST=10.8.0.1`, puis connecte l'app à `http://10.8.0.1:3000`, avec `http://` et le port. Ne le fais pas sur un simple réseau local ou Wi-Fi : le jeton y serait lisible.
+
+Sans nom de domaine ni VPN, passe par un tunnel SSH et connecte l'app à `localhost` :
 
 ```bash
 ssh -N -L 3000:127.0.0.1:3000 <serveur>

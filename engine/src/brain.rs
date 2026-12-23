@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
-use crate::{BoxError, Channel, Colleague, Entry, Memory, Mission, SkillInfo, State};
+use crate::{BoxError, Channel, Colleague, Entry, Memory, Mission, SignalInfo, SkillInfo, State};
 
 /// Chooses what an agent does next, typically by asking an LLM.
 ///
@@ -59,6 +59,10 @@ pub struct Context<'a> {
     pub shared: &'a Memory,
     /// The skills that can be used.
     pub skills: &'a [SkillInfo],
+    /// The signals that can be followed.
+    pub signals: &'a [SignalInfo],
+    /// The names of those that are followed.
+    pub followed: &'a [String],
     /// Shortest sleep allowed: a shorter one is extended.
     pub min_sleep: Duration,
 }
@@ -77,6 +81,11 @@ pub enum Decision {
     SleepUntil(SystemTime),
     /// Do nothing until a human writes.
     Wait,
+    /// Be woken up by these signals from now on, and no longer by others.
+    Follow {
+        /// Names of the signals.
+        signals: Vec<String>,
+    },
     /// Ask a question and wait for the answer.
     AskHuman {
         /// The question.

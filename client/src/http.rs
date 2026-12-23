@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{BufRead, BufReader};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -45,7 +45,8 @@ impl fmt::Debug for Http {
 
 impl Http {
     /// The API at `address`: `https://collegue.example.com`, or `127.0.0.1:3000`
-    /// on this machine. This does not connect to it.
+    /// on this machine. `http://10.8.0.1:3000` is accepted for private IP addresses
+    /// only: whoever writes it knows that a VPN encrypts. This does not connect to it.
     ///
     /// # Errors
     ///
@@ -127,6 +128,15 @@ fn origin(address: &str) -> Result<String, Error> {
         }
         return Ok(format!("https://{host}"));
     }
+    if let Some(host) = address.strip_prefix("http://") {
+        let host = host.strip_suffix('/').unwrap_or(host);
+        return match host.parse::<SocketAddr>() {
+            Ok(socket) if is_private(socket.ip()) => Ok(format!("http://{socket}")),
+            _ => Err(invalid(
+                "is not a private IP address with a port: use https://",
+            )),
+        };
+    }
     let local: SocketAddr = address
         .parse()
         .map_err(|_| invalid("is neither like 127.0.0.1:3000 nor https://"))?;
@@ -134,6 +144,18 @@ fn origin(address: &str) -> Result<String, Error> {
         return Err(invalid("is not on this machine: use https://"));
     }
     Ok(format!("http://{local}"))
+}
+
+/// Whether an address can't be reached from the Internet, as those of VPNs.
+fn is_private(ip: IpAddr) -> bool {
+    match ip {
+        // 100.64.0.0/10 is used by Tailscale among others.
+        IpAddr::V4(ip) => {
+            let [first, second, ..] = ip.octets();
+            ip.is_private() || ip.is_loopback() || (first == 100 && second & 0xc0 == 64)
+        }
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback(),
+    }
 }
 
 /// Reads the error of a response that is not a success.

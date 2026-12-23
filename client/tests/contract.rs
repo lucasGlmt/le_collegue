@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use plugins::{Host, Manifest, Plugin, Problem, Telegram};
+use plugins::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Telegram};
 use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Text, Update};
 use server::Secret;
 use store::Store;
@@ -65,22 +65,28 @@ impl Plugin for FakeTelegram {
         Err(Problem(Text::untranslated("refused")))
     }
 
+    fn messenger(&self) -> Option<&dyn Messenger> {
+        Some(self)
+    }
+}
+
+impl Messenger for FakeTelegram {
     fn status(&self, host: &dyn Host) -> Result<PluginStatus, Problem> {
         host.save("is_kept", "yes")?;
         let text = Text::untranslated("ready");
         Ok(PluginStatus::On { text })
     }
 
-    fn receive(&self, _: &dyn Host) -> Result<Vec<String>, Problem> {
+    fn receive(&self, _: &dyn Host) -> Result<Vec<Incoming>, Problem> {
         std::thread::sleep(Duration::from_millis(20));
         Ok(Vec::new())
     }
 
-    fn send(&self, _: &dyn Host, _: &str, _: &str) -> Result<(), Problem> {
+    fn send(&self, _: &dyn Host, _: &Outgoing<'_>) -> Result<(), Problem> {
         Ok(())
     }
 
-    fn tell(&self, _: &dyn Host, _: &Text) -> Result<(), Problem> {
+    fn tell(&self, _: &dyn Host, _: &Text, _: Option<&str>) -> Result<(), Problem> {
         Ok(())
     }
 }
@@ -408,13 +414,18 @@ fn connection_is_checked() {
 }
 
 #[test]
-fn token_is_only_sent_to_this_machine_or_encrypted() {
+fn token_is_only_sent_encrypted_to_this_machine_or_through_a_vpn() {
     for address in [
         "192.168.1.2:3000",
         "0.0.0.0:3000",
         "example.com:80",
         "",
         "http://example.com",
+        "http://203.0.113.7:3000",
+        "http://100.128.0.1:3000",
+        "http://10.8.0.1",
+        "http://10.8.0.1:3000/api",
+        "http://10.8.0.1:3000@example.com",
         "https://",
         "https://example.com/api",
         "https://me@example.com",
@@ -426,6 +437,10 @@ fn token_is_only_sent_to_this_machine_or_encrypted() {
     for address in [
         "https://collegue.example.com",
         "https://collegue.example.com/",
+        "http://10.8.0.1:3000",
+        "http://192.168.1.2:3000/",
+        "http://100.64.0.1:3000",
+        "http://[fd00::1]:3000",
         "https://192.168.1.2:8443",
     ] {
         assert!(Http::new(address, TOKEN).is_ok(), "{address}");

@@ -808,7 +808,7 @@ mod tests {
         assert!(cx.debug_bounds("approve").is_none());
 
         click(cx, "administration");
-        scroll_down(cx);
+        click(cx, "tab-sites");
         click(cx, "distrust-0");
         click(cx, "cancel");
         assert_eq!(sites().len(), 1);
@@ -824,6 +824,7 @@ mod tests {
         let is_off =
             || demo.administration().unwrap().plugins[0].status == protocol::PluginStatus::Off;
         click(cx, "administration");
+        click(cx, "tab-connectors");
         click(cx, "set-up-0");
         // Nothing is typed.
         click(cx, "save-plugin");
@@ -847,15 +848,33 @@ mod tests {
         assert!(is_off());
     }
 
-    /// Shows the end of the administration.
-    fn scroll_down(cx: &mut VisualTestContext) {
-        let position = cx.debug_bounds("cap-0").unwrap().center();
-        cx.simulate_event(gpui::ScrollEvent {
-            position,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-5000.0))),
-            ..Default::default()
-        });
-        cx.run_until_parked();
+    #[gpui::test]
+    fn a_key_on_several_lines_is_pasted_whole(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "administration");
+        click(cx, "tab-connectors");
+        click(cx, "set-up-1");
+        let command = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let key = "{\n  \"client_email\": \"ada@example.com\",\n  \"private_key\": \"a\\nb\"\n}\n";
+        // The other field can't be copied.
+        click(cx, "setting-calendar");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(key.into()));
+        cx.simulate_keystrokes(&format!("{command}-v"));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("nothing".into()));
+        cx.simulate_keystrokes(&format!("{command}-a {command}-c"));
+        let pasted = cx.read_from_clipboard().unwrap().text().unwrap();
+        let without_spaces = |text: &str| text.split_whitespace().collect::<String>();
+        assert_eq!(without_spaces(&pasted), without_spaces(key));
+
+        click(cx, "setting-key");
+        cx.simulate_input("{}");
+        click(cx, "save-plugin");
+        let status = demo.administration().unwrap().plugins[1].status.clone();
+        assert!(matches!(status, protocol::PluginStatus::On { .. }));
     }
 
     #[gpui::test]
@@ -865,7 +884,7 @@ mod tests {
         let (_, _, cx) = open_app(cx);
         assert_eq!(language(), Language::English);
         click(cx, "administration");
-        scroll_down(cx);
+        click(cx, "tab-settings");
         click(cx, "language-fr");
         assert_eq!(tr!("write"), "Écrire un message");
         click(cx, "language-system");

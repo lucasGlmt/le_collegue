@@ -31,6 +31,11 @@ pub(super) enum Order {
         objective: String,
         report: Report,
     },
+    /// Tells what happened outside. It is ignored by the agents that don't follow it.
+    Signal {
+        name: String,
+        text: String,
+    },
     /// Replaces the objective of the mission.
     Redefine(String),
     /// Gives the mission to a colleague, or to nobody, with the skills it needs.
@@ -65,6 +70,10 @@ impl Order {
                 report,
             } => {
                 engine.report(now, mission, objective, report);
+                Ok(())
+            }
+            Self::Signal { name, text } => {
+                engine.signal(now, &name, text);
                 Ok(())
             }
             Self::Redefine(objective) => Ok(engine.redefine(now, objective)?),
@@ -177,6 +186,13 @@ fn run(
         // the mission, and finds that it is over.
         if engine.mission().status().is_terminal() {
             return Ok(());
+        }
+
+        // Nothing to save: this is sent to all agents.
+        if let Order::Signal { name, .. } = &command.order
+            && !engine.followed().contains(name)
+        {
+            continue;
         }
 
         let result = command.order.apply(&mut engine, SystemTime::now());

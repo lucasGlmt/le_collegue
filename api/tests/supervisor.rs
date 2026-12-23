@@ -9,7 +9,7 @@ use api::{Action, AgentFactory, Meter, MissionView, Supervisor, SupervisorError}
 use common::{COST, Database, eventually, send_ask_complete, sleep};
 use engine::{
     BoxError, Brain, Channel, Context, Decision, EngineError, Event, Mission, MissionError,
-    MissionStatus, Report, Skill, State,
+    MissionStatus, News, Report, Skill, State, Watch,
 };
 use protocol::{Cap, PluginStatus, Text, Update};
 use uuid::Uuid;
@@ -1119,6 +1119,8 @@ fn trusted_sites_are_given_to_agents_even_after_a_restart() {
 #[derive(Clone, Default)]
 struct Pipe {
     heard: Arc<Mutex<Vec<String>>>,
+    /// Those of the last private messages.
+    threads: Arc<Mutex<Vec<String>>>,
     sent: Arc<Mutex<Vec<String>>>,
     fails: Arc<Mutex<bool>>,
 }
@@ -1132,31 +1134,60 @@ impl plugins::Plugin for Pipe {
         Ok(Text::untranslated("tested"))
     }
 
+    fn messenger(&self) -> Option<&dyn plugins::Messenger> {
+        Some(self)
+    }
+}
+
+impl plugins::Messenger for Pipe {
     fn status(&self, _: &dyn plugins::Host) -> Result<PluginStatus, plugins::Problem> {
         Ok(PluginStatus::On {
             text: Text::untranslated("on"),
         })
     }
 
-    fn receive(&self, _: &dyn plugins::Host) -> Result<Vec<String>, plugins::Problem> {
+    fn receive(&self, _: &dyn plugins::Host) -> Result<Vec<plugins::Incoming>, plugins::Problem> {
         std::thread::sleep(Duration::from_millis(10));
-        Ok(std::mem::take(&mut *self.heard.lock().unwrap()))
+        let heard = std::mem::take(&mut *self.heard.lock().unwrap());
+        let incoming = |text: String| match text.strip_prefix("reply ") {
+            Some(text) => plugins::Incoming {
+                text: text.into(),
+                thread: self.threads.lock().unwrap().last().cloned(),
+            },
+            None => plugins::Incoming { text, thread: None },
+        };
+        Ok(heard.into_iter().map(incoming).collect())
     }
 
     fn send(
         &self,
         _: &dyn plugins::Host,
-        author: &str,
-        text: &str,
+        message: &plugins::Outgoing<'_>,
     ) -> Result<(), plugins::Problem> {
         if std::mem::take(&mut *self.fails.lock().unwrap()) {
             return Err(plugins::Problem(Text::untranslated("once")));
         }
-        self.sent.lock().unwrap().push(format!("{author}: {text}"));
+        let plugins::Outgoing {
+            author,
+            text,
+            thread,
+        } = message;
+        let place = if thread.is_some() { " (private)" } else { "" };
+        self.threads
+            .lock()
+            .unwrap()
+            .extend(thread.map(str::to_owned));
+        let text = format!("{author}{place}: {text}");
+        self.sent.lock().unwrap().push(text);
         Ok(())
     }
 
-    fn tell(&self, _: &dyn plugins::Host, text: &Text) -> Result<(), plugins::Problem> {
+    fn tell(
+        &self,
+        _: &dyn plugins::Host,
+        text: &Text,
+        _: Option<&str>,
+    ) -> Result<(), plugins::Problem> {
         self.sent.lock().unwrap().push(format!("-: {text}"));
         Ok(())
     }
@@ -1174,6 +1205,20 @@ impl AgentFactory for Pipe {
                             input: text.replace("notify ", ""),
                         }
                     }
+                    Some(Event::HumanSaid { text, .. }) if text.starts_with("write") => {
+                        Decision::UseSkill {
+                            skill: "write_diary".into(),
+                            input: text.replace("write ", ""),
+                        }
+                    }
+                    Some(Event::HumanSaid { text, channel }) if text == "tools?" => Decision::Say {
+                        text: context
+                            .skills
+                            .iter()
+                            .any(|skill| skill.name == "write_diary")
+                            .to_string(),
+                        channel: *channel,
+                    },
                     Some(Event::HumanSaid { text, channel }) => Decision::Say {
                         text: format!("re {text}"),
                         channel: *channel,
@@ -1190,7 +1235,47 @@ impl AgentFactory for Pipe {
     }
 
     fn plugins(&self) -> Vec<Arc<dyn plugins::Plugin>> {
-        vec![Arc::new(self.clone())]
+        vec![Arc::new(self.clone()), Arc::new(Diary)]
+    }
+}
+
+/// Gives a tool, that writes what it is asked.
+struct Diary;
+
+impl plugins::Plugin for Diary {
+    fn manifest(&self) -> plugins::Manifest {
+        plugins::Manifest {
+            id: "diary".into(),
+            ..plugins::Telegram.manifest()
+        }
+    }
+
+    fn test(&self, _: &dyn plugins::Host) -> Result<Text, plugins::Problem> {
+        Ok(Text::untranslated("ready"))
+    }
+
+    fn tools(&self) -> Vec<plugins::Tool> {
+        vec![plugins::Tool {
+            name: "write_diary".into(),
+            description: String::new(),
+            requires_approval: true,
+        }]
+    }
+
+    fn check(&self, _: &str, input: &str) -> Result<(), plugins::Problem> {
+        match input {
+            "nonsense" => Err(plugins::Problem(Text::untranslated("unreadable"))),
+            _ => Ok(()),
+        }
+    }
+
+    fn run(
+        &self,
+        _: &dyn plugins::Host,
+        tool: &str,
+        input: &str,
+    ) -> Result<String, plugins::Problem> {
+        Ok(format!("{tool}: {input}"))
     }
 }
 
@@ -1279,7 +1364,253 @@ fn colleagues_notify_the_human_once_a_plugin_is_linked() {
     });
     ask("notify 7 °C");
     assert_eq!(outcome(1).unwrap(), "sent through Telegram");
-    assert_eq!(*pipe.sent.lock().unwrap(), ["Ada: 7 °C"]);
+    assert_eq!(*pipe.sent.lock().unwrap(), ["Ada (private): 7 °C"]);
+
+    // Its colleague gets the reply, and what it is about.
+    supervisor.create_colleague("Bob", "").unwrap();
+    let sent = |count: usize| {
+        eventually(|| {
+            let sent = pipe.sent.lock().unwrap().clone();
+            (sent.len() >= count).then_some(sent)
+        })
+    };
+    let hear = |text: &str| pipe.heard.lock().unwrap().push(text.into());
+    hear("reply Thanks");
+    assert_eq!(sent(2)[1], "Ada (private): re > 7 °C\n\nThanks");
+    hear("reply And tomorrow?");
+    assert_eq!(sent(3)[2], "Ada (private): re And tomorrow?");
+    // Not the general channel.
+    assert!(supervisor.general(10).unwrap().is_empty());
+
+    // Until the human is back in the app.
+    ask("I am here");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sent(3).len(), 3);
+    hear("reply Out again");
+    assert_eq!(sent(4)[3], "Ada (private): re Out again");
+
+    // Nobody else gets it once the colleague is deleted.
+    supervisor.delete_colleague(ada.colleague.id()).unwrap();
+    hear("reply Still there?");
+    assert!(sent(5)[4].starts_with("-: Message not delivered"));
+}
+
+#[test]
+fn colleagues_use_the_tools_of_plugins_once_set_up() {
+    let database = Database::new();
+    let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let id = ada.conversation.overview.mission.id();
+    let last = |text: &str| {
+        // Nothing else must be written meanwhile.
+        let is_done = |state: &State| is_idle(state) || is_sleeping(state);
+        let from = wait_for(&supervisor, id, is_done).overview.journal_len;
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        // What follows the message.
+        eventually(|| supervisor.journal(id, from + 1, 1).unwrap().pop()).event
+    };
+    let sees_it = || match last("tools?") {
+        Event::AgentSaid { text, .. } => text == "true",
+        event => panic!("{event:?}"),
+    };
+    assert!(!sees_it());
+    assert!(matches!(last("write hello"), Event::SkillFailed { .. }));
+
+    let settings = [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("diary", settings).unwrap();
+    assert!(sees_it());
+    assert!(
+        matches!(last("write nonsense"), Event::SkillFailed { error, .. } if error == "unreadable")
+    );
+    assert!(matches!(
+        last("write hello"),
+        Event::ApprovalRequested { .. }
+    ));
+    let request = wait_for(&supervisor, id, is_awaiting_approval)
+        .pending_request()
+        .unwrap();
+    supervisor.act(id, Action::Approve { request }).unwrap();
+    eventually(|| {
+        let journal = supervisor.journal(id, request, 10).unwrap();
+        let is_done = |event: &Event| matches!(event, Event::SkillSucceeded { output, .. } if output == "write_diary: hello");
+        journal
+            .iter()
+            .any(|entry| is_done(&entry.event))
+            .then_some(())
+    });
+
+    supervisor.remove_plugin("diary").unwrap();
+    assert!(!sees_it());
+}
+
+/// Finds what the test puts in it. Its position counts what was found.
+#[derive(Clone, Default)]
+struct Outside {
+    news: Arc<Mutex<Vec<String>>>,
+    asked: Arc<Mutex<Vec<Option<String>>>>,
+    /// Locked to make it wait.
+    gate: Arc<Mutex<()>>,
+}
+
+impl Watch for Outside {
+    fn name(&self) -> &str {
+        "news"
+    }
+
+    fn description(&self) -> &str {
+        ""
+    }
+
+    fn look(&self, since: Option<&str>) -> Result<News, BoxError> {
+        self.asked.lock().unwrap().push(since.map(str::to_owned));
+        drop(self.gate.lock().unwrap());
+        let news = self.news.lock().unwrap().clone();
+        let known = since.map_or(news.len(), |since| since.parse().unwrap());
+        if news.last().is_some_and(|last| last == "fail") {
+            return Err("failed".into());
+        }
+        Ok(News {
+            position: news.len().to_string(),
+            text: (news.len() > known).then(|| news[known..].join(",")),
+        })
+    }
+}
+
+impl AgentFactory for Outside {
+    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        struct Follower;
+        impl Brain for Follower {
+            fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+                Ok(match context.journal.last().map(|entry| &entry.event) {
+                    None if context.mission.objective() == "Test" => Decision::Follow {
+                        signals: context.signals.iter().map(|s| s.name.clone()).collect(),
+                    },
+                    _ => sleep(context),
+                })
+            }
+        }
+        Ok(Box::new(Follower))
+    }
+
+    fn skills(&self, _: &Mission) -> Vec<Box<dyn Skill>> {
+        Vec::new()
+    }
+
+    fn watches(&self) -> Vec<Arc<dyn Watch>> {
+        vec![Arc::new(self.clone())]
+    }
+
+    fn watch_pause(&self) -> Duration {
+        Duration::from_millis(5)
+    }
+
+    fn plugins(&self) -> Vec<Arc<dyn plugins::Plugin>> {
+        vec![Arc::new(Bell)]
+    }
+}
+
+/// Rings once, when it is set up.
+struct Bell;
+
+impl plugins::Plugin for Bell {
+    fn manifest(&self) -> plugins::Manifest {
+        plugins::Telegram.manifest()
+    }
+
+    fn test(&self, _: &dyn plugins::Host) -> Result<Text, plugins::Problem> {
+        Ok(Text::untranslated("ready"))
+    }
+
+    fn signals(&self) -> Vec<plugins::Signal> {
+        vec![plugins::Signal {
+            name: "bell".into(),
+            description: String::new(),
+        }]
+    }
+
+    fn look(
+        &self,
+        _: &dyn plugins::Host,
+        _: &str,
+        since: Option<&str>,
+    ) -> Result<plugins::News, plugins::Problem> {
+        Ok(plugins::News {
+            position: "rung".into(),
+            text: since.is_none().then(|| "ding".into()),
+        })
+    }
+}
+
+#[test]
+fn signals_wake_up_those_who_follow_them() {
+    let database = Database::new();
+    let world = Outside::default();
+    let supervisor = Supervisor::start(database.store(), world.clone()).unwrap();
+    // Already there: this is not new.
+    eventually(|| (!world.asked.lock().unwrap().is_empty()).then_some(()));
+    let settings = || [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("telegram", settings()).unwrap();
+    // It rings before anyone follows it.
+    let store = database.store();
+    eventually(|| store.plugin_state("telegram", "signal-bell").unwrap());
+    let id = activate(&supervisor);
+    wait_for(&supervisor, id, is_sleeping);
+    let told = |supervisor: &Supervisor| {
+        let journal = supervisor.journal(id, 0, 100).unwrap();
+        let texts = journal.into_iter().filter_map(|entry| match entry.event {
+            Event::Signaled { signal, text } => Some(format!("{signal}: {text}")),
+            _ => None,
+        });
+        texts.collect::<Vec<_>>()
+    };
+    let expect = |supervisor: &Supervisor, last: &str| {
+        eventually(|| {
+            told(supervisor)
+                .last()
+                .is_some_and(|text| text == last)
+                .then_some(())
+        });
+    };
+
+    let add = |text: &str| world.news.lock().unwrap().push(text.into());
+    add("a");
+    expect(&supervisor, "news: a");
+    wait_for(&supervisor, id, is_sleeping);
+    // The conversation follows nothing.
+    let ada = &supervisor.colleagues().unwrap()[0];
+    assert_eq!(ada.conversation.overview.journal_len, 0);
+
+    // Setting it up again starts from nothing.
+    supervisor.set_up_plugin("telegram", settings()).unwrap();
+    expect(&supervisor, "bell: ding");
+
+    // Failures are tried again from the same position.
+    add("fail");
+    std::thread::sleep(Duration::from_millis(30));
+    world.news.lock().unwrap().pop();
+    add("b");
+    expect(&supervisor, "news: b");
+
+    // What happens while the program is stopped is told once it restarts.
+    // This includes what was just found, but could not be told.
+    let gate = world.gate.lock().unwrap();
+    let count = world.asked.lock().unwrap().len();
+    eventually(|| (world.asked.lock().unwrap().len() > count).then_some(()));
+    add("c");
+    assert!(supervisor.stop(Duration::from_secs(5)));
+    let stopped = Arc::downgrade(&supervisor);
+    drop(supervisor);
+    drop(gate);
+    eventually(|| stopped.upgrade().is_none().then_some(()));
+    let supervisor = Supervisor::start(database.store(), world.clone()).unwrap();
+    expect(&supervisor, "news: c");
+    let news: Vec<_> = told(&supervisor);
+    let count = news.iter().filter(|text| text.starts_with("news")).count();
+    assert_eq!(count, 3, "{news:?}");
 }
 
 #[test]

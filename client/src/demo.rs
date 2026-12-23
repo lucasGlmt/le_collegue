@@ -34,8 +34,8 @@ struct World {
     /// The last ones, today being the last.
     days: Vec<Spent>,
     sites: BTreeSet<String>,
-    /// Whether the settings of the plugin are filled in.
-    is_plugged: bool,
+    /// The plugins whose settings are filled in, by id.
+    plugged: BTreeSet<String>,
     watchers: Vec<Sender<Update>>,
 }
 
@@ -833,7 +833,10 @@ impl Api for Demo {
         Ok(Administration {
             version: env!("CARGO_PKG_VERSION").into(),
             sites: world.sites.iter().cloned().collect(),
-            plugins: vec![telegram(world.is_plugged)],
+            plugins: vec![
+                telegram(world.plugged.contains("telegram")),
+                calendar(world.plugged.contains("google-calendar")),
+            ],
             setup: Setup {
                 provider: "openai".into(),
                 model: "gpt-6-luna".into(),
@@ -877,7 +880,7 @@ impl Api for Demo {
     fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
         check_settings(id, values)?;
         let mut world = self.world();
-        world.is_plugged = true;
+        world.plugged.insert(id.to_owned());
         world.publish(Update::Everything);
         Ok(())
     }
@@ -885,7 +888,7 @@ impl Api for Demo {
     fn remove_plugin(&self, id: &str) -> Result<(), Error> {
         check_plugin(id)?;
         let mut world = self.world();
-        world.is_plugged = false;
+        world.plugged.remove(id);
         world.publish(Update::Everything);
         Ok(())
     }
@@ -893,12 +896,12 @@ impl Api for Demo {
     /// Only a value with a colon, as real ones have, is accepted.
     fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error> {
         check_plugin(id)?;
-        if values.is_empty() && self.world().is_plugged {
-            return Ok(text("@demo_bot is responding.", "@demo_bot répond."));
+        if values.is_empty() && self.world().plugged.contains(id) {
+            return Ok(works(id));
         }
         check_settings(id, values)?;
-        if values.values().all(|value| value.contains(':')) {
-            return Ok(text("@demo_bot is responding.", "@demo_bot répond."));
+        if id == "google-calendar" || values.values().all(|value| value.contains(':')) {
+            return Ok(works(id));
         }
         Err(Error::Plugin(text(
             "Telegram rejected the bot token",
@@ -939,14 +942,63 @@ fn text(english: &str, french: &str) -> Text {
     Text::untranslated(english).with("fr", french)
 }
 
-/// The only plugin.
+/// What a test says.
+fn works(id: &str) -> Text {
+    match id {
+        "google-calendar" => text(
+            "Access to the calendar \"Demo\"",
+            "Accès à l'agenda « Démo »",
+        ),
+        _ => text("@demo_bot is responding.", "@demo_bot répond."),
+    }
+}
+
+fn calendar(is_plugged: bool) -> Plugin {
+    Plugin {
+        id: "google-calendar".into(),
+        name: "Google Calendar".into(),
+        description: text(
+            "Your colleagues read your calendar, and add events with your approval.",
+            "Vos collègues consultent votre agenda et y ajoutent des événements avec votre accord.",
+        ),
+        hosts: vec!["www.googleapis.com".into(), "oauth2.googleapis.com".into()],
+        settings: vec![
+            PluginSetting {
+                key: "calendar".into(),
+                label: text("Calendar address", "Adresse de l'agenda"),
+                help: text(
+                    "Your Gmail address, for your main calendar.",
+                    "Votre adresse Gmail, pour votre agenda principal.",
+                ),
+                kind: SettingKind::Text,
+            },
+            PluginSetting {
+                key: "key".into(),
+                label: text("Service account key", "Clé du compte de service"),
+                help: text(
+                    "The content of the JSON file downloaded from Google Cloud.",
+                    "Le contenu du fichier JSON téléchargé depuis Google Cloud.",
+                ),
+                kind: SettingKind::Secret,
+            },
+        ],
+        status: if is_plugged {
+            PluginStatus::On {
+                text: works("google-calendar"),
+            }
+        } else {
+            PluginStatus::Off
+        },
+    }
+}
+
 fn telegram(is_plugged: bool) -> Plugin {
     Plugin {
         id: "telegram".into(),
         name: "Telegram".into(),
         description: text(
-            "The General channel in a conversation with your bot.",
-            "Le canal Général dans une conversation avec votre bot.",
+            "Your colleagues in a conversation with your bot.",
+            "Vos collègues dans une conversation avec votre bot.",
         ),
         hosts: vec!["api.telegram.org".into()],
         settings: vec![PluginSetting {
@@ -974,15 +1026,23 @@ fn telegram(is_plugged: bool) -> Plugin {
 
 fn check_plugin(id: &str) -> Result<(), Error> {
     match id {
-        "telegram" => Ok(()),
+        "telegram" | "google-calendar" => Ok(()),
         _ => Err(refused("unknown_plugin", "there is no such plugin")),
     }
 }
 
 fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
     check_plugin(id)?;
-    let token = values.get("token").map_or("", |token| token.trim());
-    if token.is_empty() || values.len() > 1 {
+    let keys: &[&str] = match id {
+        "google-calendar" => &["calendar", "key"],
+        _ => &["token"],
+    };
+    let is_filled = |key: &&str| {
+        values
+            .get(*key)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if !keys.iter().all(is_filled) || values.len() > keys.len() {
         return Err(refused("invalid_settings", "invalid settings"));
     }
     Ok(())
