@@ -149,6 +149,11 @@ impl Demo {
 
         let conversation = &mut world.members[1].conversation;
         conversation.hear("Tu as fini le bilan des ventes ?", Channel::Private);
+        conversation.log(Event::SkillFailed {
+            skill: "read_file".into(),
+            input: "ventes/decembre.csv".into(),
+            error: "No such file or directory (os error 2)".into(),
+        });
         conversation.say(
             "Presque : il me manque les chiffres de décembre. Tu les as ?\n\n\
              ```chart\n{\"type\": \"bar\", \"title\": \"Ventes du semestre\", \"unit\": \"€\", \

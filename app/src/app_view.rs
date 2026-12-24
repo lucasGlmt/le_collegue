@@ -753,6 +753,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn failures_are_explained_on_demand(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        // Lines out of sight are not drawn.
+        cx.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(2000.0)));
+        click(cx, "channel-1");
+        let is_shown = |cx: &mut VisualTestContext| cx.debug_bounds("reason-2-1").is_some();
+        assert!(!is_shown(cx));
+        click(cx, "failure-2");
+        assert!(is_shown(cx) && cx.debug_bounds("reason-2-0").is_some());
+        click(cx, "failure-2");
+        assert!(!is_shown(cx));
+
+        // What succeeded has nothing to explain.
+        click(cx, "general");
+        assert!(cx.debug_bounds("failure-2").is_none());
+    }
+
+    #[gpui::test]
     fn a_new_colleague_can_be_written_to_at_once(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         click(cx, "add-colleague");

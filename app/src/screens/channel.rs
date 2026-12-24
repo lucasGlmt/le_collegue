@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use client::Api;
@@ -18,7 +19,7 @@ use gpui_kit_assets::IconName;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use protocol::{Action, Mission, MissionStatus, State};
+use protocol::{Action, Entry, Event, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
@@ -52,6 +53,8 @@ pub struct ChannelScreen {
     lines: Vec<Line>,
     /// For each line, when it came if the human could see it.
     arrivals: Vec<Option<Arrival>>,
+    /// The failures whose reason is shown, by position in the journal.
+    unfolded: HashSet<usize>,
     /// Whether the first messages were shown: the next ones are new.
     is_ready: bool,
     /// Whether this screen is the current one.
@@ -126,6 +129,7 @@ impl ChannelScreen {
             scroller,
             lines: Vec::new(),
             arrivals: Vec::new(),
+            unfolded: HashSet::new(),
             is_ready: false,
             is_shown: false,
             is_deleting: false,
@@ -225,6 +229,17 @@ impl ChannelScreen {
             self.arrivals.splice(replaced, arrivals);
             self.lines = new;
         }
+        cx.notify();
+    }
+
+    /// Shows or hides why something failed.
+    fn unfold(&mut self, index: usize, position: usize, cx: &mut Context<Self>) {
+        if !self.unfolded.remove(&position) {
+            self.unfolded.insert(position);
+        }
+        // Its height changes.
+        self.scroller
+            .update(cx, |scroller, cx| scroller.splice(index..index + 1, 1, cx));
         cx.notify();
     }
 
@@ -504,7 +519,6 @@ impl ChannelScreen {
         this: &WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
-        let theme = cx.theme();
         let name =
             |id| -> SharedString { labels::name(self.missions.read(cx).colleague_name(id)).into() };
         let id = ("message", index).into();
@@ -563,16 +577,70 @@ impl ChannelScreen {
                 };
                 message(said, cx).into_any_element()
             }
-            Line::Activity(entry) => h_flex()
-                .px_1()
-                .gap_2()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(div().size(px(4.0)).rounded_full().bg(theme.input))
-                .child(labels::activity(&entry.event))
-                .child(labels::hour(entry.at))
-                .into_any_element(),
+            Line::Activity(entry) => self.activity(index, entry, this, cx),
         }
+    }
+
+    /// What a colleague did, and why it failed once the human clicks on it.
+    fn activity(
+        &self,
+        index: usize,
+        entry: &Entry,
+        this: &WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let line = h_flex()
+            .px_1()
+            .gap_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(div().size(px(4.0)).rounded_full().bg(theme.input))
+            .child(labels::activity(&entry.event))
+            .child(labels::hour(entry.at));
+        let mut details = match entry.event {
+            Event::SkillFailed { .. } | Event::BrainFailed { .. } => labels::event(&entry.event).1,
+            _ => Vec::new(),
+        };
+        details.retain(|text| !text.trim().is_empty());
+        if details.is_empty() {
+            return line.into_any_element();
+        }
+
+        let position = entry.position;
+        let is_unfolded = self.unfolded.contains(&position);
+        let icon = match is_unfolded {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        };
+        let (this, hover) = (this.clone(), theme.foreground);
+        let line = line
+            .id(("failure", position))
+            .debug_selector(move || format!("failure-{index}"))
+            .cursor_pointer()
+            .hover(move |style| style.text_color(hover))
+            .on_click(move |_, _, cx| {
+                // Fails if the channel was closed.
+                let _ = this.update(cx, |this, cx| this.unfold(index, position, cx));
+            })
+            .child(Icon::new(icon).xsmall());
+        // What was asked may be as long as a file.
+        let details = details.into_iter().enumerate().map(|(rank, text)| {
+            div()
+                .id(SharedString::from(format!("reason-{position}-{rank}")))
+                .debug_selector(move || format!("reason-{index}-{rank}"))
+                .max_h(px(160.0))
+                .overflow_y_scroll()
+                .child(raw_text(text.to_owned().into(), cx))
+        });
+        v_flex()
+            .items_start()
+            .gap_1()
+            .child(line)
+            .when(is_unfolded, |line| {
+                line.child(v_flex().w_full().gap_1().pl_4().children(details))
+            })
+            .into_any_element()
     }
 
     /// What the agent wants to do, if it needs an approval.
