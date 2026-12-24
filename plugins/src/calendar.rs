@@ -393,18 +393,21 @@ impl Plugin for Calendar {
             description: text!("calendar-description"),
             hosts: vec!["www.googleapis.com".into(), "oauth2.googleapis.com".into()],
             site: None,
+            mail: false,
             settings: vec![
                 Setting {
                     key: "calendar".into(),
                     label: text!("calendar-id"),
                     help: text!("calendar-id-help"),
                     kind: SettingKind::Text,
+                    is_optional: false,
                 },
                 Setting {
                     key: "key".into(),
                     label: text!("google-key"),
                     help: text!("google-key-help"),
                     kind: SettingKind::Secret,
+                    is_optional: false,
                 },
             ],
             headers: Vec::new(),
@@ -477,7 +480,7 @@ impl Plugin for Calendar {
         }
     }
 
-    fn check(&self, tool: &str, input: &str) -> Result<(), Problem> {
+    fn check(&self, _: &dyn Host, tool: &str, input: &str) -> Result<(), Problem> {
         match tool {
             ADD => new_event(input, &TimeZone::system()).map(drop),
             _ => Ok(()),

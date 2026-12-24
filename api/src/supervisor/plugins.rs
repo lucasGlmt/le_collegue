@@ -15,12 +15,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use ::plugins::{
-    Answer, Body, File, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem,
-    Signal, Tool,
+    Answer, Body, File, Host, Incoming, MailRequest, MailTrouble, Manifest, Messenger, Network,
+    Outgoing, Plugin, Problem, Signal, Tool,
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
 use protocol::{AccountDetails, NewAccount, PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
+use skills::mail::{Account as MailAccount, Mail, Trouble};
 use store::{Account, Store};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
@@ -30,6 +31,9 @@ use super::{Action, ColleagueView, Supervisor, SupervisorError, lock, missions};
 
 const MIN_PAUSE: Duration = Duration::from_secs(5);
 const MAX_PAUSE: Duration = Duration::from_secs(60);
+/// The same, for what does not carry messages: servers may block those who insist with a
+/// wrong password.
+const MAX_CHECK_PAUSE: Duration = Duration::from_secs(15 * 60);
 /// How often a pause checks whether the plugin is stopped.
 const PAUSE_STEP: Duration = Duration::from_millis(200);
 /// How often it is checked whether a colleague prepares a reply.
@@ -161,6 +165,7 @@ impl Plugins {
                         label: setting.label,
                         help: setting.help,
                         kind: setting.kind,
+                        is_optional: setting.is_optional,
                     })
                     .collect(),
                 status: first.map_or(PluginStatus::Off, |account| account.status.clone()),
@@ -375,8 +380,8 @@ impl Supervisor {
     pub fn test_plugin(&self, id: &str, values: Settings) -> Result<Text, SupervisorError> {
         let (plugin, account) = self.account(id)?;
         let manifest = plugin.manifest();
-        let values = trimmed(values);
         let is_trial = !values.is_empty();
+        let values = trimmed(values);
         let settings = if is_trial {
             values
         } else {
@@ -460,9 +465,11 @@ impl Supervisor {
     }
 }
 
+/// Leaves out what is blank.
 fn trimmed(values: Settings) -> Settings {
     let trim = |(key, value): (String, String)| (key, value.trim().to_owned());
-    values.into_iter().map(trim).collect()
+    let values = values.into_iter().map(trim);
+    values.filter(|(_, value)| !value.is_empty()).collect()
 }
 
 /// Checks that nothing is missing, nor unknown.
@@ -472,7 +479,7 @@ fn check(manifest: &Manifest, settings: &Settings) -> Result<(), SupervisorError
         return Err(SupervisorError::InvalidSettings(format!("unknown: {key}")));
     }
     for setting in &manifest.settings {
-        if settings.get(&setting.key).is_none_or(String::is_empty) {
+        if !setting.is_optional && !settings.contains_key(&setting.key) {
             let missing = format!("missing: {}", setting.key);
             return Err(SupervisorError::InvalidSettings(missing));
         }
@@ -566,7 +573,7 @@ impl Runner {
                 Ok(text) => return self.set_status(PluginStatus::On { text }),
                 Err(error) => {
                     self.failed(&error);
-                    self.pause(&mut pause);
+                    self.pause(&mut pause, MAX_CHECK_PAUSE);
                 }
             }
         }
@@ -579,7 +586,7 @@ impl Runner {
                 Ok(()) => pause = MIN_PAUSE,
                 Err(error) => {
                     self.failed(&error);
-                    self.pause(&mut pause);
+                    self.pause(&mut pause, MAX_PAUSE);
                 }
             }
         }
@@ -881,7 +888,7 @@ impl Runner {
                 Ok(()) => return,
                 Err(error) => {
                     self.failed(&error);
-                    self.pause(&mut pause);
+                    self.pause(&mut pause, MAX_PAUSE);
                 }
             }
         }
@@ -909,13 +916,13 @@ impl Runner {
     }
 
     /// Waits, for longer each time.
-    fn pause(&self, pause: &mut Duration) {
+    fn pause(&self, pause: &mut Duration, max: Duration) {
         let mut left = *pause;
         while !left.is_zero() && !self.is_stopped() {
             thread::sleep(PAUSE_STEP);
             left = left.saturating_sub(PAUSE_STEP);
         }
-        *pause = (*pause * 2).min(MAX_PAUSE);
+        *pause = (*pause * 2).min(max);
     }
 }
 
@@ -1104,7 +1111,10 @@ impl Skill for PluginSkill {
     }
 
     fn check(&self, input: &str) -> Result<(), BoxError> {
-        let checked = self.runner.plugin.check(&self.tool.name, input);
+        let checked = self
+            .runner
+            .plugin
+            .check(&self.runner.host, &self.tool.name, input);
         checked.map_err(|error| error.to_string().into())
     }
 
@@ -1159,11 +1169,43 @@ struct PluginHost {
 }
 
 impl PluginHost {
+    fn setting(&self, key: &str) -> String {
+        self.settings.get(key).cloned().unwrap_or_default()
+    }
+
+    fn mailbox(&self) -> Result<Mail, Trouble> {
+        let address = self.setting("address");
+        let user = self.settings.get("user").unwrap_or(&address).clone();
+        Mail::new(MailAccount {
+            address,
+            user,
+            password: self.setting("password"),
+            imap: self.setting("imap"),
+            smtp: self.setting("smtp"),
+        })
+    }
+
     /// The name of a tool or signal for colleagues: accounts must not share any.
     fn named(&self, name: &str) -> String {
         let suffix = self.account.strip_prefix(&self.manifest.id);
         format!("{name}{}", suffix.unwrap_or_default())
     }
+}
+
+fn explain(trouble: &Trouble) -> Problem {
+    // The details are for developers.
+    tracing::debug!(%trouble, "a mailbox can't be used");
+    let trouble = match trouble {
+        Trouble::Address(text) => MailTrouble::Address(text.clone()),
+        Trouble::Server(text) => MailTrouble::Server(text.clone()),
+        Trouble::Unreachable { host, .. } => MailTrouble::Unreachable(host.clone()),
+        Trouble::Refused { host, .. } => MailTrouble::Refused(host.clone()),
+    };
+    trouble.explain()
+}
+
+fn untranslated(error: BoxError) -> Problem {
+    Problem(Text::untranslated(error.to_string()))
 }
 
 impl Host for PluginHost {
@@ -1193,6 +1235,27 @@ impl Host for PluginHost {
 
     fn account(&self) -> Result<String, Problem> {
         Network::account(&self.manifest, &self.settings)
+    }
+
+    fn mail(&self, request: MailRequest<'_>) -> Result<String, Problem> {
+        let done = match request {
+            // Explained to the human, unlike the others.
+            MailRequest::Check => {
+                let mail = self.mailbox().map_err(|trouble| explain(&trouble))?;
+                mail.check().map_err(|trouble| explain(&trouble))?;
+                return Ok(self.setting("address"));
+            }
+            MailRequest::CheckDraft(input) => Mail::check_draft(input).map(|()| String::new()),
+            MailRequest::List(input) => self.mailbox()?.list(input),
+            MailRequest::Read(input) => self.mailbox()?.read(input),
+            MailRequest::Send(input) => self.mailbox()?.send(input).map(|()| "mail sent".into()),
+        };
+        done.map_err(untranslated)
+    }
+
+    fn new_mails(&self, since: Option<&str>) -> Result<::plugins::News, Problem> {
+        let (position, text) = self.mailbox()?.news(since).map_err(untranslated)?;
+        Ok(::plugins::News { position, text })
     }
 
     fn load(&self, key: &str) -> Result<Option<String>, Problem> {

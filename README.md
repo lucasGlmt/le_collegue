@@ -7,7 +7,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 - `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort. On peut lui écrire à tout moment, ce qui le réveille
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
-- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram, Google Agenda et Prometheus
+- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram, Google Agenda, Prometheus et E-mail
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
@@ -213,13 +213,11 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 | `API_HOST` | Nom de domaine de l'API si elle en a un, servi en HTTPS par un proxy, sans `https://`, ou son adresse IP dans un VPN |
 | `API_DATABASE` | Base SQLite, `.le_collegue/api.db` par défaut |
 | `WEB_SITES` | Sites que les agents lisent sans demander, séparés par des virgules (ex. `lemonde.fr,rust-lang.org`), aucun par défaut |
-| `MAIL_ADDRESS`, `MAIL_PASSWORD`, `MAIL_IMAP`, `MAIL_SMTP` | Compte mail des agents : tout ou rien, aucun par défaut. Serveurs sous la forme `hôte` ou `hôte:port` (993 et 465 par défaut) |
-| `MAIL_USER` | Identifiant du compte mail, si ce n'est pas l'adresse |
 | `WORKSPACE_DIR` | Seul dossier dont les agents voient les fichiers, `.le_collegue/workspace` par défaut |
 
 L'API ne chiffre rien elle-même : elle n'accepte donc que des adresses locales. Pour y accéder d'ailleurs, voir Conteneur.
 
-Les agents peuvent lister, lire et créer des fichiers dans ce dossier, et en tirer des PDF (voir Documents). En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES` et ceux que tu autorises depuis l'app (« Toujours autoriser… » sur une demande, à retirer dans Administration). Une page que tu as acceptée n'est pas redemandée au même agent, tant que le serveur tourne. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
+Les agents peuvent lister, lire et créer des fichiers dans ce dossier, et en tirer des PDF (voir Documents). En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES` et ceux que tu autorises depuis l'app (« Toujours autoriser… » sur une demande, à retirer dans Administration). Une page que tu as acceptée n'est pas redemandée au même agent, tant que le serveur tourne. Pour les mails, voir E-mail. Ce qu'ils lisent est envoyé au fournisseur du LLM.
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.
 
@@ -265,7 +263,13 @@ Tes collègues écrivent des documents [Typst](https://typst.app) et en font des
 
 ### Plusieurs comptes
 
-Google Calendar et Prometheus acceptent plusieurs comptes : « Ajouter un compte… », dans Administration > Connecteurs, demande un nom et ses propres réglages. « Compte… » le renomme et choisit les collègues qui peuvent s'en servir, tous par défaut. Un collègue ne voit ni les outils ni les alertes des autres comptes. Telegram est fait pour toi : il n'a qu'un compte.
+Google Calendar, Prometheus et E-mail acceptent plusieurs comptes : « Ajouter un compte… », dans Administration > Connecteurs, demande un nom et ses propres réglages. « Compte… » le renomme et choisit les collègues qui peuvent s'en servir, tous par défaut. Un collègue ne voit ni les outils ni les alertes des autres comptes. Telegram est fait pour toi : il n'a qu'un compte.
+
+### E-mail
+
+Tes collègues lisent la boîte de réception sans rien y modifier, et envoient des mails avec ton accord à chaque fois. Dans l'app, Administration > Connecteurs > E-mail > « Configurer… » : l'adresse, le mot de passe et les deux serveurs, sous la forme `hôte` ou `hôte:port` (993 et 465 par défaut). La connexion est toujours chiffrée. Gmail exige un [mot de passe d'application](https://myaccount.google.com/apppasswords). « Tester » se connecte aux deux serveurs sans rien envoyer.
+
+Les variables `MAIL_*` des versions précédentes sont reprises une seule fois, au premier démarrage. Elles ne servent plus ensuite : tu peux toutes les retirer.
 
 ### Telegram
 
@@ -307,7 +311,7 @@ Un agent choisit quand il se réveille. Il peut aussi suivre des signaux : le se
 
 | Signal | Quand |
 |---|---|
-| `new_mail` | un mail arrive dans la boîte de réception, si un compte mail est configuré |
+| `new_mail` | un mail arrive dans la boîte de réception, si un compte E-mail est configuré |
 | `event_soon` | un événement de l'agenda commence dans moins de 30 minutes |
 | `calendar_changed` | un événement des 3 prochains mois est ajouté, modifié ou supprimé par quelqu'un d'autre qu'un collègue |
 | `alert_firing` | une alerte de Prometheus se déclenche |

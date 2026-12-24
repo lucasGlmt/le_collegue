@@ -3,7 +3,6 @@
 use api::{AgentFactory, LlmFactory};
 use engine::Mission;
 use skills::files::Workspace;
-use skills::mail::{Account, Mail};
 use skills::web::Web;
 use uuid::Uuid;
 
@@ -13,19 +12,8 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
     let factory = LlmFactory {
         llm: llm::Settings::new(llm::Provider::OpenAi, "gpt-6-luna"),
         web_sites: Vec::new(),
-        mail_address: None,
         workspace: Workspace::open(&directory).unwrap(),
         web: Web::new(["example.com"]).unwrap(),
-        mail: Some(
-            Mail::new(Account {
-                address: "ada@example.com".into(),
-                user: "ada".into(),
-                password: "password".into(),
-                imap: "imap.example.com".into(),
-                smtp: "smtp.example.com".into(),
-            })
-            .unwrap(),
-        ),
     };
     // In dollars per million tokens: 0.10 and 0.50.
     let price = factory.setup().price.unwrap();
@@ -48,9 +36,6 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
             ("replace_own_file", false),
             ("replace_file", true),
             ("read_web_page", true),
-            ("list_mails", false),
-            ("read_mail", false),
-            ("send_mail", true),
         ]
     );
 }

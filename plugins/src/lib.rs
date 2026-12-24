@@ -14,6 +14,7 @@
 mod calendar;
 mod google;
 mod i18n;
+mod mail;
 mod network;
 mod prometheus;
 mod rich;
@@ -26,6 +27,7 @@ use protocol::{PluginStatus, SettingKind, Text};
 use serde_json::Value;
 
 pub use calendar::Calendar;
+pub use mail::{Mail, MailRequest, MailTrouble};
 pub use network::{Body, Network};
 pub use prometheus::Prometheus;
 pub use telegram::Telegram;
@@ -98,7 +100,7 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Why it would fail, for the colleague.
-    fn check(&self, _tool: &str, _input: &str) -> Result<(), Problem> {
+    fn check(&self, _host: &dyn Host, _tool: &str, _input: &str) -> Result<(), Problem> {
         Ok(())
     }
 
@@ -221,7 +223,10 @@ pub struct Manifest {
     /// The setting that holds the address of one more site, chosen by the human. It may
     /// be private, and over HTTP.
     pub site: Option<String>,
-    /// What the human has to fill in. All are required.
+    /// Whether it uses a mailbox, see [`Host::mail`]. Its settings are then `address`,
+    /// `password`, `imap`, `smtp`, and `user` if it is not the address.
+    pub mail: bool,
+    /// What the human has to fill in.
     pub settings: Vec<Setting>,
     /// Sent with all its requests: names, and values where `{key}` stands for a setting.
     pub headers: Vec<(String, String)>,
@@ -249,6 +254,8 @@ pub struct Setting {
     pub help: Text,
     /// What it holds.
     pub kind: SettingKind,
+    /// Whether it can be left out.
+    pub is_optional: bool,
 }
 
 /// What a plugin can do outside.
@@ -292,6 +299,24 @@ pub trait Host {
     ///
     /// If there is none, or its key is invalid.
     fn account(&self) -> Result<String, Problem>;
+
+    /// Uses the mailbox of the settings, see [`Manifest::mail`].
+    ///
+    /// # Errors
+    ///
+    /// If there is none, or this fails.
+    fn mail(&self, _request: MailRequest<'_>) -> Result<String, Problem> {
+        Err(Problem(Text::untranslated("there is no mailbox")))
+    }
+
+    /// The mails received since a position, `None` the first time.
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn new_mails(&self, _since: Option<&str>) -> Result<News, Problem> {
+        Err(Problem(Text::untranslated("there is no mailbox")))
+    }
 
     /// A value kept for the plugin, until its settings change.
     ///

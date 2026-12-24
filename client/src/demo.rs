@@ -954,6 +954,7 @@ impl Api for Demo {
                 telegram(world.accounts_of("telegram")),
                 calendar(world.accounts_of("google-calendar")),
                 prometheus(world.accounts_of("prometheus")),
+                mail(world.accounts_of("mail")),
             ],
             setup: Setup {
                 provider: "openai".into(),
@@ -963,7 +964,6 @@ impl Api for Demo {
                     output: 500_000,
                 }),
                 web_sites: vec!["rust-lang.org".into(), "lemonde.fr".into()],
-                mail: Some("equipe@example.com".into()),
             },
             month,
             days,
@@ -1072,7 +1072,9 @@ impl Api for Demo {
             return Ok(works(plugin));
         }
         check_settings(plugin, values)?;
-        if plugin == "google-calendar" || values.values().all(|value| value.contains(':')) {
+        if matches!(plugin, "google-calendar" | "mail")
+            || values.values().all(|value| value.contains(':'))
+        {
             return Ok(works(plugin));
         }
         Err(Error::Plugin(match plugin {
@@ -1124,8 +1126,75 @@ fn works(id: &str) -> Text {
             "Access to the calendar \"Demo\"",
             "Accès à l'agenda « Démo »",
         ),
+        "mail" => text("Connected to the mailbox", "Connecté à la boîte"),
         "prometheus" => text("Prometheus 3.8.1 is responding", "Prometheus 3.8.1 répond"),
         _ => text("@demo_bot is responding.", "@demo_bot répond."),
+    }
+}
+
+fn mail(accounts: Vec<Account>) -> Plugin {
+    let setting = |key: &str, en: &str, fr: &str, help: Text| PluginSetting {
+        key: key.into(),
+        label: text(en, fr),
+        help,
+        kind: match key {
+            "password" => SettingKind::Secret,
+            _ => SettingKind::Text,
+        },
+        is_optional: key == "user",
+    };
+    Plugin {
+        id: "mail".into(),
+        name: "E-mail".into(),
+        description: text(
+            "Your colleagues read your emails, and send some with your approval.",
+            "Vos collègues lisent vos e-mails et en envoient avec votre accord.",
+        ),
+        hosts: Vec::new(),
+        settings: vec![
+            setting(
+                "address",
+                "Email address",
+                "Adresse e-mail",
+                text(
+                    "Emails are sent from this address.",
+                    "Les e-mails sont envoyés depuis cette adresse.",
+                ),
+            ),
+            setting(
+                "password",
+                "Password",
+                "Mot de passe",
+                text(
+                    "Gmail requires an app password.",
+                    "Gmail exige un mot de passe d'application.",
+                ),
+            ),
+            setting(
+                "imap",
+                "Incoming server (IMAP)",
+                "Serveur de réception (IMAP)",
+                text("For example imap.gmail.com", "Par exemple imap.gmail.com"),
+            ),
+            setting(
+                "smtp",
+                "Outgoing server (SMTP)",
+                "Serveur d'envoi (SMTP)",
+                text("For example smtp.gmail.com", "Par exemple smtp.gmail.com"),
+            ),
+            setting(
+                "user",
+                "Username",
+                "Identifiant",
+                text(
+                    "If it is not the address.",
+                    "S'il est différent de l'adresse.",
+                ),
+            ),
+        ],
+        status: first_status(&accounts),
+        has_many: true,
+        accounts,
     }
 }
 
@@ -1146,6 +1215,7 @@ fn prometheus(accounts: Vec<Account>) -> Plugin {
                 "Par exemple http://10.0.0.1:9090",
             ),
             kind: SettingKind::Text,
+            is_optional: false,
         }],
         status: first_status(&accounts),
         has_many: true,
@@ -1171,6 +1241,7 @@ fn calendar(accounts: Vec<Account>) -> Plugin {
                     "Votre adresse Gmail, pour votre agenda principal.",
                 ),
                 kind: SettingKind::Text,
+                is_optional: false,
             },
             PluginSetting {
                 key: "key".into(),
@@ -1180,6 +1251,7 @@ fn calendar(accounts: Vec<Account>) -> Plugin {
                     "Le contenu du fichier JSON téléchargé depuis Google Cloud.",
                 ),
                 kind: SettingKind::Secret,
+                is_optional: false,
             },
         ],
         status: first_status(&accounts),
@@ -1205,6 +1277,7 @@ fn telegram(accounts: Vec<Account>) -> Plugin {
                 "Envoyez /newbot à @BotFather sur Telegram pour l'obtenir.",
             ),
             kind: SettingKind::Secret,
+            is_optional: false,
         }],
         status: first_status(&accounts),
         has_many: false,
@@ -1239,7 +1312,7 @@ fn plugin_of(account: &str) -> &str {
 
 fn check_plugin(id: &str) -> Result<(), Error> {
     match id {
-        "telegram" | "google-calendar" | "prometheus" => Ok(()),
+        "telegram" | "google-calendar" | "prometheus" | "mail" => Ok(()),
         _ => Err(refused("unknown_plugin", "there is no such plugin")),
     }
 }
@@ -1249,6 +1322,7 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
     let keys: &[&str] = match id {
         "google-calendar" => &["calendar", "key"],
         "prometheus" => &["url"],
+        "mail" => &["address", "password", "imap", "smtp"],
         _ => &["token"],
     };
     let is_filled = |key: &&str| {
@@ -1256,7 +1330,11 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
             .get(*key)
             .is_some_and(|value| !value.trim().is_empty())
     };
-    if !keys.iter().all(is_filled) || values.len() > keys.len() {
+    if !keys.iter().all(is_filled)
+        || values
+            .keys()
+            .any(|key| !keys.contains(&key.as_str()) && !(id == "mail" && key == "user"))
+    {
         return Err(refused("invalid_settings", "invalid settings"));
     }
     Ok(())

@@ -476,11 +476,13 @@ impl Plugin for Prometheus {
             description: text!("prometheus-description"),
             hosts: Vec::new(),
             site: Some("url".into()),
+            mail: false,
             settings: vec![Setting {
                 key: "url".into(),
                 label: text!("prometheus-url"),
                 help: text!("prometheus-url-help"),
                 kind: SettingKind::Text,
+                is_optional: false,
             }],
             headers: Vec::new(),
             google: None,
@@ -553,7 +555,7 @@ impl Plugin for Prometheus {
         }
     }
 
-    fn check(&self, tool: &str, input: &str) -> Result<(), Problem> {
+    fn check(&self, _: &dyn Host, tool: &str, input: &str) -> Result<(), Problem> {
         match tool {
             QUERY => Query::parse(input).map(drop),
             _ => Ok(()),
@@ -656,7 +658,12 @@ mod tests {
             "up\n1d\n1s",
             "up\n1d\n1h\n1h",
         ] {
-            assert!(Prometheus.check(QUERY, wrong).is_err(), "{wrong}");
+            assert!(
+                Prometheus
+                    .check(&Fake::new("", Value::Null), QUERY, wrong)
+                    .is_err(),
+                "{wrong}"
+            );
         }
     }
 

@@ -1305,7 +1305,7 @@ impl plugins::Plugin for Diary {
         }]
     }
 
-    fn check(&self, _: &str, input: &str) -> Result<(), plugins::Problem> {
+    fn check(&self, _: &dyn plugins::Host, _: &str, input: &str) -> Result<(), plugins::Problem> {
         match input {
             "nonsense" => Err(plugins::Problem(Text::untranslated("unreadable"))),
             _ => Ok(()),

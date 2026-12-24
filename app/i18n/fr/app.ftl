@@ -414,6 +414,7 @@ account-for-all = Tous les collègues
 account-for = Réservé à : { $names }
 account-for-nobody = Aucun collègue autorisé
 account-saved = Compte modifié.
+setting-optional = { $label } (facultatif)
 
 sites = Sites toujours autorisés
 sites-none = Aucun site
@@ -431,8 +432,6 @@ setup-price-value = { $input } en entrée, { $output } en sortie, par million de
 setup-price-unknown = Inconnu
 setup-sites = Sites lus sans accord
 setup-sites-none = Aucun
-setup-mail = Adresse e-mail
-setup-mail-none = Aucune
 setup-version = Version de l'API
 setup-help = Ces réglages se modifient dans le fichier .env du serveur.
 

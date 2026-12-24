@@ -366,7 +366,7 @@ pub fn requests(spent: &Spent) -> String {
 }
 
 /// The settings of the server, each with its name.
-pub fn setup(administration: &Administration) -> [(String, String); 5] {
+pub fn setup(administration: &Administration) -> [(String, String); 4] {
     let setup = &administration.setup;
     let price = match setup.price {
         Some(price) => tr!(
@@ -381,15 +381,10 @@ pub fn setup(administration: &Administration) -> [(String, String); 5] {
         sites => sites.join(", "),
     };
     let model = format!("{} ({})", setup.model, setup.provider);
-    let mail = setup.mail.clone();
     [
         (tr!("setup-model"), model),
         (tr!("setup-price"), price),
         (tr!("setup-sites"), sites),
-        (
-            tr!("setup-mail"),
-            mail.unwrap_or_else(|| tr!("setup-mail-none")),
-        ),
         (tr!("setup-version"), administration.version.clone()),
     ]
 }

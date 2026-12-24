@@ -1137,6 +1137,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_optional_setting_can_be_left_out(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "administration");
+        click(cx, "tab-connectors");
+        click(cx, "set-up-3");
+        for (setting, value) in [
+            ("setting-address", "ada@example.com"),
+            ("setting-password", "secret"),
+            ("setting-imap", "imap.example.com"),
+        ] {
+            click(cx, setting);
+            cx.simulate_input(value);
+        }
+        click(cx, "save-plugin");
+        let accounts = || demo.administration().unwrap().plugins.remove(3).accounts;
+        assert!(accounts().is_empty());
+        click(cx, "setting-smtp");
+        cx.simulate_input("smtp.example.com");
+        click(cx, "save-plugin");
+        assert_eq!(accounts().len(), 1);
+    }
+
+    #[gpui::test]
     fn a_key_on_several_lines_is_pasted_whole(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
         click(cx, "administration");

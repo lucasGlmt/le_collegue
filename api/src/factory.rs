@@ -1,10 +1,9 @@
 use std::sync::Arc;
 
-use engine::{BoxError, Brain, Mission, Skill, Watch};
+use engine::{BoxError, Brain, Mission, Skill};
 use llm::LlmBrain;
-use plugins::{Calendar, Plugin, Prometheus, Telegram};
+use plugins::{Calendar, Mail, Plugin, Prometheus, Telegram};
 use skills::files::Workspace;
-use skills::mail::Mail;
 use skills::web::Web;
 
 use protocol::{Price, Setup};
@@ -15,8 +14,8 @@ use crate::{AgentFactory, Meter};
 /// The agents run in production: their brain is an LLM, chosen as described by
 /// [`llm::Settings::from_env`].
 ///
-/// They all have access to the same files, in the workspace, to the web, and to
-/// the same mail account if there is one. Add a skill to [`skills`](AgentFactory::skills) to give it to all agents.
+/// They all have access to the same files, in the workspace, and to the web. The rest
+/// comes from plugins. Add a skill to [`skills`](AgentFactory::skills) to give it to all agents.
 pub struct LlmFactory {
     /// The model, and what it costs.
     pub llm: llm::Settings,
@@ -24,12 +23,8 @@ pub struct LlmFactory {
     pub workspace: Workspace,
     /// How agents read web pages.
     pub web: Web,
-    /// How agents read and send mails, if they can.
-    pub mail: Option<Mail>,
     /// The sites that agents read without asking, to tell the human.
     pub web_sites: Vec<String>,
-    /// The address of the mail account, to tell the human.
-    pub mail_address: Option<String>,
 }
 
 impl AgentFactory for LlmFactory {
@@ -57,7 +52,6 @@ impl AgentFactory for LlmFactory {
                 output: price.rates.output * 1_000,
             }),
             web_sites: self.web_sites.clone(),
-            mail: self.mail_address.clone(),
         }
     }
 
@@ -65,12 +59,13 @@ impl AgentFactory for LlmFactory {
         self.web.also_trust(sites);
     }
 
-    fn watches(&self) -> Vec<Arc<dyn Watch>> {
-        self.mail.iter().map(Mail::watch).collect()
-    }
-
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
-        vec![Arc::new(Telegram), Arc::new(Calendar), Arc::new(Prometheus)]
+        vec![
+            Arc::new(Telegram),
+            Arc::new(Calendar),
+            Arc::new(Prometheus),
+            Arc::new(Mail),
+        ]
     }
 
     fn file(&self, path: &str) -> Result<Vec<u8>, BoxError> {
@@ -88,7 +83,6 @@ impl AgentFactory for LlmFactory {
             None => Vec::new(),
         };
         skills.extend(self.web.skills());
-        skills.extend(self.mail.iter().flat_map(Mail::skills));
         skills
     }
 }

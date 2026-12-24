@@ -680,6 +680,9 @@ pub struct PluginSetting {
     /// How to find it.
     pub help: Text,
     pub kind: SettingKind,
+    /// Whether it can be left out.
+    #[serde(default)]
+    pub is_optional: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -741,8 +744,6 @@ pub struct Setup {
     pub price: Option<Price>,
     /// Sites that agents read without asking.
     pub web_sites: Vec<String>,
-    /// The mail address of the agents, if they have one.
-    pub mail: Option<String>,
 }
 
 /// Price of a million tokens.

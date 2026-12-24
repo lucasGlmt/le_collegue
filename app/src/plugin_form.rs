@@ -110,13 +110,16 @@ impl PluginForm {
 
     /// `None` if something is missing.
     fn values(&self, cx: &App) -> Option<BTreeMap<String, String>> {
-        self.fields
-            .iter()
-            .map(|(setting, field)| {
-                let value = field.read(cx).value().trim().to_owned();
-                (!value.is_empty()).then(|| (setting.key.clone(), value))
-            })
-            .collect()
+        let mut values = BTreeMap::new();
+        for (setting, field) in &self.fields {
+            let value = field.read(cx).value().trim().to_owned();
+            if !value.is_empty() {
+                values.insert(setting.key.clone(), value);
+            } else if !setting.is_optional {
+                return None;
+            }
+        }
+        Some(values)
     }
 
     fn test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,9 +215,14 @@ impl Render for PluginForm {
                 SettingKind::Text => input,
             };
             let key = setting.key.clone();
+            let label = setting.label.get(language);
+            let label = match setting.is_optional {
+                true => tr!("setting-optional", label = label),
+                false => label.to_owned(),
+            };
             v_flex()
                 .gap_1()
-                .child(setting.label.get(language).to_owned())
+                .child(label)
                 .child(
                     div()
                         .debug_selector(move || format!("setting-{key}"))

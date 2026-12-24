@@ -272,11 +272,13 @@ impl Plugin for Telegram {
             description: text!("telegram-description"),
             hosts: vec!["api.telegram.org".into()],
             site: None,
+            mail: false,
             settings: vec![Setting {
                 key: "token".into(),
                 label: text!("telegram-key"),
                 help: text!("telegram-key-help"),
                 kind: SettingKind::Secret,
+                is_optional: false,
             }],
             headers: Vec::new(),
             google: None,

@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 
-use engine::{BoxError, News, Skill, Watch};
+use engine::BoxError;
 use imap::types::{Fetch, Flag};
 use imap::{Client, Session};
 use mail_parser::{AddressList, MessageParser, MessageRef, PartKind};
@@ -14,7 +14,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::json;
 use url::Url;
 
-use super::{Access, Mail, Server, TIMEOUT};
+use super::{Mail, Server, TIMEOUT, Trouble};
 use crate::html;
 use crate::text::{part, split_start};
 
@@ -62,7 +62,7 @@ pub(super) struct Thread {
     pub(super) references: String,
 }
 
-trait Stream: Read + Write {}
+pub(super) trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
 
 /// The inbox, open for reading only.
@@ -72,20 +72,34 @@ struct Inbox {
     len: u32,
 }
 
-impl Access {
+impl Mail {
+    /// Connects to the mailbox.
+    pub(super) fn log_in(&self) -> Result<Session<Box<dyn Stream>>, Trouble> {
+        let host = || self.imap.host.clone();
+        let unreachable = |reason: String| Trouble::Unreachable {
+            host: host(),
+            reason,
+        };
+        let stream = connect(&self.imap, self.encrypted);
+        let mut client = Client::new(stream.map_err(|error| unreachable(error.to_string()))?);
+        let greeting = client.read_greeting();
+        greeting.map_err(|error| unreachable(error.to_string()))?;
+        let session = client.login(&self.user, &self.password);
+        session.map_err(|(error, _)| match error {
+            imap::Error::No(_) | imap::Error::Bad(_) => Trouble::Refused {
+                host: host(),
+                reason: error.to_string(),
+            },
+            _ => unreachable(error.to_string()),
+        })
+    }
+
     /// Runs `read` on the inbox, then disconnects.
     fn inbox<T>(
         &self,
         read: impl FnOnce(&mut Inbox) -> Result<T, BoxError>,
     ) -> Result<T, BoxError> {
-        let stream = connect(&self.imap, self.encrypted)
-            .map_err(|error| format!("can't connect to {}: {error}", self.imap.host))?;
-        let mut client = Client::new(stream);
-        client.read_greeting()?;
-        let mut session = client
-            .login(&self.user, &self.password)
-            .map_err(|(error, _)| format!("can't log in to the mailbox: {error}"))?;
-
+        let mut session = self.log_in()?;
         // Unlike SELECT, it can't change anything.
         let folder = session.examine(FOLDER)?;
         let mut inbox = Inbox {
@@ -99,9 +113,19 @@ impl Access {
         result
     }
 
-    /// The mails received after this one, and the last of them. Without any, only
-    /// finds the last mail.
-    fn news(&self, after: Option<MailId>) -> Result<(MailId, Option<String>), BoxError> {
+    /// Describes the mails received since a position, as [`list`](Self::list) does, and
+    /// gives the next position. Without any, only finds the last mail.
+    ///
+    /// # Errors
+    ///
+    /// If the mailbox can't be read.
+    pub fn news(&self, since: Option<&str>) -> Result<(String, Option<String>), BoxError> {
+        let since = since.map(MailId::parse).transpose()?;
+        let (last, text) = self.after(since)?;
+        Ok((last.to_string(), text))
+    }
+
+    fn after(&self, after: Option<MailId>) -> Result<(MailId, Option<String>), BoxError> {
         self.inbox(|inbox| {
             // Mails that were renumbered can't be told from new ones.
             let Some(after) = after.filter(|id| id.validity == inbox.validity) else {
@@ -124,7 +148,17 @@ impl Access {
         })
     }
 
-    fn list(&self, after: Option<MailId>) -> Result<String, BoxError> {
+    /// Lists the mails received after the one with this id, or the latest ones without
+    /// any, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// If the id is wrong or the mailbox can't be read.
+    pub fn list(&self, after: &str) -> Result<String, BoxError> {
+        let after = match after.trim() {
+            "" => None,
+            id => Some(MailId::parse(id)?),
+        };
         self.inbox(|inbox| {
             let (mut lines, note) = match after {
                 Some(after) => {
@@ -158,7 +192,14 @@ impl Access {
         })
     }
 
-    fn read(&self, id: MailId, start: usize) -> Result<String, BoxError> {
+    /// Reads the mail with this id. If a second line gives a character, starts there.
+    ///
+    /// # Errors
+    ///
+    /// If the id is wrong or the mailbox can't be read.
+    pub fn read(&self, input: &str) -> Result<String, BoxError> {
+        let (id, start) = split_start(input)?;
+        let id = MailId::parse(id)?;
         self.inbox(|inbox| {
             let query = format!("(UID RFC822.SIZE INTERNALDATE BODY.PEEK[]<0.{MAX_SIZE}>)");
             inbox.fetch(id, &query, |fetch| {
@@ -401,77 +442,6 @@ fn cut(text: &str, max: usize) -> String {
     }
 }
 
-pub(super) struct NewMail(pub(super) Mail);
-
-impl Watch for NewMail {
-    fn name(&self) -> &str {
-        "new_mail"
-    }
-
-    fn description(&self) -> &str {
-        "A mail has just been received, whoever sent it. It is given as list_mails does, without \
-         its text."
-    }
-
-    fn look(&self, since: Option<&str>) -> Result<News, BoxError> {
-        let since = since.map(MailId::parse).transpose()?;
-        let (last, text) = self.0.0.news(since)?;
-        Ok(News {
-            position: last.to_string(),
-            text,
-        })
-    }
-}
-
-pub(super) struct ListMails(pub(super) Mail);
-
-impl Skill for ListMails {
-    fn name(&self) -> &str {
-        "list_mails"
-    }
-
-    fn description(&self) -> &str {
-        "Lists received mails, oldest first, without their text. The input is the id of the last \
-         mail you know, to list only the newer ones: keep it in your notes. An empty input lists \
-         the 12 latest mails."
-    }
-
-    fn requires_approval(&self) -> bool {
-        false
-    }
-
-    fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        let after = match input.trim() {
-            "" => None,
-            id => Some(MailId::parse(id)?),
-        };
-        self.0.0.list(after)
-    }
-}
-
-pub(super) struct ReadMail(pub(super) Mail);
-
-impl Skill for ReadMail {
-    fn name(&self) -> &str {
-        "read_mail"
-    }
-
-    fn description(&self) -> &str {
-        "Reads a mail, which stays unread for the human. The input is its id. Long mails are read \
-         in parts: the output then ends with the character to continue from, to be given alone on \
-         a second line of the input."
-    }
-
-    fn requires_approval(&self) -> bool {
-        false
-    }
-
-    fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        let (id, start) = split_start(input)?;
-        self.0.0.read(MailId::parse(id)?, start)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -553,9 +523,8 @@ mod tests {
     fn new_mails_are_told_once() {
         let look = |mails: &[u32], since: Option<&str>| {
             let fake = Fake::new(mails.iter().map(|uid| simple(*uid)).collect());
-            let news = fake.mail.unwrap().watch().look(since).unwrap();
-            let count = news.text.map_or(0, |text| text.lines().count());
-            (news.position, count)
+            let (position, text) = fake.mail.news(since).unwrap();
+            (position, text.map_or(0, |text| text.lines().count()))
         };
         assert_eq!(look(&[], None), ("17-0".into(), 0));
         assert_eq!(look(&[3], Some("17-0")), ("17-3".into(), 1));

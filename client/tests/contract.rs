@@ -54,6 +54,7 @@ impl AgentFactory for Sleepers {
             Arc::new(FakeTelegram),
             Arc::new(plugins::Calendar),
             Arc::new(plugins::Prometheus),
+            Arc::new(plugins::Mail),
         ]
     }
 
@@ -425,6 +426,38 @@ fn check_accounts(api: &dyn Api) {
 fn accounts_behave_the_same() {
     check_accounts(&Demo::empty());
     with_api(|address| check_accounts(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_mail(api: &dyn Api) {
+    let mail = || api.administration().unwrap().plugins.remove(3);
+    let mut values = BTreeMap::new();
+    for (key, value) in [
+        ("address", "ada@example.com"),
+        ("password", "secret"),
+        // Nobody listens there.
+        ("imap", "127.0.0.1:9"),
+    ] {
+        values.insert(key.to_owned(), value.to_owned());
+    }
+    let refused = api.set_up_plugin("mail", &values);
+    assert_eq!(code(refused), "invalid_settings");
+    values.insert("smtp".into(), "127.0.0.1:9".into());
+    let settings = mail().settings;
+    let optional: Vec<_> = settings.iter().filter(|s| s.is_optional).collect();
+    assert_eq!((optional.len(), optional[0].key.as_str()), (1, "user"));
+    api.set_up_plugin("mail", &values).unwrap();
+    values.insert("user".into(), "ada".into());
+    api.set_up_plugin("mail", &values).unwrap();
+    assert_eq!(mail().accounts.len(), 1);
+    values.insert("other".into(), "x".into());
+    let refused = api.set_up_plugin("mail", &values);
+    assert_eq!(code(refused), "invalid_settings");
+}
+
+#[test]
+fn mail_behaves_the_same() {
+    check_mail(&Demo::empty());
+    with_api(|address| check_mail(&Http::new(address, TOKEN).unwrap()));
 }
 
 /// Its agents always wait for a message, and never reply.
