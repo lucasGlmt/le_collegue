@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Author, Channel, Colleague, Entry, Event, Memory, Mission, MissionStatus, Snapshot, State,
+    Author, Channel, Colleague, Entry, Event, Memory, Mission, MissionStatus, Report, Snapshot,
+    Sprint, State,
 };
 use rusqlite::Connection;
 use store::{Expense, GeneralMessage, Spending, Store, StoreError};
@@ -638,4 +639,51 @@ fn spending_is_grouped_and_outlives_colleagues() {
         left.iter()
             .all(|s| s.colleague.is_none() && s.mission.is_none())
     );
+}
+
+#[test]
+fn running_sprint_is_listed_but_never_unread() {
+    let (_database, mut store, mission) = setup();
+    let (id, ada) = (mission.id(), mission.colleague_id().unwrap());
+    let mut sprint = Sprint::new(0, &["Read".to_owned()]).unwrap();
+    let changed = |sprint: &Sprint| Entry {
+        at: at(1, 0),
+        event: Event::SprintChanged {
+            sprint: sprint.clone(),
+        },
+    };
+    let mut journal = vec![changed(&sprint)];
+    let mut save = |mission: &Mission, journal: &[Entry]| {
+        let snapshot = Snapshot::new(mission.clone(), State::Ready, journal.to_vec());
+        store.save(&snapshot).unwrap();
+        store.mission(id).unwrap().unwrap().sprint
+    };
+    assert_eq!(save(&mission, &journal), Some(sprint.clone()));
+    let running = journal.clone();
+    sprint.finish_step().unwrap();
+    journal.push(changed(&sprint));
+    assert_eq!(save(&mission, &journal), None);
+
+    // Nobody goes on with the sprint of a cancelled mission.
+    let mut cancelled = Mission::new(ada, "Test").unwrap();
+    cancelled.cancel().unwrap();
+    let cancelled_id = cancelled.id();
+    store
+        .save(&Snapshot::new(cancelled, State::Ready, running))
+        .unwrap();
+    assert_eq!(store.mission(cancelled_id).unwrap().unwrap().sprint, None);
+
+    let reported = Entry {
+        at: at(1, 0),
+        event: Event::MissionReported {
+            mission: id,
+            objective: "Test".into(),
+            report: Report::Sprint { sprint },
+        },
+    };
+    let conversation = Mission::conversation(ada, "Help").unwrap();
+    store
+        .save(&Snapshot::new(conversation, State::Idle, vec![reported]))
+        .unwrap();
+    assert!(store.unread().unwrap().is_empty());
 }

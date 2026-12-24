@@ -4,7 +4,9 @@ use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
-use crate::{BoxError, Channel, Colleague, Entry, Memory, Mission, SignalInfo, SkillInfo, State};
+use crate::{
+    BoxError, Channel, Colleague, Entry, Memory, Mission, SignalInfo, SkillInfo, Sprint, State,
+};
 
 /// Chooses what an agent does next, typically by asking an LLM.
 ///
@@ -35,6 +37,8 @@ pub struct MissionBrief {
     pub objective: String,
     /// What it is doing.
     pub state: State,
+    /// The sprint that is running, if any.
+    pub sprint: Option<Sprint>,
 }
 
 /// Everything a [`Brain`] knows when deciding.
@@ -63,6 +67,8 @@ pub struct Context<'a> {
     pub signals: &'a [SignalInfo],
     /// The names of those that are followed.
     pub followed: &'a [String],
+    /// The sprint that is running, if any.
+    pub sprint: Option<&'a Sprint>,
     /// Shortest sleep allowed: a shorter one is extended.
     pub min_sleep: Duration,
 }
@@ -110,6 +116,16 @@ pub enum Decision {
         /// Title of the note.
         title: String,
     },
+    /// Cut what is to do into steps, that the human sees. If a sprint is already
+    /// running, this replaces its steps that are not done.
+    PlanSprint {
+        /// Their titles, in order.
+        steps: Vec<String>,
+    },
+    /// The current step of the sprint is done: go on with the next one.
+    FinishStep,
+    /// Give up the sprint.
+    StopSprint,
     /// The objective is reached: end the mission.
     Complete {
         /// What was achieved.

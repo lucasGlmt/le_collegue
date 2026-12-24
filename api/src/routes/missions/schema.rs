@@ -2,7 +2,8 @@
 //! describes the parameters of the routes.
 
 use protocol::{
-    Action, Author, Channel, Entry, Event, JournalPage, Mission, MissionStatus, Note, Report, State,
+    Action, Author, Channel, Entry, Event, JournalPage, Mission, MissionStatus, Note, Report,
+    Sprint, State, Step, StepStatus,
 };
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -41,6 +42,23 @@ pub(in crate::routes) fn mission(view: &MissionView) -> Mission {
         },
         running: view.running,
         journal_len: view.overview.journal_len,
+        sprint: view.overview.sprint.as_ref().map(sprint),
+    }
+}
+
+fn sprint(sprint: &engine::Sprint) -> Sprint {
+    let steps = sprint.steps().iter().map(|step| Step {
+        title: step.title.clone(),
+        status: match step.status {
+            engine::StepStatus::Pending => StepStatus::Pending,
+            engine::StepStatus::Active => StepStatus::Active,
+            engine::StepStatus::Done => StepStatus::Done,
+            engine::StepStatus::Stopped => StepStatus::Stopped,
+        },
+    });
+    Sprint {
+        number: sprint.number(),
+        steps: steps.collect(),
     }
 }
 
@@ -226,6 +244,9 @@ fn event(event: engine::Event) -> Event {
         E::NoteSaved { title, text } => Event::NoteSaved { title, text },
         E::NoteDeleted { title } => Event::NoteDeleted { title },
         E::NoteRejected { title, error } => Event::NoteRejected { title, error },
+        E::SprintChanged { sprint: from } => Event::SprintChanged {
+            sprint: sprint(&from),
+        },
         E::BrainFailed { error } => Event::BrainFailed { error },
         E::StepLimitReached => Event::StepLimitReached,
         E::OutOfBudget { until } => Event::OutOfBudget {
@@ -252,6 +273,9 @@ fn report(report: engine::Report) -> Report {
         R::Asked { question } => Report::Asked { question },
         R::NeedsApproval { skill } => Report::NeedsApproval { skill },
         R::Completed { summary } => Report::Completed { summary },
+        R::Sprint { sprint: from } => Report::Sprint {
+            sprint: sprint(&from),
+        },
         R::OutOfBudget { until } => Report::OutOfBudget {
             until: timestamp(until),
         },

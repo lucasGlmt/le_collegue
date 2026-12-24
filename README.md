@@ -142,6 +142,8 @@ Le bouton « + » ajoute un collègue, avec son nom, son rôle et ses consignes.
 
 Un collègue connaît ses missions. Demande-lui dans son canal d'en exécuter une ou de répondre à sa question : il la réveille tout de suite. Ce que ses missions t'écrivent, te demandent ou terminent arrive dans ce même canal, avec un lien vers la mission. Seuls les accords se donnent sur la mission elle-même.
 
+Un travail en plusieurs étapes devient un sprint. Le collègue annonce son plan dans un message qui se met à jour : ce qui est fait, ce qui est en cours et ce qui reste. Il est alors « Occupé », mais lit toujours ce que tu lui écris, entre deux actions : tu peux le corriger ou l'arrêter. Après 100 actions d'affilée, le sprint est interrompu et il te demande s'il doit continuer.
+
 « Administration », en bas à gauche, montre ce qui concerne tout le monde, en quatre onglets : les dépenses et les plafonds, les connecteurs, les sites toujours autorisés, et les réglages (la langue et le serveur).
 
 Dans `app/src` :

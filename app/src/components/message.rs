@@ -18,11 +18,18 @@ pub struct Message<'a> {
     pub author: Option<SharedString>,
     /// `None` while it is being sent.
     pub at: Option<Timestamp>,
-    pub text: &'a str,
+    pub content: Content<'a>,
     /// Whether it follows another one of the same author, who is not named again.
     pub is_next: bool,
     /// Under the text.
     pub footer: Option<AnyElement>,
+}
+
+/// What a message holds.
+pub enum Content<'a> {
+    /// Markdown.
+    Text(&'a str),
+    Element(AnyElement),
 }
 
 pub fn message(message: Message, cx: &App) -> impl IntoElement + use<> {
@@ -64,7 +71,10 @@ pub fn message(message: Message, cx: &App) -> impl IntoElement + use<> {
                 .px_3()
                 .py_2()
                 .line_height(relative(1.5))
-                .child(rich_text(message.id, message.text)),
+                .child(match message.content {
+                    Content::Text(text) => rich_text(message.id, text).into_any_element(),
+                    Content::Element(element) => element,
+                }),
         )
         .children(message.footer);
 

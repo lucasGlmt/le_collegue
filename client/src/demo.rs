@@ -8,7 +8,7 @@ use protocol::{
     Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
     Entry, Event, GeneralMessage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
     MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price, Report, SettingKind, Setup,
-    Spent, State, Text, Update,
+    Spent, Sprint, State, Step, StepStatus, Text, Update,
 };
 use uuid::Uuid;
 
@@ -62,7 +62,8 @@ impl Member {
                         channel: Channel::Private,
                         ..
                     } | Event::MissionReported { .. }
-                ) && entry.at > self.read
+                ) && !is_sprint(&entry.event)
+                    && entry.at > self.read
             })
             .count()
     }
@@ -197,14 +198,6 @@ impl Demo {
         });
         world.members[2].conversation.log(event);
 
-        // She never ends replying.
-        let conversation = &mut world.members[2].conversation;
-        conversation.log(Event::HumanSaid {
-            text: "Et quoi de neuf côté compilateur ?".into(),
-            channel: Channel::Private,
-        });
-        conversation.mission.state = State::Ready;
-
         let mission = world.add(marcel, "Trie les factures du dossier");
         mission.start();
         mission.log(Event::BrainFailed {
@@ -234,12 +227,37 @@ impl Demo {
         mission.sleep();
         mission.assign(None);
 
+        // This sprint never ends.
+        let mission = world.add(
+            zoe,
+            "Rédige le rapport annuel à partir du dossier « Bilans »",
+        );
+        mission.start();
+        let event = mission.sprint(&[
+            ("Lire les bilans du dossier", StepStatus::Done),
+            ("Rédiger le rapport", StepStatus::Done),
+            ("Produire le PDF", StepStatus::Active),
+            ("Vérifier la mise en page", StepStatus::Pending),
+            ("Corriger ce qui doit l'être", StepStatus::Pending),
+        ]);
+        world.members[2].conversation.log(event);
+
+        // Nor her reply.
+        let conversation = &mut world.members[2].conversation;
+        conversation.log(Event::HumanSaid {
+            text: "Et quoi de neuf côté compilateur ?".into(),
+            channel: Channel::Private,
+        });
+        conversation.mission.state = State::Ready;
+
         for (member, cost) in world.members.iter_mut().zip([412_000, 38_000, 96_000]) {
             member.spent = spent(cost);
         }
         world.members[0].cap = Some(2_000_000);
         world.members[2].cap = Some(500_000);
-        let costs = [230_000, 87_000, 371_000, 4_000, 12_000, 0, 55_000, 21_000];
+        let costs = [
+            230_000, 87_000, 371_000, 4_000, 12_000, 0, 55_000, 21_000, 142_000,
+        ];
         for (mission, cost) in world.missions.iter_mut().zip(costs) {
             mission.spent = spent(cost);
         }
@@ -340,6 +358,16 @@ impl World {
     }
 }
 
+fn is_sprint(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::MissionReported {
+            report: Report::Sprint { .. },
+            ..
+        }
+    )
+}
+
 impl Simulated {
     fn new(colleague_id: Uuid, objective: &str) -> Self {
         Self {
@@ -351,6 +379,7 @@ impl Simulated {
                 state: State::Inactive,
                 running: true,
                 journal_len: 0,
+                sprint: None,
             },
             is_conversation: false,
             suspended: None,
@@ -411,6 +440,23 @@ impl Simulated {
             objective: self.mission.objective.clone(),
             report,
         }
+    }
+
+    /// Works on a sprint. Returns what the conversation of its colleague shows.
+    fn sprint(&mut self, steps: &[(&str, StepStatus)]) -> Event {
+        let steps = steps.iter().map(|(title, status)| Step {
+            title: (*title).into(),
+            status: *status,
+        });
+        let sprint = Sprint {
+            number: self.journal.len(),
+            steps: steps.collect(),
+        };
+        self.log(Event::SprintChanged {
+            sprint: sprint.clone(),
+        });
+        self.mission.sprint = Some(sprint.clone());
+        self.reported(Report::Sprint { sprint })
     }
 
     fn idle(&mut self) {
@@ -543,6 +589,7 @@ impl Simulated {
             }
             (Action::Cancel, ..) => {
                 self.set(S::Cancelled, State::Inactive);
+                self.mission.sprint = None;
                 self.mission.running = false;
             }
             (

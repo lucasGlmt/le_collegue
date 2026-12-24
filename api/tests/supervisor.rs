@@ -1744,3 +1744,57 @@ fn plugins_try_again_when_they_fail() {
     }
     assert_eq!(*pipe.sent.lock().unwrap(), ["Ada: re Hi"]);
 }
+
+/// Does a sprint of two steps, then waits.
+fn sprinter(context: &Context<'_>) -> Decision {
+    if context.mission.is_conversation() {
+        return Decision::Wait;
+    }
+    match (context.journal.len(), context.sprint) {
+        (0, _) => Decision::PlanSprint {
+            steps: vec!["Read".into(), "Write".into()],
+        },
+        (1, _) => Decision::AskHuman {
+            question: "Go?".into(),
+        },
+        (_, Some(_)) => Decision::FinishStep,
+        _ => sleep(context),
+    }
+}
+
+#[test]
+fn sprint_of_a_mission_is_followed_from_the_conversation() {
+    let database = Database::new();
+    let supervisor = database.start(sprinter);
+    let id = activate(&supervisor);
+    let view = wait_for(&supervisor, id, is_awaiting_answer);
+    let sprint = view.overview.sprint.clone().unwrap();
+    assert_eq!(sprint.current(), Some(0));
+    let answer = Action::Answer {
+        request: view.pending_request().unwrap(),
+        answer: "Yes".into(),
+    };
+    supervisor.act(id, answer).unwrap();
+    let view = wait_for(&supervisor, id, is_sleeping);
+    assert_eq!(view.overview.sprint, None);
+
+    let ada = supervisor.colleagues().unwrap().swap_remove(0);
+    let talk = ada.conversation.overview.mission.id();
+    let steps = eventually(|| {
+        let journal = supervisor.journal(talk, 0, 100).unwrap();
+        let steps: Vec<_> = journal
+            .into_iter()
+            .filter_map(|entry| match entry.event {
+                Event::MissionReported {
+                    report: Report::Sprint { sprint },
+                    ..
+                } => Some(sprint.current()),
+                _ => None,
+            })
+            .collect();
+        (steps.len() == 3).then_some(steps)
+    });
+    assert_eq!(steps, [Some(0), Some(1), None]);
+    // Only the question is.
+    assert_eq!(supervisor.colleagues().unwrap()[0].unread, 1);
+}

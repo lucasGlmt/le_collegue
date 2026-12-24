@@ -183,10 +183,11 @@ impl AppView {
             .enumerate()
             .map(|(index, colleague)| {
                 let name = format!("channel-{index}");
+                let is_busy = missions.busy(colleague.id).is_some();
                 self.link(
                     &name,
                     colleague.name.clone(),
-                    Some(presence(&colleague.conversation, cx).into_any_element()),
+                    Some(presence(&colleague.conversation, is_busy, cx).into_any_element()),
                     colleague.unread,
                     Route::Channel(private(colleague)),
                     cx,
@@ -636,6 +637,17 @@ mod tests {
             (ratio - chart::WIDTH / chart::HEIGHT).abs() < 0.02,
             "{chart:?}"
         );
+    }
+
+    #[gpui::test]
+    fn a_sprint_shows_that_a_colleague_is_busy(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        assert!(cx.debug_bounds("busy").is_some());
+        click(cx, "channel-1");
+        assert!(cx.debug_bounds("sprint").is_none());
+        click(cx, "channel-2");
+        assert!(cx.debug_bounds("sprint").is_some());
+        assert!(cx.debug_bounds("step-4").is_some());
     }
 
     #[gpui::test]

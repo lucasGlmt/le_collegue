@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
-use protocol::{Action, Colleague, Mission};
+use protocol::{Action, Colleague, Mission, Sprint};
 use uuid::Uuid;
 
-use super::{Live, ask, is_over, is_waiting};
+use super::{Live, ask, is_over, is_waiting, is_working};
 
 /// All missions, kept up to date.
 pub struct Missions {
@@ -78,6 +78,17 @@ impl Missions {
     pub fn mission(&self, id: Uuid) -> Option<&Mission> {
         let mut missions = self.missions.iter().flatten();
         missions.find(|mission| mission.id == id)
+    }
+
+    /// The sprint that a colleague is working on, in its conversation or a mission.
+    pub fn busy(&self, colleague: Uuid) -> Option<&Sprint> {
+        let conversation = self.colleague(colleague).map(|c| &c.conversation);
+        let missions = self.missions.iter().flatten();
+        conversation
+            .into_iter()
+            .chain(missions.filter(|mission| mission.colleague_id == Some(colleague)))
+            .filter(|mission| is_working(mission))
+            .find_map(|mission| mission.sprint.as_ref())
     }
 
     /// Number of missions that wait for the human.
@@ -267,7 +278,7 @@ mod tests {
             let waiting: Vec<_> = sorted.iter().map(|mission| is_waiting(mission)).collect();
             assert_eq!(
                 waiting,
-                [true, true, false, false, false, false, false, false]
+                [true, true, false, false, false, false, false, false, false]
             );
         });
     }

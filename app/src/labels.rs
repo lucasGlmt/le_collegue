@@ -8,7 +8,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use protocol::{
     Action, Administration, Author, Event, Mission, MissionStatus, Note, Plugin, PluginStatus,
-    Report, Spent, State,
+    Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
 
@@ -34,7 +34,10 @@ pub fn state(mission: &Mission) -> Option<String> {
         return Some(tr!("state-stopped"));
     }
     match &mission.state {
-        State::Ready => Some(tr!("state-thinking")),
+        State::Ready => Some(match mission.sprint.as_ref().and_then(step) {
+            Some(step) => step,
+            None => tr!("state-thinking"),
+        }),
         State::Sleeping { until } => Some(tr!("state-sleeping", time = time(*until))),
         State::AwaitingApproval { .. } => Some(tr!("state-approval")),
         State::AwaitingAnswer { .. } => Some(tr!("state-answer")),
@@ -42,6 +45,21 @@ pub fn state(mission: &Mission) -> Option<String> {
         // Said where its colleague is named.
         State::Unassigned | State::Inactive => None,
     }
+}
+
+/// Which step of a sprint is being done.
+fn step(sprint: &Sprint) -> Option<String> {
+    let current = sprint.current()? + 1;
+    Some(tr!(
+        "sprint-step",
+        step = current,
+        count = sprint.steps.len()
+    ))
+}
+
+/// What a colleague does while it is busy with a sprint.
+pub fn busy(sprint: &Sprint) -> String {
+    tr!("state-busy", step = step(sprint).unwrap_or_default())
 }
 
 /// Who is in charge of a mission, whose name is `None` if it is not known.
@@ -136,6 +154,11 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         } => {
             let mission = mission(objective);
             match report {
+                Report::Sprint { sprint } => {
+                    let sprint = self::sprint(sprint);
+                    let title = tr!("event-mission-sprint", mission = mission, sprint = sprint);
+                    (title, vec![])
+                }
                 Report::Said { text } => (mission, vec![text]),
                 Report::Asked { question } => (mission, vec![question]),
                 Report::NeedsApproval { skill } => {
@@ -163,6 +186,7 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
             tr!("event-note-rejected", title = title.as_str()),
             vec![error],
         ),
+        Event::SprintChanged { sprint } => (self::sprint(sprint), vec![]),
         Event::BrainFailed { error } => (tr!("event-brain-failed"), vec![error]),
         Event::StepLimitReached => (tr!("event-step-limit"), vec![]),
         Event::OutOfBudget { until } => (out_of_budget(*until), vec![]),
@@ -182,6 +206,19 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         Event::Unassigned => (tr!("event-unassigned"), vec![]),
         Event::Redefined { objective } => (tr!("event-redefined"), vec![objective]),
         Event::Completed { summary } => (tr!("event-completed"), vec![summary]),
+    }
+}
+
+/// Where a sprint stands.
+fn sprint(sprint: &Sprint) -> String {
+    let (done, count) = (sprint.done(), sprint.steps.len());
+    match sprint.current() {
+        Some(current) => {
+            let (step, title) = (current + 1, sprint.steps[current].title.as_str());
+            tr!("event-sprint", step = step, count = count, title = title)
+        }
+        None if done == count => tr!("event-sprint-done"),
+        None => tr!("event-sprint-stopped"),
     }
 }
 
@@ -223,6 +260,7 @@ pub fn report(report: &Report) -> String {
     match report {
         Report::Said { text } => text.clone(),
         Report::Asked { question } => question.clone(),
+        Report::Sprint { sprint } => self::sprint(sprint),
         Report::NeedsApproval { skill } => tr!("report-approval", skill = self::skill(skill)),
         Report::Completed { summary } => tr!("report-completed", summary = summary.as_str()),
         Report::OutOfBudget { until } => tr!("report-budget", time = time(*until)),

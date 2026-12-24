@@ -21,13 +21,13 @@ use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
 use crate::components::{
-    Arrival, Message, confirm, entrance, error_alert, message, presence, raw_text, replying, toast,
-    toast_error, toast_warning, top_bar,
+    Arrival, Content, Message, Pace, confirm, entrance, error_alert, message, presence, raw_text,
+    replying, sprint as sprint_steps, toast, toast_error, toast_warning, top_bar,
 };
 use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
 use crate::route::{Navigate, Route};
-use crate::state::{Line, Live, Missions, Notice, Place, Thread, Unsent};
+use crate::state::{Line, Live, Missions, Notice, Place, Thread, Unsent, is_waiting};
 use crate::{labels, site, theme as colors};
 
 /// A channel, where the human writes to one or all colleagues.
@@ -227,18 +227,28 @@ impl ChannelScreen {
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let thread = self.thread.read(cx);
         let place = thread.place();
+        let busy = match place {
+            Place::General => None,
+            Place::Private { colleague, .. } => self.missions.read(cx).busy(colleague),
+        };
         let details: Option<String> = match (place, thread.mission()) {
             (Place::General, _) => Some(tr!("general-help")),
             (_, Some(mission)) if mission.status == MissionStatus::Paused => {
                 Some(labels::status(mission.status))
             }
-            (_, mission) => mission.and_then(labels::state),
+            (_, mission) => match busy {
+                // It needs the human first.
+                Some(sprint) if !mission.is_some_and(is_waiting) => Some(labels::busy(sprint)),
+                _ => mission.and_then(labels::state),
+            },
         };
         let details = match self.is_deleting {
             true => Some(tr!("deleting")),
             false => details,
         };
-        let presence = thread.mission().map(|mission| presence(mission, cx));
+        let presence = thread
+            .mission()
+            .map(|mission| presence(mission, busy.is_some(), cx));
 
         top_bar(
             h_flex()
@@ -416,51 +426,48 @@ impl ChannelScreen {
                 objective,
                 report,
             } => {
-                let (this, mission) = (this.clone(), *mission);
-                let hover = theme.border;
-                let open = h_flex()
-                    .id(("mission", index))
-                    .debug_selector(move || format!("report-{index}"))
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .on_click(move |_, _, cx| {
-                        // Fails if the channel was closed.
-                        let _ = this.update(cx, |_, cx| {
-                            cx.emit(Navigate(Route::Mission(mission)));
-                        });
-                    })
-                    .child(Icon::new(IconName::ListTodo).xsmall())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(labels::mission(objective)),
-                    )
-                    .child(Icon::new(IconName::ChevronRight).xsmall());
+                let open = mission_link(index, *mission, objective, this, cx);
                 let report = Message {
                     id,
                     author: Some(name(*author)),
                     at: Some(*at),
-                    text: &labels::report(report),
+                    content: Content::Text(&labels::report(report)),
                     is_next,
-                    footer: Some(open.into_any_element()),
+                    footer: Some(open),
                 };
                 message(report, cx).into_any_element()
+            }
+            Line::Sprint {
+                author,
+                at,
+                mission,
+                sprint,
+            } => {
+                let doer = match mission {
+                    Some((id, _)) => self.missions.read(cx).mission(*id),
+                    None => self.thread.read(cx).mission(),
+                };
+                let open = mission
+                    .as_ref()
+                    .map(|(id, objective)| mission_link(index, *id, objective, this, cx));
+                let steps = Message {
+                    id,
+                    author: Some(name(*author)),
+                    at: Some(*at),
+                    content: Content::Element(
+                        sprint_steps(sprint, Pace::of(doer), cx).into_any_element(),
+                    ),
+                    is_next,
+                    footer: open,
+                };
+                message(steps, cx).into_any_element()
             }
             Line::Message { author, at, text } => {
                 let said = Message {
                     id,
                     author: author.map(name),
                     at: *at,
-                    text,
+                    content: Content::Text(text),
                     is_next,
                     footer: None,
                 };
@@ -644,11 +651,53 @@ impl Render for ChannelScreen {
     }
 }
 
+/// Opens the mission that a message comes from.
+fn mission_link(
+    index: usize,
+    mission: Uuid,
+    objective: &str,
+    this: &WeakEntity<ChannelScreen>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (this, hover) = (this.clone(), theme.border);
+    h_flex()
+        .id(("mission", index))
+        .debug_selector(move || format!("report-{index}"))
+        .px_3()
+        .py_2()
+        .gap_2()
+        .border_t_1()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .on_click(move |_, _, cx| {
+            // Fails if the channel was closed.
+            let _ = this.update(cx, |_, cx| {
+                cx.emit(Navigate(Route::Mission(mission)));
+            });
+        })
+        .child(Icon::new(IconName::ListTodo).xsmall())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(labels::mission(objective)),
+        )
+        .child(Icon::new(IconName::ChevronRight).xsmall())
+        .into_any_element()
+}
+
 /// Whether `line` goes on with `previous`, soon after and from the same author.
 fn follows(previous: &Line, line: &Line) -> bool {
     let of = |line: &Line| match line {
         Line::Message { author, at, .. } => Some((*author, at.unwrap_or_else(Timestamp::now))),
-        Line::Report { author, at, .. } => Some((Some(*author), *at)),
+        Line::Report { author, at, .. } | Line::Sprint { author, at, .. } => {
+            Some((Some(*author), *at))
+        }
         Line::Activity(_) => None,
     };
     match (of(previous), of(line)) {
@@ -666,7 +715,7 @@ fn follows(previous: &Line, line: &Line) -> bool {
 fn day(line: &Line) -> Date {
     let at = match line {
         Line::Message { at, .. } => at.unwrap_or_else(Timestamp::now),
-        Line::Report { at, .. } => *at,
+        Line::Report { at, .. } | Line::Sprint { at, .. } => *at,
         Line::Activity(entry) => entry.at,
     };
     at.to_zoned_datetime(TimeZone::system()).date()

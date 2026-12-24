@@ -44,6 +44,7 @@ impl OwnMissions {
             id: overview.mission.id(),
             objective: overview.mission.objective().into(),
             state: overview.state,
+            sprint: overview.sprint,
         })
         .collect()
     }
@@ -344,6 +345,9 @@ pub(super) fn report(event: &Event) -> Option<Report> {
         }),
         Event::Completed { summary } => Some(Report::Completed {
             summary: summary.clone(),
+        }),
+        Event::SprintChanged { sprint } => Some(Report::Sprint {
+            sprint: sprint.clone(),
         }),
         Event::OutOfBudget { until } => Some(Report::OutOfBudget { until: *until }),
         _ => None,

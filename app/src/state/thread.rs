@@ -4,10 +4,12 @@ use std::sync::Arc;
 use client::{Api, Error};
 use gpui::{Context, Entity, EventEmitter, Task};
 use jiff::{SignedDuration, Timestamp};
-use protocol::{Action, Channel, Entry, Event, GeneralMessage, Mission, Report, State, Update};
+use protocol::{
+    Action, Channel, Entry, Event, GeneralMessage, Mission, Report, Sprint, State, Update,
+};
 use uuid::Uuid;
 
-use super::{Live, Missions, ask, trust};
+use super::{Live, Missions, ask, is_working, trust};
 
 /// How much of a journal is read at once.
 const JOURNAL_LEN: usize = 200;
@@ -66,6 +68,16 @@ pub enum Line {
         mission: Uuid,
         objective: String,
         report: Report,
+    },
+    /// The steps of a long task, as they are now.
+    Sprint {
+        author: Uuid,
+        /// When it started.
+        at: Timestamp,
+        /// The mission that does it and its objective, or `None` for the conversation
+        /// itself.
+        mission: Option<(Uuid, String)>,
+        sprint: Sprint,
     },
     /// Something else that the agent did.
     Activity(Entry),
@@ -172,7 +184,7 @@ impl Thread {
             (Some(Content::General(messages)), _) => {
                 let colleagues = missions.colleagues().iter();
                 let busy: Vec<_> = colleagues
-                    .filter(|colleague| is_thinking(&colleague.conversation))
+                    .filter(|colleague| is_working(&colleague.conversation))
                     .map(|colleague| colleague.id)
                     .collect();
                 let names: Vec<_> = missions
@@ -186,11 +198,11 @@ impl Thread {
             }
             (Some(Content::Private { mission, entries }), Place::Private { colleague, .. }) => {
                 let pending = pending(entries);
-                let is_replying = pending.is_unanswered && is_thinking(mission)
+                let is_replying = pending.is_unanswered && is_working(mission)
                     || pending
                         .asked
                         .iter()
-                        .any(|id| missions.mission(*id).is_some_and(is_thinking));
+                        .any(|id| missions.mission(*id).is_some_and(is_working));
                 is_replying.then_some(colleague).into_iter().collect()
             }
             _ => Vec::new(),
@@ -459,10 +471,9 @@ impl Thread {
                     text: message.text.clone(),
                 })
                 .collect(),
-            (Some(Content::Private { entries, .. }), Place::Private { colleague, .. }) => entries
-                .iter()
-                .filter_map(|entry| line(entry, colleague))
-                .collect(),
+            (Some(Content::Private { entries, .. }), Place::Private { colleague, .. }) => {
+                private_lines(entries, colleague)
+            }
             _ => Vec::new(),
         };
 
@@ -488,10 +499,6 @@ impl Thread {
         lines.extend(sending);
         self.lines = lines;
     }
-}
-
-fn is_thinking(mission: &Mission) -> bool {
-    mission.running && mission.state == State::Ready
 }
 
 /// What the last message of the human in a conversation still waits for.
@@ -521,7 +528,9 @@ fn pending(entries: &[Entry]) -> Pending {
                 ..
             }
             | Event::Idled
-            | Event::Slept { .. } => pending.is_unanswered = false,
+            | Event::Slept { .. }
+            // Its steps say enough.
+            | Event::SprintChanged { .. } => pending.is_unanswered = false,
             Event::SkillSucceeded { skill, input, .. } if skill == "run_mission" => {
                 let id = input.lines().next().unwrap_or_default();
                 pending.asked.extend(id.trim().parse::<Uuid>());
@@ -569,6 +578,44 @@ fn read(api: &dyn Api, id: Uuid, start: usize, end: usize) -> Result<Vec<Entry>,
     Ok(entries)
 }
 
+/// What the private channel shows.
+fn private_lines(entries: &[Entry], colleague: Uuid) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut is_sprinting = false;
+    for entry in entries {
+        match &entry.event {
+            Event::SprintChanged { sprint } => is_sprinting = sprint.current().is_some(),
+            // Its steps say enough.
+            Event::SkillSucceeded { .. } | Event::SkillFailed { .. } if is_sprinting => continue,
+            _ => {}
+        }
+        let Some(new) = line(entry, colleague) else {
+            continue;
+        };
+        // A sprint is a single line, that changes.
+        if let Line::Sprint {
+            mission, sprint, ..
+        } = &new
+        {
+            let id = |mission: &Option<(Uuid, String)>| mission.as_ref().map(|(id, _)| *id);
+            let known = lines.iter_mut().rev().find_map(|line| match line {
+                Line::Sprint {
+                    mission: other,
+                    sprint: known,
+                    ..
+                } if id(other) == id(mission) && known.number == sprint.number => Some(known),
+                _ => None,
+            });
+            if let Some(known) = known {
+                known.clone_from(sprint);
+                continue;
+            }
+        }
+        lines.push(new);
+    }
+    lines
+}
+
 /// What the private channel shows of an entry. The journal has the rest.
 fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
     let message = |author, text: &str| Line::Message {
@@ -585,6 +632,22 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
             channel: Channel::Private,
             text,
         } => Some(message(Some(colleague), text)),
+        Event::SprintChanged { sprint } => Some(Line::Sprint {
+            author: colleague,
+            at: entry.at,
+            mission: None,
+            sprint: sprint.clone(),
+        }),
+        Event::MissionReported {
+            mission,
+            objective,
+            report: Report::Sprint { sprint },
+        } => Some(Line::Sprint {
+            author: colleague,
+            at: entry.at,
+            mission: Some((*mission, objective.clone())),
+            sprint: sprint.clone(),
+        }),
         Event::MissionReported {
             mission,
             objective,
@@ -672,6 +735,9 @@ mod tests {
                     }
                     Line::Activity(_) => "activity".into(),
                     Line::Report { .. } => "report".into(),
+                    Line::Sprint { sprint, .. } => {
+                        format!("sprint {}/{}", sprint.done(), sprint.steps.len())
+                    }
                 })
                 .collect()
         })
@@ -804,6 +870,63 @@ mod tests {
         let run = || vec![heard(Channel::Private), ran(), said()];
         check(run(), false, &[id]);
         check([run(), vec![reported()]].concat(), false, &[]);
+    }
+
+    #[test]
+    fn a_sprint_is_one_line_that_changes() {
+        use protocol::{Step, StepStatus as S};
+        let sprint = |number, statuses: &[S]| {
+            let steps = statuses.iter().map(|status| Step {
+                title: "Read".into(),
+                status: *status,
+            });
+            Sprint {
+                number,
+                steps: steps.collect(),
+            }
+        };
+        let own = |sprint| Event::SprintChanged { sprint };
+        let reported = |id, sprint| Event::MissionReported {
+            mission: Uuid::from_u128(id),
+            objective: "Test".into(),
+            report: Report::Sprint { sprint },
+        };
+        let ran = || Event::SkillSucceeded {
+            skill: "read_file".into(),
+            input: String::new(),
+            output: String::new(),
+        };
+        let events = [
+            ran(),
+            own(sprint(1, &[S::Active, S::Pending])),
+            reported(7, sprint(1, &[S::Active])),
+            ran(),
+            reported(8, sprint(1, &[S::Active])),
+            own(sprint(1, &[S::Done, S::Active])),
+            reported(7, sprint(1, &[S::Done])),
+            own(sprint(1, &[S::Done, S::Done])),
+            ran(),
+            reported(7, sprint(9, &[S::Active])),
+        ];
+        let entries: Vec<_> = events
+            .into_iter()
+            .enumerate()
+            .map(|(position, event)| Entry {
+                position,
+                at: Timestamp::UNIX_EPOCH,
+                event,
+            })
+            .collect();
+        let lines = private_lines(&entries, Uuid::nil());
+        let shown: Vec<_> = lines
+            .iter()
+            .map(|line| match line {
+                Line::Sprint { sprint, .. } => format!("{}/{}", sprint.done(), sprint.steps.len()),
+                _ => "-".into(),
+            })
+            .collect();
+        // What it does meanwhile is hidden, but not before nor after.
+        assert_eq!(shown, ["-", "2/2", "1/1", "0/1", "-", "0/1"]);
     }
 
     #[test]

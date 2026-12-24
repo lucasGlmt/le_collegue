@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     Author, BoxError, Brain, Channel, Context, Decision, Engine, EngineError, Event, Limits,
-    MAX_MESSAGE, Mission, MissionStatus, SignalInfo, Skill, State,
+    MAX_MESSAGE, Mission, MissionStatus, SignalInfo, Skill, State, StepStatus,
 };
 use uuid::Uuid;
 
@@ -727,4 +727,99 @@ fn budget_does_not_wake_up_those_who_sleep() {
     assert_eq!(engine.tick(at(0)), sleeping);
     engine.reconsider_budget();
     assert_eq!(engine.state(), sleeping);
+}
+
+fn plan(steps: &[&str]) -> Decision {
+    Decision::PlanSprint {
+        steps: steps.iter().map(|step| (*step).to_owned()).collect(),
+    }
+}
+
+/// The steps of the last sprint: `x` once done, `!` if given up.
+fn progress(engine: &Engine) -> String {
+    let mut events = engine.journal().iter().rev().map(|entry| &entry.event);
+    let sprint = events.find_map(|event| match event {
+        Event::SprintChanged { sprint } => Some(sprint),
+        _ => None,
+    });
+    let steps = sprint
+        .unwrap()
+        .steps()
+        .iter()
+        .map(|step| match step.status {
+            StepStatus::Pending => '.',
+            StepStatus::Active => '>',
+            StepStatus::Done => 'x',
+            StepStatus::Stopped => '!',
+        });
+    steps.collect()
+}
+
+#[test]
+fn sprint_has_more_time_and_what_follows_it_too() {
+    let mut script = vec![use_skill("safe", "before"), plan(&["Read", "Write"])];
+    script.extend((0..5).map(|_| use_skill("safe", "read")));
+    script.push(Decision::FinishStep);
+    script.extend((0..5).map(|_| use_skill("safe", "write")));
+    script.push(Decision::FinishStep);
+    script.push(complete());
+    let mut engine = engine(script);
+
+    let state = engine.tick(at(0));
+    assert_eq!(state, State::Inactive(MissionStatus::Completed));
+    assert_eq!((progress(&engine).as_str(), engine.sprint()), ("xx", None));
+}
+
+#[test]
+fn endless_sprint_is_stopped() {
+    let limits = Limits {
+        max_sprint_steps: 5,
+        ..Limits::default()
+    };
+    let script = std::iter::once(plan(&["Read", "Write"]))
+        .chain((0..20).map(|_| use_skill("safe", "again")));
+    let mut engine = engine(script).with_limits(limits);
+
+    assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(60) });
+    assert_eq!(engine.journal().len(), 1 + 5 + 3);
+    assert_eq!((progress(&engine).as_str(), engine.sprint()), ("!.", None));
+}
+
+#[test]
+fn mission_ends_with_its_last_step_only() {
+    let mut on_time = engine([plan(&["a", "b"]), Decision::FinishStep, complete()]);
+    on_time.tick(at(0));
+    assert_eq!(progress(&on_time), "xx");
+    let mut early = engine([plan(&["a", "b"]), complete()]);
+    early.tick(at(0));
+    assert_eq!(progress(&early), "!.");
+}
+
+#[test]
+fn sprint_goes_on_after_a_restart_and_a_change_of_plan() {
+    let script = [
+        plan(&["a", "b"]),
+        Decision::FinishStep,
+        Decision::SleepUntil(at(100)),
+    ];
+    let mut before = engine(script);
+    before.tick(at(0));
+
+    let script = Script([plan(&["c", "d"]), Decision::StopSprint, complete()].into());
+    let mut engine = Engine::restore(before.snapshot(), script);
+    assert_eq!(engine.sprint().unwrap().current(), Some(1));
+    engine.tick(at(100));
+    assert_eq!(progress(&engine), "x!.");
+}
+
+#[test]
+fn step_without_sprint_is_a_failure() {
+    for decision in [Decision::FinishStep, Decision::StopSprint, plan(&[])] {
+        let mut engine = engine([decision]);
+        assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(60) });
+        assert!(matches!(
+            engine.journal()[0].event,
+            Event::BrainFailed { .. }
+        ));
+    }
 }

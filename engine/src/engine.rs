@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{
     Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory, MemoryError,
     Mission, MissionBrief, MissionError, MissionStatus, Report, SignalInfo, Skill, SkillInfo,
-    Snapshot,
+    Snapshot, Sprint, SprintError,
 };
 
 /// Longest message that a human can write, in characters.
@@ -45,6 +45,9 @@ pub struct Limits {
     /// Maximum number of decisions per call to [`Engine::tick`]. Once reached,
     /// the agent is put to sleep for [`min_sleep`](Self::min_sleep).
     pub max_steps: u32,
+    /// Same as [`max_steps`](Self::max_steps) while a [`Sprint`] runs. It is then
+    /// stopped too.
+    pub max_sprint_steps: u32,
     /// Shortest sleep allowed.
     pub min_sleep: Duration,
     /// Delay before retrying after a brain failure.
@@ -52,10 +55,11 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// 10 steps per wake-up, and at least one minute of sleep or before retrying.
+    /// 10 steps per wake-up, 100 with a sprint, and at least one minute of sleep or before retrying.
     fn default() -> Self {
         Self {
             max_steps: 10,
+            max_sprint_steps: 100,
             min_sleep: Duration::from_secs(60),
             retry_delay: Duration::from_secs(60),
         }
@@ -261,6 +265,16 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The sprint that is running, if any.
+    pub fn sprint(&self) -> Option<&Sprint> {
+        let mut events = self.journal.iter().rev().map(|entry| &entry.event);
+        let last = events.find_map(|event| match event {
+            Event::SprintChanged { sprint } => Some(sprint),
+            _ => None,
+        });
+        last.filter(|sprint| sprint.is_running())
+    }
+
     /// Tells the agent that something happened. If it follows this signal, it reads it
     /// at the next tick, even if it was sleeping. Otherwise, or if the mission is not
     /// active, this does nothing.
@@ -396,7 +410,14 @@ impl Engine {
             state => return Ok(state),
         }
 
-        for _ in 0..self.limits.max_steps {
+        // Those of a sprint are not counted with the others: it may start late, and
+        // something is left to do after it.
+        let (mut steps, mut sprint_steps) = (0, 0);
+        while steps < self.limits.max_steps && sprint_steps < self.limits.max_sprint_steps {
+            match self.sprint() {
+                Some(_) => sprint_steps += 1,
+                None => steps += 1,
+            }
             let colleague = self.mission.colleague_id();
             let until = colleague.and_then(|id| (self.budget)(id, now));
             if let Some(until) = until.filter(|until| *until > now) {
@@ -413,6 +434,8 @@ impl Engine {
         }
 
         self.log(now, Event::StepLimitReached);
+        // Without any, there is nothing to stop.
+        let _ = self.change_sprint(now, Sprint::stop);
         self.sleep(now, now);
         after_step(self)?;
         Ok(self.state())
@@ -731,6 +754,7 @@ impl Engine {
             .collect();
         let signals = (self.signals)();
         let followed = self.followed().to_vec();
+        let sprint = self.sprint().cloned();
         let decision = self.brain.decide(&Context {
             now,
             colleague: self.colleague.as_ref(),
@@ -742,6 +766,7 @@ impl Engine {
             skills: &skills,
             signals: &signals,
             followed: &followed,
+            sprint: sprint.as_ref(),
             min_sleep: self.limits.min_sleep,
         });
         let known: Vec<_> = signals.into_iter().map(|signal| signal.name).collect();
@@ -813,12 +838,54 @@ impl Engine {
                 };
                 self.log(now, event);
             }
+            Ok(Decision::PlanSprint { steps }) => {
+                let planned = match self.sprint() {
+                    Some(_) => self.change_sprint(now, |sprint| sprint.replan(&steps)),
+                    None => Sprint::new(self.journal.len(), &steps)
+                        .map(|sprint| self.log(now, Event::SprintChanged { sprint })),
+                };
+                if let Err(error) = planned {
+                    self.brain_failed(now, &error);
+                }
+            }
+            Ok(Decision::FinishStep) => {
+                if let Err(error) = self.change_sprint(now, Sprint::finish_step) {
+                    self.brain_failed(now, &error);
+                }
+            }
+            Ok(Decision::StopSprint) => {
+                if let Err(error) = self.change_sprint(now, Sprint::stop) {
+                    self.brain_failed(now, &error);
+                }
+            }
             Ok(Decision::Complete { summary }) => match self.mission.complete() {
-                Ok(()) => self.log(now, Event::Completed { summary }),
+                Ok(()) => {
+                    // The end of the mission is the one of its last step, but not of
+                    // those that were not started.
+                    let _ = self.change_sprint(now, |sprint| {
+                        match sprint.current() == Some(sprint.steps().len() - 1) {
+                            true => sprint.finish_step(),
+                            false => sprint.stop(),
+                        }
+                    });
+                    self.log(now, Event::Completed { summary });
+                }
                 Err(error) => self.brain_failed(now, &error),
             },
             Err(error) => self.brain_failed(now, &*error),
         }
+    }
+
+    /// Logs what becomes of the running sprint.
+    fn change_sprint(
+        &mut self,
+        now: SystemTime,
+        change: impl FnOnce(&mut Sprint) -> Result<(), SprintError>,
+    ) -> Result<(), SprintError> {
+        let mut sprint = self.sprint().cloned().ok_or(SprintError::NotRunning)?;
+        change(&mut sprint)?;
+        self.log(now, Event::SprintChanged { sprint });
+        Ok(())
     }
 
     fn run_skill(&mut self, now: SystemTime, skill: String, input: String) {

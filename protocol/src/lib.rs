@@ -88,6 +88,54 @@ pub struct Mission {
     pub running: bool,
     /// Number of entries in its journal.
     pub journal_len: usize,
+    /// The sprint that is running. Null if there is none.
+    #[serde(default)]
+    pub sprint: Option<Sprint>,
+}
+
+/// A long task cut into steps, done one after the other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Sprint {
+    /// Tells it from the other sprints of the mission.
+    pub number: usize,
+    /// In order.
+    pub steps: Vec<Step>,
+}
+
+impl Sprint {
+    /// Position of the step being done. `None` once the sprint is over.
+    pub fn current(&self) -> Option<usize> {
+        let mut steps = self.steps.iter();
+        steps.position(|step| step.status == StepStatus::Active)
+    }
+
+    /// How many steps are done.
+    pub fn done(&self) -> usize {
+        let steps = self.steps.iter();
+        steps.filter(|step| step.status == StepStatus::Done).count()
+    }
+}
+
+/// A part of a sprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Step {
+    #[cfg_attr(feature = "openapi", schema(example = "Write the report"))]
+    pub title: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    /// Being done, or about to be once the agent acts again.
+    Active,
+    Done,
+    /// Given up before its end. The next ones stay pending.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +320,11 @@ pub enum Report {
         #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
         until: Timestamp,
     },
+    /// Its sprint started, progressed or ended. This is how it is now. It does not
+    /// count as unread.
+    Sprint {
+        sprint: Sprint,
+    },
 }
 
 /// Something that happened during a mission.
@@ -343,6 +396,10 @@ pub enum Event {
     NoteRejected {
         title: String,
         error: String,
+    },
+    /// A sprint started, progressed or ended. This is how it is now.
+    SprintChanged {
+        sprint: Sprint,
     },
     /// The LLM failed to decide. The agent retries later.
     BrainFailed {

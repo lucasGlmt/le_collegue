@@ -5,6 +5,8 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::Sprint;
+
 /// A dated [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -40,6 +42,8 @@ pub enum Report {
     Completed { summary: String },
     /// Its colleague spent too much, and does nothing until then.
     OutOfBudget { until: SystemTime },
+    /// Its sprint started, progressed or ended. This is how it is now.
+    Sprint { sprint: Sprint },
 }
 
 /// Something that happened during a mission.
@@ -100,6 +104,8 @@ pub enum Event {
     NoteDeleted { title: String },
     /// The agent was not allowed to change a note.
     NoteRejected { title: String, error: String },
+    /// A sprint started, progressed or ended. This is how it is now.
+    SprintChanged { sprint: Sprint },
     /// The brain failed to decide.
     BrainFailed { error: String },
     /// The agent used all its steps for this wake-up.

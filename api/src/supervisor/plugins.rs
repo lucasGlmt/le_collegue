@@ -575,7 +575,7 @@ impl Runner {
                             news.push(News::NeedsApproval);
                             continue;
                         }
-                        Report::OutOfBudget { .. } => continue,
+                        Report::OutOfBudget { .. } | Report::Sprint { .. } => continue,
                     };
                     known.asked.remove(&mission);
                     news.push(News::Said(answer));

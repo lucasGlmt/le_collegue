@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{App, AppContext, Task};
-use protocol::{Action, Mission, MissionStatus};
+use protocol::{Action, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 pub use administration::Overview;
@@ -34,6 +34,11 @@ pub fn is_over(mission: &Mission) -> bool {
         mission.status,
         MissionStatus::Completed | MissionStatus::Cancelled
     )
+}
+
+/// Whether the agent is thinking or acting.
+pub fn is_working(mission: &Mission) -> bool {
+    mission.running && mission.state == State::Ready
 }
 
 fn ask<T: Send + 'static>(
