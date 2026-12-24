@@ -240,7 +240,7 @@ Chaque projet a aussi un dossier dans le dossier de travail, par exemple `projet
 | `livrables/` | Ce qui est pour toi, dont les PDF |
 | `ressources/` | Ce que tu donnes aux collègues pour expliquer le projet : consignes, exemples, documents |
 
-Les collègues qui travaillent sur un projet savent ce que contient `ressources/`, et ont pour consigne de lire ce qui peut les aider avant de commencer. Ils ne peuvent pas modifier ce dossier. Ils lisent les textes, les PDF et les documents Word (`.docx`), sans leur mise en page ni leurs images : un PDF scanné ou un classeur Excel ne leur dit donc rien.
+Les collègues qui travaillent sur un projet savent ce que contient `ressources/`, et ont pour consigne de lire ce qui peut les aider avant de commencer. Ils ne peuvent pas modifier ce dossier. Ils lisent les textes, les PDF, les documents Word (`.docx`) et les classeurs Excel (`.xlsx`), sans leur mise en page ni leurs images : un PDF scanné ne leur dit donc rien. Un classeur trop grand (plus de 1 Mio de texte) est refusé plutôt que lu en partie.
 
 Les collègues ne peuvent pas modifier `projet.md` ni `sources/` : le relecteur compare donc le document aux données qui ont vraiment servi. Les pages web lues sont citées, pas copiées. Un projet plus ancien reçoit son dossier à sa prochaine utilisation.
 

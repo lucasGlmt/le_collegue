@@ -196,13 +196,13 @@ impl Workspace {
         Ok(names.join("\n"))
     }
 
-    /// Reads a part of a file, from the character `start`: a text, or what a PDF or a Word
-    /// document says.
+    /// Reads a part of a file, from the character `start`: a text, or what a PDF, a Word or an
+    /// Excel document says.
     fn read(&self, path: &str, start: usize) -> Result<String, BoxError> {
         let text = match is_document(&self.file(path)?) {
             true => self.shown(path, 0)?.text,
             false => String::from_utf8(self.bytes(path, MAX_SIZE)?)
-                .map_err(|_| "this is neither a text, a PDF nor a Word document")?,
+                .map_err(|_| "this is neither a text, a PDF, a Word nor an Excel document")?,
         };
         Ok(part(&text, start))
     }
@@ -235,8 +235,8 @@ impl Workspace {
         Ok(bytes)
     }
 
-    /// Shows a file to someone who reviews it: a text, a PDF or a Word document. Only the
-    /// PDF files that agents made have images.
+    /// Shows a file to someone who reviews it: a text, a PDF, a Word or an Excel document.
+    /// Only the PDF files that agents made have images.
     ///
     /// # Errors
     ///
@@ -248,10 +248,15 @@ impl Workspace {
     /// Same as [`document`](Self::document), with at most `max_pages` images.
     fn shown(&self, path: &str, max_pages: usize) -> Result<Document, BoxError> {
         let file = self.file(path)?;
-        if has_extension(&file, "docx") {
+        let extract = match () {
+            () if has_extension(&file, "docx") => Some(extract::docx as fn(&[u8]) -> _),
+            () if has_extension(&file, "xlsx") => Some(extract::xlsx as _),
+            () => None,
+        };
+        if let Some(extract) = extract {
             return Ok(Document {
                 path: readable(&file),
-                text: extract::docx(&self.bytes(path, MAX_BINARY_SIZE)?)?,
+                text: extract(&self.bytes(path, MAX_BINARY_SIZE)?)?,
                 ..Document::default()
             });
         }
@@ -259,7 +264,7 @@ impl Workspace {
             let text = String::from_utf8(self.bytes(path, MAX_SIZE)?);
             return Ok(Document {
                 path: readable(&file),
-                text: text.map_err(|_| "only texts, PDF files and Word documents can be shown")?,
+                text: text.map_err(|_| "only texts, PDF, Word and Excel files can be shown")?,
                 ..Document::default()
             });
         }
@@ -536,7 +541,7 @@ fn is_pdf(path: &Path) -> bool {
 
 /// Whether [`Workspace::shown`] knows how to read it, although it is not a text.
 fn is_document(path: &Path) -> bool {
-    is_pdf(path) || has_extension(path, "docx")
+    is_pdf(path) || has_extension(path, "docx") || has_extension(path, "xlsx")
 }
 
 struct ReadFile(Workspace);
@@ -547,8 +552,9 @@ impl Skill for ReadFile {
     }
 
     fn description(&self) -> &str {
-        "Reads a text file of the workspace, or the text of a PDF or of a Word document (.docx), \
-         without its layout nor its images. The input is its relative path. Long files are read \
+        "Reads a text file of the workspace, or the text of a PDF, of a Word document (.docx) \
+         or of an Excel document (.xlsx: every sheet, with tabs between the cells), without its \
+         layout nor its images. The input is its relative path. Long files are read \
          in parts: the output then ends with the character to continue from, to be given alone on \
          a second line of the input."
     }

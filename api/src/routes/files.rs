@@ -70,8 +70,8 @@ struct NewFile {
 /// Send a file to the workspace
 ///
 /// The body is its content, of 20 MiB at most. Colleagues are told about those in the
-/// directory `ressources` of the folder of their project: they can read texts, PDF files
-/// and Word documents.
+/// directory `ressources` of the folder of their project: they can read texts, PDF files,
+/// Word and Excel documents.
 #[utoipa::path(
     put,
     path = "/",
