@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{Cap, Colleague, ErrorBody, Instructions, NewColleague, ReadMark};
+use protocol::{Cap, Colleague, ErrorBody, Instructions, NewColleague, ReadMark, Round};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -17,6 +17,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(delete))
         .routes(routes!(instruct))
         .routes(routes!(set_cap))
+        .routes(routes!(set_round))
         .routes(routes!(mark_read))
 }
 
@@ -32,6 +33,7 @@ fn describe(view: ColleagueView) -> Colleague {
         id: view.colleague.id(),
         name: view.colleague.name().into(),
         instructions: view.colleague.instructions().into(),
+        round: view.round,
         unread: view.unread,
         conversation: mission(&view.conversation),
     }
@@ -133,6 +135,35 @@ async fn set_cap(
 ) -> Result<axum::Json<Cap>, ApiError> {
     let cap = blocking(supervisor, move |supervisor| supervisor.set_cap(id, cap)).await?;
     Ok(axum::Json(cap))
+}
+
+/// Choose when a colleague makes its daily round
+///
+/// From Monday to Friday, it then looks by itself at what could help the human. It only
+/// reads, and writes a single message if it has something to propose. If the time has
+/// passed today, it starts on the next day.
+#[utoipa::path(
+    put,
+    path = "/{id}/round",
+    tag = "colleagues",
+    operation_id = "schedule_round",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    request_body = Round,
+    responses(
+        (status = OK, body = Colleague),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown colleague", body = ErrorBody),
+    )
+)]
+async fn set_round(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(round): Json<Round>,
+) -> Result<axum::Json<Colleague>, ApiError> {
+    let colleague = blocking(supervisor, move |supervisor| {
+        supervisor.set_round(id, round.at)
+    })
+    .await?;
+    Ok(axum::Json(describe(colleague)))
 }
 
 /// Delete a colleague

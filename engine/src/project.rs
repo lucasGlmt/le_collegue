@@ -339,6 +339,8 @@ fn actions(event: &Event, before: Option<&Sprint>) -> Vec<Action> {
         | Event::StepLimitReached
         | Event::OutOfBudget { .. }
         | Event::Slept { .. }
+        | Event::PromiseChanged { .. }
+        | Event::RoundStarted
         | Event::Idled
         | Event::Followed { .. }
         | Event::Signaled { .. }

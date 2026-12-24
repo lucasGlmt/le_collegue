@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use jiff::Timestamp;
-use jiff::civil::Date;
+use jiff::civil::{Date, Time};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
@@ -28,6 +28,10 @@ pub struct Colleague {
         schema(example = "You are our accountant. Be formal.")
     )]
     pub instructions: String,
+    /// When it makes its daily round, see [`Round`]. Null if it makes none.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "09:00:00"))]
+    pub round: Option<Time>,
     /// How many of its messages in this conversation are unread.
     pub unread: usize,
     /// The private conversation with it: a mission that never ends. Messages are
@@ -69,6 +73,20 @@ pub struct Instructions {
     pub instructions: String,
 }
 
+/// When a colleague looks by itself at what could help the human, from Monday to Friday. It
+/// only reads, and writes a single message if it has something to propose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Round {
+    /// To the minute, in the time zone of the server. Null for never. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(required, value_type = Option<String>, example = "09:00:00")
+    )]
+    pub at: Option<Time>,
+}
+
 /// An objective given to a colleague.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -91,6 +109,33 @@ pub struct Mission {
     /// The sprint that is running. Null if there is none.
     #[serde(default)]
     pub sprint: Option<Sprint>,
+    /// In a conversation, what the colleague told the human it would do and has yet to do,
+    /// the oldest first.
+    #[serde(default)]
+    pub promises: Vec<Promise>,
+}
+
+/// Something that a colleague will do for the human.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Promise {
+    #[cfg_attr(feature = "openapi", schema(example = "Send the sales report"))]
+    pub title: String,
+    /// When it must be done. It is late afterwards.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub due: Timestamp,
+}
+
+/// What happens to a [`Promise`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PromiseChange {
+    /// It is new, or its time changes.
+    Made,
+    Kept,
+    /// It is given up, or no longer wanted.
+    Dropped,
 }
 
 /// A long task cut into steps, done one after the other.
@@ -401,6 +446,13 @@ pub enum Event {
     SprintChanged {
         sprint: Sprint,
     },
+    /// The agent promised something to the human, or ended a promise.
+    PromiseChanged {
+        title: String,
+        change: PromiseChange,
+    },
+    /// The agent looks by itself at what could help the human.
+    RoundStarted,
     /// The agent works on this project from now on.
     ProjectOpened {
         project: Uuid,

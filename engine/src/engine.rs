@@ -8,6 +8,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::BoxError;
+use crate::promise::MAX_PROMISES;
 use crate::review::{
     Document, Dossier, MAX_FILES, MAX_FINDINGS, MAX_READINGS, MAX_REVIEWS, Material, Reading,
     ReviewDecision, ReviewError,
@@ -15,7 +16,8 @@ use crate::review::{
 use crate::{
     Activity, Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory,
     MemoryError, Mission, MissionBrief, MissionError, MissionStatus, OpenProject, Project,
-    ProjectError, Report, SignalInfo, Skill, SkillInfo, Snapshot, Sprint, SprintError, project,
+    ProjectError, Promise, PromiseChange, PromiseError, Report, SignalInfo, Skill, SkillInfo,
+    Snapshot, Sprint, SprintError, project, promise,
 };
 
 /// Failures after which a review is given up, so that the agent goes on.
@@ -435,6 +437,67 @@ impl Engine {
         last.filter(|sprint| sprint.is_running())
     }
 
+    /// What the agent promised to the human and has yet to do, the oldest first.
+    pub fn promises(&self) -> &[Promise] {
+        let mut events = self.journal.iter().rev().map(|entry| &entry.event);
+        events
+            .find_map(|event| match event {
+                Event::PromiseChanged { open, .. } => Some(open.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Lets the agent look by itself at what could help the human, at the next tick. It
+    /// can only read, and write a single message: anything more needs the agreement of
+    /// the human. Then it rests as it did before.
+    ///
+    /// Returns `false`, doing nothing, if this is not a conversation or if the agent is not
+    /// resting.
+    pub fn start_round(&mut self, now: SystemTime) -> bool {
+        let is_resting = match self.state() {
+            State::Idle => true,
+            State::Sleeping { .. } => !self.is_out_of_budget(),
+            _ => false,
+        };
+        if !is_resting || !self.mission.is_conversation() {
+            return false;
+        }
+        self.log(now, Event::RoundStarted);
+        self.state = State::Ready;
+        true
+    }
+
+    /// Position in the journal of the start of the round that is running, if any.
+    fn round(&self) -> Option<usize> {
+        let mut entries = self.journal.iter().enumerate().rev();
+        entries
+            .find_map(|(position, entry)| match entry.event {
+                Event::RoundStarted => Some(Some(position)),
+                Event::HumanSaid { .. }
+                | Event::AgentSaid { .. }
+                | Event::Slept { .. }
+                | Event::Idled
+                | Event::OutOfBudget { .. } => Some(None),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    /// Goes back to what the agent did before the round that started there.
+    fn end_round(&mut self, now: SystemTime, start: usize) {
+        let mut before = self.journal[..start].iter().rev();
+        let slept = before.find_map(|entry| match entry.event {
+            Event::Slept { until } => Some(Some(until)),
+            Event::Idled => Some(None),
+            _ => None,
+        });
+        match slept.flatten() {
+            Some(until) => self.sleep(now, until),
+            None => self.rest(now),
+        }
+    }
+
     /// Tells the agent that something happened. If it follows this signal, it reads it
     /// at the next tick, even if it was sleeping. Otherwise, or if the mission is not
     /// active, this does nothing.
@@ -602,6 +665,11 @@ impl Engine {
         }
 
         self.log(now, Event::StepLimitReached);
+        if let Some(start) = self.round() {
+            self.end_round(now, start);
+            after_step(self)?;
+            return Ok(self.state());
+        }
         // Without any, there is nothing to stop.
         let _ = self.change_sprint(now, Sprint::stop);
         self.sleep(now, now);
@@ -938,11 +1006,13 @@ impl Engine {
         if let Some(start) = self.review() {
             return self.step_review(now, start);
         }
+        let round = self.round();
         let missions = (self.missions)();
         let others = (self.others)();
         let shared = self.mission.colleague_id().map(&self.shared);
         let skills: Vec<_> = std::iter::zip(&self.skills, &self.infos)
             .filter(|(skill, _)| skill.is_available())
+            .filter(|(skill, _)| round.is_none() || skill.is_read_only())
             .map(|(_, info)| info.clone())
             .collect();
         let signals = (self.signals)(self.mission.colleague_id());
@@ -954,6 +1024,7 @@ impl Engine {
             (Some(_), Some(_)) => self.reviews_left(),
             _ => 0,
         };
+        let promises = self.promises().to_vec();
         let decision = self.brain.decide(&Context {
             now,
             colleague: self.colleague.as_ref(),
@@ -967,6 +1038,8 @@ impl Engine {
             signals: &signals,
             followed: &followed,
             sprint: sprint.as_ref(),
+            promises: &promises,
+            is_round: round.is_some(),
             projects: &projects,
             project: project.as_ref(),
             reviews_left,
@@ -974,6 +1047,9 @@ impl Engine {
         });
         let known: Vec<_> = signals.into_iter().map(|signal| signal.name).collect();
 
+        if let Some(start) = round {
+            return self.step_round(now, start, decision);
+        }
         match decision {
             Ok(Decision::UseSkill { skill, input }) => {
                 let sensitive = self
@@ -1019,27 +1095,22 @@ impl Engine {
             Ok(Decision::Say { text, channel }) => {
                 self.log(now, Event::AgentSaid { text, channel });
             }
-            Ok(Decision::Wait) => {
-                self.log(now, Event::Idled);
-                self.state = State::Idle;
-            }
+            Ok(Decision::Wait) => self.rest(now),
             Ok(Decision::Follow { mut signals }) => {
                 signals.retain(|name| known.contains(name));
                 self.log(now, Event::Followed { signals });
             }
-            Ok(Decision::SaveNote { title, text }) => {
-                let event = match self.memory.save(now, Author::Agent, &title, &text) {
-                    Ok(()) => Event::NoteSaved { title, text },
-                    Err(error) => rejected(title, &error),
-                };
-                self.log(now, event);
+            Ok(Decision::SaveNote { title, text }) => self.write_note(now, title, text),
+            Ok(Decision::DeleteNote { title }) => self.erase_note(now, title),
+            Ok(Decision::Promise { title, start, due }) => {
+                if let Err(error) = self.promise(now, &title, start, due) {
+                    self.brain_failed(now, &error);
+                }
             }
-            Ok(Decision::DeleteNote { title }) => {
-                let event = match self.memory.delete(Author::Agent, &title) {
-                    Ok(()) => Event::NoteDeleted { title },
-                    Err(error) => rejected(title, &error),
-                };
-                self.log(now, event);
+            Ok(Decision::EndPromise { title, is_kept }) => {
+                if let Err(error) = self.end_promise(now, &title, is_kept) {
+                    self.brain_failed(now, &error);
+                }
             }
             Ok(Decision::PlanSprint { steps }) => {
                 let planned = match self.sprint() {
@@ -1117,6 +1188,103 @@ impl Engine {
             },
             Err(error) => self.brain_failed(now, &*error),
         }
+    }
+
+    /// Applies a decision of the round that started there. All that is not allowed ends it.
+    fn step_round(&mut self, now: SystemTime, start: usize, decision: Result<Decision, BoxError>) {
+        match decision {
+            Ok(Decision::UseSkill { skill, input }) => {
+                let known = self.infos.iter().position(|info| info.name == skill);
+                let output = match known {
+                    Some(index) if self.skills[index].is_read_only() => {
+                        self.read_only(&skill, &input)
+                    }
+                    _ => Err("the human must ask for it".into()),
+                };
+                self.log(now, skill_event(skill, input, output));
+            }
+            Ok(Decision::SaveNote { title, text }) => self.write_note(now, title, text),
+            Ok(Decision::DeleteNote { title }) => self.erase_note(now, title),
+            Ok(Decision::Say { text, .. }) => {
+                let channel = Channel::Private;
+                self.log(now, Event::AgentSaid { text, channel });
+                self.end_round(now, start);
+            }
+            // There will be another round: no need to insist.
+            Err(error) => {
+                let error = error.to_string();
+                self.log(now, Event::BrainFailed { error });
+                self.end_round(now, start);
+            }
+            Ok(_) => self.end_round(now, start),
+        }
+    }
+
+    fn write_note(&mut self, now: SystemTime, title: String, text: String) {
+        let event = match self.memory.save(now, Author::Agent, &title, &text) {
+            Ok(()) => Event::NoteSaved { title, text },
+            Err(error) => rejected(title, &error),
+        };
+        self.log(now, event);
+    }
+
+    fn erase_note(&mut self, now: SystemTime, title: String) {
+        let event = match self.memory.delete(Author::Agent, &title) {
+            Ok(()) => Event::NoteDeleted { title },
+            Err(error) => rejected(title, &error),
+        };
+        self.log(now, event);
+    }
+
+    fn promise(
+        &mut self,
+        now: SystemTime,
+        title: &str,
+        start: SystemTime,
+        due: SystemTime,
+    ) -> Result<(), PromiseError> {
+        let promise = Promise::new(now, title, start, due)?;
+        let title = promise.title.clone();
+        let mut open = self.promises().to_vec();
+        match open.iter().position(|known| known.title == title) {
+            Some(known) => open[known] = promise,
+            None if open.len() >= MAX_PROMISES => return Err(PromiseError::TooMany),
+            None => open.push(promise),
+        }
+        let change = PromiseChange::Made;
+        self.log(
+            now,
+            Event::PromiseChanged {
+                title,
+                change,
+                open,
+            },
+        );
+        Ok(())
+    }
+
+    fn end_promise(
+        &mut self,
+        now: SystemTime,
+        title: &str,
+        is_kept: bool,
+    ) -> Result<(), PromiseError> {
+        let mut open = self.promises().to_vec();
+        let known = open.iter().position(|known| known.title == title.trim());
+        let title = open.remove(known.ok_or(PromiseError::Unknown)?).title;
+        let change = match is_kept {
+            true => PromiseChange::Kept,
+            false => PromiseChange::Dropped,
+        };
+        self.log(
+            now,
+            Event::PromiseChanged {
+                title,
+                change,
+                open,
+            },
+        );
+        Ok(())
     }
 
     /// Reads what a reviewer needs.
@@ -1247,19 +1415,7 @@ impl Engine {
             None => Err("unknown skill".into()),
         };
 
-        let event = match result {
-            Ok(output) => Event::SkillSucceeded {
-                skill,
-                input,
-                output,
-            },
-            Err(error) => Event::SkillFailed {
-                skill,
-                input,
-                error: error.to_string(),
-            },
-        };
-        self.log(now, event);
+        self.log(now, skill_event(skill, input, result));
     }
 
     /// Retries later.
@@ -1271,7 +1427,20 @@ impl Engine {
 
     /// Sleeps until the given time, or longer to respect `min_sleep`.
     fn sleep(&mut self, now: SystemTime, until: SystemTime) {
+        let promise = promise::next(self.promises(), now);
+        let until = promise.map_or(until, |promise| until.min(promise));
         self.sleep_exactly(now, until.max(now + self.limits.min_sleep));
+    }
+
+    /// Waits for a message, or for the time of a promise.
+    fn rest(&mut self, now: SystemTime) {
+        self.log(now, Event::Idled);
+        self.state = match promise::next(self.promises(), now) {
+            Some(until) => State::Sleeping {
+                until: until.max(now + self.limits.min_sleep),
+            },
+            None => State::Idle,
+        };
     }
 
     fn sleep_exactly(&mut self, now: SystemTime, until: SystemTime) {
@@ -1302,6 +1471,21 @@ fn info(skill: &dyn Skill) -> SkillInfo {
         name: skill.name().to_owned(),
         description: skill.description().to_owned(),
         requires_approval: skill.requires_approval(),
+    }
+}
+
+fn skill_event(skill: String, input: String, result: Result<String, BoxError>) -> Event {
+    match result {
+        Ok(output) => Event::SkillSucceeded {
+            skill,
+            input,
+            output,
+        },
+        Err(error) => Event::SkillFailed {
+            skill,
+            input,
+            error: error.to_string(),
+        },
     }
 }
 

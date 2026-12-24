@@ -346,6 +346,18 @@ Un agent choisit quand il se réveille. Il peut aussi suivre des signaux : le se
 
 Ce qui arrive pendant que le serveur est arrêté est signalé à son redémarrage. Chaque signal suivi coûte au moins une demande au LLM : un agent qui suit les mails se réveille à chaque arrivée, même pour une publicité.
 
+### Engagements et point du jour
+
+Quand un collègue dit « je te l'envoie jeudi », il note cet engagement, avec le moment de s'y mettre et l'échéance. Le serveur le réveille à ces deux moments, puis une fois par jour tant qu'il est en retard. Les engagements en cours sont affichés dans son canal privé, au-dessus du champ de texte.
+
+Un collègue peut aussi proposer de lui-même. C'est désactivé au départ : choisis l'heure dans « Configurer », ou avec `PUT /v1/colleagues/{id}/round`. Du lundi au vendredi, à cette heure, il regarde les missions, les projets, ses engagements et les fichiers. Pendant ce point du jour :
+
+- il lit et prend des notes, mais ne peut rien faire d'autre ;
+- il envoie un message au plus, ou aucun s'il n'a rien d'utile à proposer ;
+- il s'arrête après 10 actions, et son plafond de dépenses s'applique.
+
+Il n'y en a pas ce jour-là s'il est occupé à cette heure, ou si le serveur redémarre plus de 2 heures après. L'heure est celle du serveur.
+
 ### Dépenses
 
 L'API note ce que consomme chaque demande au LLM, et l'estime en dollars d'après les prix publiés du modèle. L'app l'affiche dans « Administration » : par jour, par collègue et par mission.

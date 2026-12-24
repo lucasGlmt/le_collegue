@@ -152,7 +152,12 @@ colleague-created = { $name } a rejoint vos collègues.
 instructions = Rôle et consignes
 instructions-example = Vous êtes comptable. Vérifiez chaque chiffre deux fois.
 instructions-help = Facultatif. S'applique à toutes ses conversations et missions. Pour une tâche ponctuelle ou régulière, créez plutôt une mission.
-instructions-saved = Consignes enregistrées.
+round = Point du jour
+round-never = Jamais
+round-help = Du lundi au vendredi, regarde où en est le travail et vous fait une proposition s'il y a lieu.
+colleague-saved = Réglages enregistrés.
+promise-due = pour le { $time }
+promise-late = en retard depuis le { $time }
 instructions-too-long = Consignes trop longues : { $length } caractères, pour { $max } au maximum.
 name-taken = { $name } existe déjà.
 delete = Supprimer
@@ -332,6 +337,12 @@ event-mission-budget = { $mission } : { $budget }
 event-note-saved = Note enregistrée : { $title }
 event-note-deleted = Note supprimée : { $title }
 event-note-rejected = Note refusée : { $title }
+event-promise = { $change ->
+    [kept] Engagement tenu : { $title }
+    [dropped] Engagement abandonné : { $title }
+   *[made] Engagement pris : { $title }
+}
+event-round = Point du jour
 event-sprint = Sprint, étape { $step } sur { $count } : { $title }
 event-sprint-done = Sprint terminé
 event-sprint-stopped = Sprint interrompu

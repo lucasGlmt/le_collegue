@@ -4,6 +4,7 @@ mod action;
 mod missions;
 mod plugins;
 mod projects;
+mod rounds;
 mod signals;
 mod sites;
 mod spending;
@@ -20,6 +21,7 @@ use engine::{
     BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State, Watch,
 };
+use jiff::civil::Time;
 use protocol::{Setup, Update};
 use skills::files::Workspace;
 use skills::manage::ChangeError;
@@ -194,6 +196,8 @@ pub struct ColleagueView {
     pub colleague: Colleague,
     /// The mission that never ends where the human writes to it.
     pub conversation: MissionView,
+    /// When it looks by itself at what could help the human, if so.
+    pub round: Option<Time>,
     /// How many of its messages there are unread.
     pub unread: usize,
 }
@@ -322,6 +326,7 @@ impl Supervisor {
         Ok(ColleagueView {
             colleague,
             conversation,
+            round: None,
             unread: 0,
         })
     }
@@ -428,6 +433,7 @@ impl Supervisor {
         let mut conversations = self.store().missions()?;
         conversations.retain(|overview| overview.mission.is_conversation());
         let unread = self.store().unread()?;
+        let rounds = self.store().rounds()?;
 
         let views = colleagues.into_iter().filter_map(|colleague| {
             let index = conversations
@@ -435,6 +441,7 @@ impl Supervisor {
                 // One that is being created may have none yet.
                 .position(|overview| overview.mission.colleague_id() == Some(colleague.id()))?;
             Some(ColleagueView {
+                round: rounds.get(&colleague.id()).map(|it| rounds::time(it.at)),
                 unread: unread.get(&Some(colleague.id())).copied().unwrap_or(0),
                 colleague,
                 conversation: self.view(conversations.swap_remove(index)),

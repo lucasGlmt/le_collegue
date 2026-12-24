@@ -3,14 +3,15 @@ use std::mem;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use jiff::civil::Time;
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
     Account, AccountDetails, AccountTool, Action, Administration, Author, Channel, Colleague,
     ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage,
     JournalPage, MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
-    MissionStatus, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Report,
-    SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, ToolAccess, ToolChoice,
-    Update,
+    MissionStatus, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Promise,
+    PromiseChange, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text,
+    ToolAccess, ToolChoice, Update,
 };
 use uuid::Uuid;
 
@@ -48,6 +49,7 @@ struct Member {
     id: Uuid,
     name: String,
     instructions: String,
+    round: Option<Time>,
     conversation: Simulated,
     read: Timestamp,
     /// Since the start of the month, its missions excluded.
@@ -77,6 +79,7 @@ impl Member {
             id: self.id,
             name: self.name.clone(),
             instructions: self.instructions.clone(),
+            round: self.round,
             unread: self.unread(),
             conversation: self.conversation.mission.clone(),
         }
@@ -122,7 +125,10 @@ impl Demo {
         world.announce("Bonjour à tous ! Qui peut préparer la réunion de jeudi ?");
         world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
 
+        world.members[0].round = Some(Time::constant(9, 0, 0, 0));
         let conversation = &mut world.members[0].conversation;
+        conversation.promise("Préparer l'ordre du jour de jeudi", 26);
+        conversation.promise("Relancer le traiteur", -3);
         conversation.note(
             "Style des mails",
             "Des mails courts, qui vont droit au but. Signer « Lucie ».",
@@ -314,6 +320,7 @@ impl World {
             id,
             name: name.into(),
             instructions: instructions.into(),
+            round: None,
             conversation,
             read: Timestamp::UNIX_EPOCH,
             spent: Spent::default(),
@@ -424,6 +431,7 @@ impl Simulated {
                 running: true,
                 journal_len: 0,
                 sprint: None,
+                promises: Vec::new(),
             },
             is_conversation: false,
             suspended: None,
@@ -468,6 +476,18 @@ impl Simulated {
         });
         self.rest();
         Some(reply)
+    }
+
+    /// Promises something to do in this many hours, or that is late if it is negative.
+    fn promise(&mut self, title: &str, hours: i64) {
+        self.log(Event::PromiseChanged {
+            title: title.into(),
+            change: PromiseChange::Made,
+        });
+        self.mission.promises.push(Promise {
+            title: title.into(),
+            due: Timestamp::now() + SignedDuration::from_hours(hours),
+        });
     }
 
     fn say(&mut self, text: &str) {
@@ -829,6 +849,15 @@ impl Api for Demo {
         let member = world.member(id)?;
         check_instructions(instructions)?;
         member.instructions = instructions.into();
+        let colleague = member.describe();
+        world.publish(Update::Everything);
+        Ok(colleague)
+    }
+
+    fn set_round(&self, id: Uuid, at: Option<Time>) -> Result<Colleague, Error> {
+        let mut world = self.world();
+        let member = world.member(id)?;
+        member.round = at.map(|at| Time::constant(at.hour(), at.minute(), 0, 0));
         let colleague = member.describe();
         world.publish(Update::Everything);
         Ok(colleague)

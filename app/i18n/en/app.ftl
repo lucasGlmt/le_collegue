@@ -149,7 +149,12 @@ colleague-created = { $name } joined your colleagues.
 instructions = Role and instructions
 instructions-example = You are an accountant. Check every figure twice.
 instructions-help = Optional. Applies to all of their conversations and missions. For a one-off or recurring task, create a mission instead.
-instructions-saved = Instructions saved.
+round = Daily round
+round-never = Never
+round-help = Monday to Friday, looks at where the work stands and makes a suggestion if there is one worth making.
+colleague-saved = Settings saved.
+promise-due = due { $time }
+promise-late = late since { $time }
 instructions-too-long = Instructions are too long: { $length } characters, { $max } at most.
 name-taken = { $name } already exists.
 delete = Delete
@@ -329,6 +334,12 @@ event-mission-budget = { $mission }: { $budget }
 event-note-saved = Note saved: { $title }
 event-note-deleted = Note deleted: { $title }
 event-note-rejected = Note rejected: { $title }
+event-promise = { $change ->
+    [kept] Promise kept: { $title }
+    [dropped] Promise given up: { $title }
+   *[made] Promise made: { $title }
+}
+event-round = Daily round
 event-sprint = Sprint, step { $step } of { $count }: { $title }
 event-sprint-done = Sprint done
 event-sprint-stopped = Sprint given up

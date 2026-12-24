@@ -3,7 +3,8 @@
 
 use protocol::{
     Action, Activity, Author, Channel, Entry, Event, Finding, JournalPage, Member, Mission,
-    MissionStatus, Note, ProjectAction, Report, Sprint, State, Step, StepStatus,
+    MissionStatus, Note, ProjectAction, Promise, PromiseChange, Report, Sprint, State, Step,
+    StepStatus,
 };
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -43,6 +44,12 @@ pub(in crate::routes) fn mission(view: &MissionView) -> Mission {
         running: view.running,
         journal_len: view.overview.journal_len,
         sprint: view.overview.sprint.as_ref().map(sprint),
+        promises: (view.overview.promises.iter())
+            .map(|promise| Promise {
+                title: promise.title.clone(),
+                due: timestamp(promise.due),
+            })
+            .collect(),
     }
 }
 
@@ -247,6 +254,15 @@ fn event(event: engine::Event) -> Event {
         E::SprintChanged { sprint: from } => Event::SprintChanged {
             sprint: sprint(&from),
         },
+        E::PromiseChanged { title, change, .. } => Event::PromiseChanged {
+            title,
+            change: match change {
+                engine::PromiseChange::Made => PromiseChange::Made,
+                engine::PromiseChange::Kept => PromiseChange::Kept,
+                engine::PromiseChange::Dropped => PromiseChange::Dropped,
+            },
+        },
+        E::RoundStarted => Event::RoundStarted,
         E::ProjectOpened { project } => Event::ProjectOpened {
             project: project.id,
             name: project.name,

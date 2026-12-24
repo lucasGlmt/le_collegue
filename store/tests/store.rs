@@ -246,8 +246,60 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v11, expected);
     let v12 = check_fixture(include_str!("fixtures/v12.sql"), new_events.clone());
     assert_eq!(v12, expected);
-    let v13 = check_fixture(include_str!("fixtures/v13.sql"), new_events);
+    let v13 = check_fixture(include_str!("fixtures/v13.sql"), new_events.clone());
     assert_eq!(v13, expected);
+    let v14 = check_fixture(include_str!("fixtures/v14.sql"), new_events);
+    assert_eq!(v14, expected);
+}
+
+#[test]
+fn rounds_and_promises_are_kept() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v14.sql"));
+    let mut store = database.open();
+    let colleague = Uuid::from_u128(12);
+    assert!(store.rounds().unwrap().is_empty());
+    store.save_round(colleague, Some(540), None).unwrap();
+    store.round_done(colleague, "2026-12-24").unwrap();
+    let round = store::Round {
+        at: 540,
+        last: Some("2026-12-24".into()),
+    };
+    assert_eq!(store.rounds().unwrap(), [(colleague, round)].into());
+    store.save_round(colleague, None, None).unwrap();
+    assert!(store.rounds().unwrap().is_empty());
+
+    let id = Uuid::from_u128(5);
+    let (mission, state, mut journal) = {
+        let snapshot = store.load(id).unwrap().unwrap();
+        let journal = snapshot.journal().to_vec();
+        (
+            snapshot.mission().clone(),
+            snapshot.state().clone(),
+            journal,
+        )
+    };
+    let promise = engine::Promise {
+        title: "Bilan".into(),
+        start: at(9, 0),
+        due: at(10, 0),
+    };
+    for (change, open) in [
+        (engine::PromiseChange::Made, vec![promise]),
+        (engine::PromiseChange::Kept, vec![]),
+    ] {
+        journal.push(Entry {
+            at: at(5, 0),
+            event: Event::PromiseChanged {
+                title: "Bilan".into(),
+                change,
+                open: open.clone(),
+            },
+        });
+        let snapshot = Snapshot::new(mission.clone(), state.clone(), journal.clone());
+        store.save(&snapshot).unwrap();
+        assert_eq!(store.mission(id).unwrap().unwrap().promises, open);
+    }
 }
 
 #[test]

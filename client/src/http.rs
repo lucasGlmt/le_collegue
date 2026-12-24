@@ -5,11 +5,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use jiff::Timestamp;
+use jiff::civil::Time;
 use protocol::{
     AccountDetails, Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody,
     FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage,
     Mission, NewAccount, NewColleague, NewMessage, NewMission, Note, PluginTest, PluginValues,
-    Project, ProjectName, ReadMark, Text, ToolChoice, Update,
+    Project, ProjectName, ReadMark, Round, Text, ToolChoice, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -210,6 +211,10 @@ impl Api for Http {
         let instructions = instructions.into();
         let path = format!("/colleagues/{id}/instructions");
         self.put(&path, &Instructions { instructions })
+    }
+
+    fn set_round(&self, id: Uuid, at: Option<Time>) -> Result<Colleague, Error> {
+        self.put(&format!("/colleagues/{id}/round"), &Round { at })
     }
 
     fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {

@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use engine::{BoxError, News, SignalInfo, Watch};
+use jiff::ZonedDateTime;
 use uuid::Uuid;
 
 use super::plugins::PluginWatch;
@@ -102,7 +103,11 @@ impl Supervisor {
             let mut failing = HashMap::new();
             loop {
                 match supervisor.upgrade() {
-                    Some(supervisor) => supervisor.look(pause, &mut failing),
+                    Some(supervisor) => {
+                        // Sources may take long to answer.
+                        supervisor.start_rounds(&ZonedDateTime::now());
+                        supervisor.look(pause, &mut failing);
+                    }
                     None => return,
                 }
                 match stopped.recv_timeout(pause) {

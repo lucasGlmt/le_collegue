@@ -642,6 +642,15 @@ fn check_channels(api: &dyn Api) {
     assert_eq!(code(api.instruct(eve.id, &longer)), "invalid_colleague");
     let refused = api.create_colleague("Max", &longer);
     assert_eq!(code(refused), "invalid_colleague");
+    assert_eq!((eve.round, &*eve.conversation.promises), (None, &[][..]));
+    let morning = jiff::civil::time(9, 5, 0, 0);
+    let to_the_second = jiff::civil::time(9, 5, 30, 0);
+    let eve = api.set_round(eve.id, Some(to_the_second)).unwrap();
+    assert_eq!(eve.round, Some(morning));
+    assert_eq!(api.colleagues().unwrap()[2], eve);
+    assert_eq!(api.set_round(eve.id, None).unwrap().round, None);
+    let unknown = api.set_round(Uuid::new_v4(), None);
+    assert_eq!(code(unknown), "unknown_colleague");
     let unknown = api.instruct(Uuid::new_v4(), "");
     assert_eq!(code(unknown), "unknown_colleague");
     api.delete_colleague(eve.id).unwrap();

@@ -3,12 +3,12 @@
 use crate::i18n::tr;
 use crate::state::Change;
 use client::Error;
-use jiff::civil::Date;
+use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
     Action, Administration, Author, Event, Mission, MissionStatus, Note, PluginStatus,
-    ProjectAction, Report, Spent, Sprint, State,
+    ProjectAction, PromiseChange, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
 
@@ -195,6 +195,16 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
             vec![error],
         ),
         Event::SprintChanged { sprint } => (self::sprint(sprint), vec![]),
+        Event::PromiseChanged { title, change } => {
+            let change = match change {
+                PromiseChange::Made => "made",
+                PromiseChange::Kept => "kept",
+                PromiseChange::Dropped => "dropped",
+            };
+            let title = title.as_str();
+            (tr!("event-promise", change = change, title = title), vec![])
+        }
+        Event::RoundStarted => (tr!("event-round"), vec![]),
         Event::ProjectOpened { name, .. } => {
             let title = tr!("event-project-opened", name = name.as_str());
             (title, vec![])
@@ -557,6 +567,23 @@ fn formatted(at: Timestamp, format: &str) -> String {
     let at = at.to_zoned_datetime(TimeZone::system());
     // The format comes from a translation.
     jiff::fmt::strtime::format(format, &at).unwrap_or_else(|_| at.to_string())
+}
+
+/// When a colleague makes its daily round.
+pub fn round(time: Option<Time>) -> String {
+    match time {
+        Some(time) => jiff::fmt::strtime::format(tr!("hour-format"), time)
+            .unwrap_or_else(|_| time.to_string()),
+        None => tr!("round-never"),
+    }
+}
+
+/// When a promise must be kept.
+pub fn due(at: Timestamp, now: Timestamp) -> String {
+    match at <= now {
+        true => tr!("promise-late", time = time(at)),
+        false => tr!("promise-due", time = time(at)),
+    }
 }
 
 /// Names a day, seen from `today`.

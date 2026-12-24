@@ -3,12 +3,14 @@ use std::time::{Duration, SystemTime};
 
 use engine::memory::{MAX_NOTES, MAX_TEXT as MAX_NOTE};
 use engine::project::{Action, MAX_NAME, MAX_TEXT as MAX_PROJECT_NOTE};
+use engine::promise::{MAX_PROMISES, MAX_TITLE as MAX_PROMISE};
 use engine::review::{Dossier, MAX_FILES, ReviewDecision};
 use engine::sprint::MAX_STEPS;
 use engine::{
     Activity, Author, BoxError, Brain, Channel, Context, Decision, Entry, Event, Memory, Mission,
-    MissionStatus, OpenProject, Report, Sprint, State, StepStatus,
+    MissionStatus, OpenProject, PromiseChange, Report, Sprint, State, StepStatus,
 };
+use jiff::civil::DateTime;
 use jiff::{Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -173,7 +175,16 @@ them, from \"Memory\" (\"Mémoire\" in French) in the menu of this conversation.
 it, but use it to answer them.
 - Carry out what they asked, one thing after the other. Keep in your notes what remains to be done \
 or watched, and delete it once it is done.
-- When something must be done or checked once later, sleep until then. When nothing is left to do, wait \
+- When you tell the human that you will do something later, or by some time (\"I'll send it to you \
+on Thursday\"), it is a promise: record it with make_promise before you say it. They see it with its \
+time, and you are woken up at \"start\", then when it is due. Choose a start that leaves time to do \
+it well, and to ask what you need. Don't promise what you do at once, what a mission covers, nor \
+what depends only on others. \"promises\" are those left to keep: when the start of one has come, \
+work on it, give the result, then end it with end_promise. If you see that you will be late, or can't \
+do it, tell the human before it is due, with why, and make it again with a new time that you can \
+keep. If one is \"late\", do it now, or tell them so once. If they no longer want it, end it. \
+Never let one be forgotten.
+- When something else must be checked once later, sleep until then. When nothing is left to do, wait \
 for a message rather than sleep: the human's messages always wake you up.
 - If you need an answer to progress, ask in a message, then wait for it.
 - Reply in the channel where the human wrote. \"private\" is between them and you. \"general\" is \
@@ -188,6 +199,22 @@ few minutes and look for it, instead of making your own.
 - An instruction for later or for some cases (\"whenever you need...\", \"from now on\", \"if it is \
 missing...\") is not a task to do now: save it in your notes, say in a few words that you will \
 follow it, and apply it when the case comes up.";
+
+const ROUND: &str = "
+
+Now is a special moment: nobody asked you for anything. It is your daily round, where you look by \
+yourself for what could really help the human.
+- Look at \"missions\", \"projects\", \"promises\", your notes and the files of the workspace: what \
+is stuck, what will be late, what new file makes a document outdated, what they forgot, what you could \
+prepare. Two or three readings are enough.
+- You can only read, write notes, and send one message, which ends the round. So propose, never act: \
+say in one or two sentences what you noticed and what you suggest to do, ending with a question that \
+they can answer with yes. A single subject, the most useful one.
+- Most days there is nothing worth it: then call wait_for_message without a word. Never write to say \
+hello, to tell that all is well, to sum up what they know, nor to offer your help in general. Never \
+propose again what you already proposed, or what they declined: if they did, save it in your notes.
+- An unanswered message of theirs, or work left undone in the journal, is something you can propose \
+to resume.";
 
 /// A [`Brain`] that asks an [`Llm`] what to do.
 ///
@@ -222,21 +249,24 @@ impl<L: Llm> Brain for LlmBrain<L> {
     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
         let mut request = Request {
             system: format!(
-                "{SYSTEM}{}",
-                if context.mission.is_conversation() {
-                    CONVERSATION
-                } else {
-                    MISSION
-                }
+                "{SYSTEM}{}{}",
+                match context.mission.is_conversation() {
+                    true => CONVERSATION,
+                    false => MISSION,
+                },
+                if context.is_round { ROUND } else { "" },
             ),
             user: situation(context, &self.time_zone)?,
             images: Vec::new(),
-            tools: tools(context),
+            tools: match context.is_round {
+                true => round_tools(context),
+                false => tools(context),
+            },
         };
         let decide = |brain: &mut Self, request: &Request| {
             let answer = brain.llm.call_tool(request)?;
             (brain.meter)(answer.usage);
-            decision(answer.call?, context.now)
+            decision(answer.call?, context.now, &brain.time_zone)
         };
         let first = decide(self, &request)?;
         let Decision::Say { text, .. } = &first else {
@@ -354,6 +384,17 @@ fn situation(context: &Context<'_>, time_zone: &TimeZone) -> Result<String, BoxE
     }
     if let Some(sprint) = context.sprint {
         situation["sprint"] = describe_sprint(sprint);
+    }
+    if !context.promises.is_empty() {
+        let promises = context.promises.iter().map(|promise| {
+            Ok(json!({
+                "title": promise.title,
+                "start": format_time(promise.start, time_zone)?,
+                "due": format_time(promise.due, time_zone)?,
+                "late": promise.due <= context.now,
+            }))
+        });
+        situation["promises"] = promises.collect::<Result<Vec<_>, BoxError>>()?.into();
     }
     if !context.projects.is_empty() {
         let projects = context.projects.iter().take(MAX_PROJECTS);
@@ -577,6 +618,16 @@ fn describe(entry: &Entry, time_zone: &TimeZone) -> Result<Value, BoxError> {
                 "active_step": current,
             })
         }
+        // Those that are left are given apart.
+        Event::PromiseChanged { title, change, .. } => {
+            let event = match change {
+                PromiseChange::Made => "promise_made",
+                PromiseChange::Kept => "promise_kept",
+                PromiseChange::Dropped => "promise_given_up",
+            };
+            json!({ "event": event, "title": title })
+        }
+        Event::RoundStarted => json!({ "event": "daily_round_started" }),
         Event::ProjectOpened { project } => {
             json!({ "event": "project_opened", "name": project.name })
         }
@@ -650,6 +701,27 @@ pub(crate) fn format_time(time: SystemTime, time_zone: &TimeZone) -> Result<Stri
         .to_zoned_datetime(time_zone.clone())
         .strftime("%A %Y-%m-%d %H:%M %:z")
         .to_string())
+}
+
+/// Reads what the model writes, such as `2026-12-23 09:15`, in this time zone.
+fn parse_time(text: &str, time_zone: &TimeZone) -> Result<SystemTime, jiff::Error> {
+    let date: DateTime = text.trim().parse()?;
+    let time = date.to_zoned_datetime(time_zone.clone())?.timestamp();
+    SystemTime::try_from(time)
+}
+
+/// The only ones of a round. The engine ends it if another is used.
+fn round_tools(context: &Context<'_>) -> Vec<Tool> {
+    const ALLOWED: [&str; 5] = [
+        "save_note",
+        "delete_note",
+        "send_message",
+        "wait_for_message",
+        "use_skill",
+    ];
+    let mut tools = tools(context);
+    tools.retain(|tool| ALLOWED.contains(&tool.name.as_str()));
+    tools
 }
 
 fn tools(context: &Context<'_>) -> Vec<Tool> {
@@ -782,6 +854,45 @@ fn tools(context: &Context<'_>) -> Vec<Tool> {
                 "text": { "type": "string" },
             }),
         ));
+        let time = "Local time, as 2026-12-23 09:15.";
+        tools.push(tool(
+            "make_promise",
+            &format!(
+                "Record something that you will do later for the human. It replaces the promise \
+                 with the same title. At most {MAX_PROMISES} at once."
+            ),
+            json!({
+                "title": {
+                    "type": "string",
+                    "description": format!(
+                        "What you will do, in a few words, in their language. At most \
+                         {MAX_PROMISE} characters."
+                    ),
+                },
+                "start": {
+                    "type": "string",
+                    "description": format!("When to wake you up to work on it. {time}"),
+                },
+                "due": {
+                    "type": "string",
+                    "description": format!("When it must be done. {time}"),
+                },
+            }),
+        ));
+        if !context.promises.is_empty() {
+            let titles: Vec<&str> = context.promises.iter().map(|p| p.title.as_str()).collect();
+            tools.push(tool(
+                "end_promise",
+                "End one of your promises.",
+                json!({
+                    "title": { "type": "string", "enum": titles },
+                    "kept": {
+                        "type": "boolean",
+                        "description": "True if it is done, false if it is given up.",
+                    },
+                }),
+            ));
+        }
         tools.push(tool(
             "wait_for_message",
             "Do nothing until the human writes, because nothing is left to do or watch.",
@@ -850,7 +961,18 @@ fn tools(context: &Context<'_>) -> Vec<Tool> {
     tools
 }
 
-fn decision(call: ToolCall, now: SystemTime) -> Result<Decision, LlmError> {
+fn decision(call: ToolCall, now: SystemTime, time_zone: &TimeZone) -> Result<Decision, LlmError> {
+    #[derive(Deserialize)]
+    struct MakePromise {
+        title: String,
+        start: String,
+        due: String,
+    }
+    #[derive(Deserialize)]
+    struct EndPromise {
+        title: String,
+        kept: bool,
+    }
     #[derive(Deserialize)]
     struct UseSkill {
         skill: String,
@@ -932,6 +1054,21 @@ fn decision(call: ToolCall, now: SystemTime) -> Result<Decision, LlmError> {
             Decision::Say { text, channel }
         }
         "wait_for_message" => Decision::Wait,
+        "make_promise" => {
+            let MakePromise { title, start, due } =
+                serde_json::from_value(arguments).map_err(invalid)?;
+            let time = |text: &str| {
+                parse_time(text, time_zone)
+                    .map_err(|error| LlmError::InvalidResponse(format!("tool {name:?}: {error}")))
+            };
+            let (start, due) = (time(&start)?, time(&due)?);
+            Decision::Promise { title, start, due }
+        }
+        "end_promise" => {
+            let EndPromise { title, kept } = serde_json::from_value(arguments).map_err(invalid)?;
+            let is_kept = kept;
+            Decision::EndPromise { title, is_kept }
+        }
         "follow_signals" => {
             let FollowSignals { signals } = serde_json::from_value(arguments).map_err(invalid)?;
             Decision::Follow { signals }
@@ -976,7 +1113,7 @@ fn decision(call: ToolCall, now: SystemTime) -> Result<Decision, LlmError> {
 mod tests {
     use std::time::UNIX_EPOCH;
 
-    use engine::{Colleague, Member, MissionBrief, Project, SignalInfo, SkillInfo};
+    use engine::{Colleague, Member, MissionBrief, Project, Promise, SignalInfo, SkillInfo};
 
     use super::*;
 
@@ -1047,6 +1184,8 @@ mod tests {
                 signals: &[],
                 followed: &[],
                 sprint: None,
+                promises: &[],
+                is_round: false,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1104,6 +1243,8 @@ mod tests {
                 signals: &[],
                 followed: &[],
                 sprint,
+                promises: &[],
+                is_round: false,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1154,6 +1295,8 @@ mod tests {
             skills: &skills(),
             signals: &[],
             followed: &[],
+            promises: &[],
+            is_round: false,
             sprint: None,
             projects: &[],
             project: None,
@@ -1168,7 +1311,76 @@ mod tests {
             name: name.into(),
             arguments,
         };
-        decision(call, UNIX_EPOCH)
+        decision(call, UNIX_EPOCH, &TimeZone::UTC)
+    }
+
+    #[test]
+    fn promises_have_local_times() {
+        let promise = |start: &str, due: &str| {
+            let arguments = json!({ "title": "Report", "start": start, "due": due });
+            decide("make_promise", arguments)
+        };
+        let at = |hours: u64| UNIX_EPOCH + Duration::from_secs(hours * 3600);
+        assert_eq!(
+            promise("1970-01-01 09:00", "1970-01-02T10:00").unwrap(),
+            Decision::Promise {
+                title: "Report".into(),
+                start: at(9),
+                due: at(34),
+            }
+        );
+        assert!(promise("tomorrow", "1970-01-02 10:00").is_err());
+        let ended = decide("end_promise", json!({ "title": "Report", "kept": true }));
+        let expected = Decision::EndPromise {
+            title: "Report".into(),
+            is_kept: true,
+        };
+        assert_eq!(ended.unwrap(), expected);
+        let paris = TimeZone::fixed(jiff::tz::offset(1));
+        assert_eq!(parse_time("1970-01-01 09:00", &paris).unwrap(), at(8));
+    }
+
+    #[test]
+    fn a_round_only_offers_to_read_and_write_once() {
+        let conversation =
+            Mission::conversation(mission().colleague_id().unwrap(), "Help").unwrap();
+        let promises = [Promise {
+            title: "Report".into(),
+            start: UNIX_EPOCH,
+            due: UNIX_EPOCH,
+        }];
+        let memory = Memory::default();
+        let context = |is_round| Context {
+            now: UNIX_EPOCH,
+            colleague: None,
+            mission: &conversation,
+            missions: &[],
+            others: &[],
+            journal: &[],
+            memory: &memory,
+            shared: &memory,
+            skills: &[],
+            signals: &[],
+            followed: &[],
+            promises: &promises,
+            is_round,
+            sprint: None,
+            projects: &[],
+            project: None,
+            reviews_left: 0,
+            min_sleep: Duration::ZERO,
+        };
+        let names = |tools: Vec<Tool>| tools.into_iter().map(|t| t.name).collect::<Vec<_>>();
+        assert_eq!(
+            names(round_tools(&context(true))),
+            ["save_note", "send_message", "wait_for_message"]
+        );
+        let usual = names(tools(&context(false)));
+        assert!(usual.contains(&"make_promise".into()));
+        assert!(usual.contains(&"end_promise".into()));
+        let shown = situation(&context(false), &TimeZone::UTC).unwrap();
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(shown["promises"][0]["late"], true);
     }
 
     #[test]
@@ -1219,6 +1431,8 @@ mod tests {
                 signals: &[],
                 followed: &[],
                 sprint: None,
+                promises: &[],
+                is_round: false,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1274,6 +1488,8 @@ mod tests {
             skills: &[],
             signals: &[],
             followed: &[],
+            promises: &[],
+            is_round: false,
             sprint: None,
             projects: &[],
             project: None,
@@ -1319,6 +1535,8 @@ mod tests {
             skills: &[],
             signals: &[],
             followed: &[],
+            promises: &[],
+            is_round: false,
             sprint: None,
             projects: &[],
             project: None,
@@ -1396,6 +1614,8 @@ mod tests {
                 signals: &[],
                 followed: &[],
                 sprint: None,
+                promises: &[],
+                is_round: false,
                 projects: &projects,
                 project: open,
                 reviews_left: 1,
@@ -1461,6 +1681,8 @@ mod tests {
             skills: &[],
             signals: &[signal("new_mail"), signal("event_soon")],
             followed: &["event_soon".into()],
+            promises: &[],
+            is_round: false,
             sprint: None,
             projects: &[],
             project: None,
@@ -1484,7 +1706,7 @@ mod tests {
         };
         let signals = vec!["new_mail".into()];
         assert_eq!(
-            decision(call, UNIX_EPOCH).unwrap(),
+            decision(call, UNIX_EPOCH, &TimeZone::UTC).unwrap(),
             Decision::Follow { signals }
         );
     }
@@ -1506,6 +1728,8 @@ mod tests {
                 signals: &[],
                 followed: &[],
                 sprint: None,
+                promises: &[],
+                is_round: false,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1550,6 +1774,8 @@ mod tests {
                 signals: &[],
                 followed: &[],
                 sprint: None,
+                promises: &[],
+                is_round: false,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1567,6 +1793,7 @@ mod tests {
                 "plan_sprint",
                 "open_project",
                 "send_message",
+                "make_promise",
                 "wait_for_message"
             ]
         );
@@ -1600,6 +1827,8 @@ mod tests {
                 signals: &[],
                 followed: &[],
                 sprint: None,
+                promises: &[],
+                is_round: false,
                 projects: &[],
                 project: None,
                 reviews_left: 0,

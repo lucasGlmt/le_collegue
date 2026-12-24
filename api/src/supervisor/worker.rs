@@ -36,6 +36,8 @@ pub(super) enum Order {
         name: String,
         text: String,
     },
+    /// Lets the agent look by itself at what could help the human, unless it is busy.
+    StartRound,
     /// Replaces the objective of the mission.
     Redefine(String),
     /// Gives the mission to a colleague, or to nobody, with the skills it needs.
@@ -74,6 +76,10 @@ impl Order {
             }
             Self::Signal { name, text } => {
                 engine.signal(now, &name, text);
+                Ok(())
+            }
+            Self::StartRound => {
+                engine.start_round(now);
                 Ok(())
             }
             Self::Redefine(objective) => Ok(engine.redefine(now, objective)?),

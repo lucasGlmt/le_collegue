@@ -16,6 +16,7 @@ mod http;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use jiff::civil::Time;
 use protocol::{
     AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralMessage,
     HistoryPage, JournalPage, Mission, NewAccount, Note, Project, Text, ToolChoice, Update,
@@ -68,6 +69,10 @@ pub trait Api: Send + Sync {
 
     /// Replaces the role of a colleague and how to behave.
     fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error>;
+
+    /// Chooses when a colleague looks by itself at what could help the human, to the minute.
+    /// `None` for never.
+    fn set_round(&self, id: Uuid, at: Option<Time>) -> Result<Colleague, Error>;
 
     /// Deletes a colleague and its conversation. Its missions are kept, without
     /// any colleague.

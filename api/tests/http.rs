@@ -345,6 +345,7 @@ async fn openapi_describes_all_routes() {
             "post /v1/projects",
             "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
+            "put /v1/colleagues/{id}/round",
             "put /v1/files",
             "put /v1/missions/{id}/colleague",
             "put /v1/plugins/{id}",

@@ -991,6 +991,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_daily_round_is_scheduled(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let round = |index: usize| demo.colleagues().unwrap()[index].round;
+        let at = |hour| Some(jiff::civil::time(hour, 0, 0, 0));
+        assert_eq!((round(0), round(1)), (at(9), None));
+        // Ada: what is not touched stays.
+        click(cx, "channel-0");
+        assert!(cx.debug_bounds("promise-1").is_some());
+        click(cx, "actions");
+        click(cx, "configure");
+        click(cx, "save-colleague");
+        assert_eq!(round(0), at(9));
+
+        click(cx, "actions");
+        click(cx, "configure");
+        click(cx, "round");
+        cx.simulate_keystrokes("down enter");
+        click(cx, "save-colleague");
+        assert_eq!(round(0), at(10));
+    }
+
+    #[gpui::test]
     fn a_colleague_is_deleted_once_confirmed(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         let ada = demo.colleagues().unwrap()[0].id;
