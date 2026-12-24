@@ -155,12 +155,17 @@ pub(super) fn note(title: &str, note: &engine::Note) -> Note {
 pub(in crate::routes) struct Page {
     /// Position of the first entry, 0 being the oldest.
     #[serde(default)]
-    pub(in crate::routes) from: usize,
+    from: usize,
     /// Maximum number of entries: 50 by default, 200 at most.
     limit: Option<usize>,
 }
 
 impl Page {
+    /// The database has no bigger number, and there is nothing that far.
+    pub(in crate::routes) fn from(&self) -> usize {
+        self.from.min(i32::MAX as usize)
+    }
+
     pub(in crate::routes) fn limit(&self) -> usize {
         self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
     }

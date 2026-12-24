@@ -240,6 +240,16 @@ mod tests {
         workspace.delete("c").unwrap();
         assert!(matches!(workspace.delete("c"), Err(ChangeError::Unknown)));
 
+        // A longer one would block everyone else.
+        let deep = |depth| vec!["a"; depth].join("/");
+        workspace.save(&deep(32), b"", false).unwrap();
+        let refused = workspace.save(&deep(33), b"", false);
+        assert!(matches!(refused, Err(ChangeError::Invalid(_))));
+        for path in ["projets", "Projets/"] {
+            let refused = workspace.save(path, b"", false);
+            assert!(matches!(refused, Err(ChangeError::Reserved)), "{path}");
+        }
+
         // The server writes this. The rest of a project is open to the human.
         for path in ["projets/x/projet.md", "projets/x/sources/a.csv"] {
             let refused = workspace.save(path, b"", true);

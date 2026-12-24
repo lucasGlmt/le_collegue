@@ -163,6 +163,12 @@ async fn journal_is_read_by_pages() {
     assert_eq!(page["next"], Value::Null);
     assert_eq!(page["entries"][0]["position"], 2);
     assert_eq!(page["entries"][0]["event"]["type"], "human_asked");
+
+    // Bigger than what the database can hold.
+    let far = format!("{mission}/journal?from={}", usize::MAX);
+    let (status, page) = client.get(&far).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page, json!({ "entries": [], "next": null }));
 }
 
 #[tokio::test]
@@ -261,6 +267,24 @@ async fn other_hosts_are_rejected() {
     let (status, error) = client.send(request).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(error["code"], "forbidden_host");
+}
+
+#[tokio::test]
+async fn nothing_is_kept_nor_framed_by_browsers() {
+    let client = Client::new(sleep);
+    for path in ["/v1/colleagues", "/v1/files?path=no", "/docs/", "/nope"] {
+        let request = request(Method::GET, path, "");
+        let response = client.router.clone().oneshot(request).await.unwrap();
+        for (name, value) in [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ] {
+            assert_eq!(response.headers()[&name], value, "{path} {name}");
+        }
+        let origin = header::ACCESS_CONTROL_ALLOW_ORIGIN;
+        assert!(!response.headers().contains_key(origin), "{path}");
+    }
 }
 
 #[tokio::test]

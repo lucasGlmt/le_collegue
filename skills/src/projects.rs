@@ -86,9 +86,11 @@ pub(crate) fn is_given(path: &Path) -> bool {
     parts(path).is_some_and(|(_, directory, _)| directory == RESOURCES)
 }
 
-/// Whether only the server writes this file.
+/// Whether only the server writes this file. A file instead of the folder of projects would
+/// leave them without any.
 pub(crate) fn is_written(path: &Path) -> bool {
-    parts(path).is_some_and(|(_, directory, _)| directory == SHEET || directory == SOURCES)
+    readable(path).eq_ignore_ascii_case(PROJECTS)
+        || parts(path).is_some_and(|(_, directory, _)| directory == SHEET || directory == SOURCES)
 }
 
 /// Where the PDF of a document goes: next to it, unless it is a draft of a project.

@@ -118,13 +118,13 @@ async fn journal(
     Path(id): Path<Uuid>,
     Query(page): Query<Page>,
 ) -> Result<axum::Json<JournalPage>, ApiError> {
-    let limit = page.limit();
+    let (from, limit) = (page.from(), page.limit());
     let entries = blocking(supervisor, move |supervisor| {
         // One more, to know whether there is a next page.
-        supervisor.journal(id, page.from, limit + 1)
+        supervisor.journal(id, from, limit + 1)
     })
     .await?;
-    Ok(axum::Json(schema::journal_page(entries, page.from, limit)))
+    Ok(axum::Json(schema::journal_page(entries, from, limit)))
 }
 
 /// List notes

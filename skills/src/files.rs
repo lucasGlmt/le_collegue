@@ -37,6 +37,9 @@ const MAX_FILES: usize = 200;
 const MAX_SIZE: u64 = 1024 * 1024;
 /// Size of the biggest image, font or document, in bytes.
 pub(crate) const MAX_BINARY_SIZE: u64 = 20 * 1024 * 1024;
+/// How many names a path can have. Each folder is opened from the previous ones, so that
+/// hundreds of them would keep everyone else from writing for a long time.
+const MAX_DEPTH: usize = 32;
 /// Pages of a PDF shown as images.
 const MAX_PAGES: usize = 6;
 /// Where the fonts of documents are.
@@ -472,6 +475,9 @@ impl Workspace {
     /// [`Dir`] already prevents from getting out of it: this gives clearer
     /// errors, and protects hidden files, to which a link could lead.
     fn relative(&self, path: &str) -> Result<PathBuf, BoxError> {
+        if Path::new(path.trim()).components().count() > MAX_DEPTH {
+            return Err(format!("the path has more than {MAX_DEPTH} folders").into());
+        }
         let mut checked = PathBuf::from(".");
         for component in Path::new(path.trim()).components() {
             match component {

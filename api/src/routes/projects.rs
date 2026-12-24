@@ -142,7 +142,7 @@ async fn history(
     Path(id): Path<Uuid>,
     Query(page): Query<Page>,
 ) -> Result<axum::Json<HistoryPage>, ApiError> {
-    let (from, limit) = (page.from, page.limit());
+    let (from, limit) = (page.from(), page.limit());
     let mut history = blocking(supervisor, move |supervisor| {
         // One more, to know whether there is a next page.
         supervisor.project_history(id, from, limit + 1)
