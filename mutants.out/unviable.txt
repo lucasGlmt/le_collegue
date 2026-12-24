@@ -1,5 +1,0 @@
-engine/src/brain.rs:33:9: replace Brain::review -> Result<ReviewDecision, BoxError> with Ok(Default::default())
-engine/src/brain.rs:39:9: replace <impl Brain for Box<B>>::decide -> Result<Decision, BoxError> with Ok(Default::default())
-engine/src/brain.rs:43:9: replace <impl Brain for Box<B>>::review -> Result<ReviewDecision, BoxError> with Ok(Default::default())
-engine/src/colleague.rs:47:9: replace <impl TryFrom<ColleagueData> for Colleague>::try_from -> Result<Self, ColleagueError> with Ok(Default::default())
-engine/src/colleague.rs:84:9: replace Colleague::with_instructions -> Result<Self, ColleagueError> with Ok(Default::default())
