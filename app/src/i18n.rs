@@ -11,6 +11,8 @@ use i18n_embed::LanguageLoader;
 use i18n_embed::fluent::FluentLanguageLoader;
 use rust_embed::RustEmbed;
 
+use crate::storage;
+
 /// A text in the current language: `tr!("cap-title", name = name)`. This does not
 /// compile if it does not exist in English, or if a value is missing.
 macro_rules! tr {
@@ -139,14 +141,8 @@ static FILE: OnceLock<PathBuf> = OnceLock::new();
 /// `is_remembered`.
 pub fn init(is_remembered: bool) {
     let mut choice = None;
-    if is_remembered && let Some(folder) = dirs::config_dir() {
-        // As for the keychain, development has its own.
-        let name = if cfg!(debug_assertions) {
-            "le-collegue-dev"
-        } else {
-            "le-collegue"
-        };
-        let file = FILE.get_or_init(|| folder.join(name).join("language"));
+    if is_remembered && let Some(file) = storage::file("language") {
+        let file = FILE.get_or_init(|| file);
         let saved = std::fs::read_to_string(file).unwrap_or_default();
         choice = Language::parse(saved.trim());
     }
@@ -172,10 +168,7 @@ pub fn choose(choice: Option<Language>) -> std::io::Result<()> {
     let Some(file) = FILE.get() else {
         return Ok(());
     };
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    std::fs::write(file, choice.map_or("", Language::code))
+    storage::write(file, choice.map_or("", Language::code))
 }
 
 /// What the human chose, or `None` for the language of the system.

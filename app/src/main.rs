@@ -18,6 +18,7 @@ mod screens;
 mod shell;
 mod site;
 mod state;
+mod storage;
 mod theme;
 
 use std::process::ExitCode;
@@ -87,7 +88,8 @@ fn run(start: Start) {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
-            theme::init(cx);
+            // The demo must not change anything.
+            theme::init(std::env::args().len() == 1, cx);
 
             let bounds = Bounds::centered(None, size(px(1100.0), px(750.0)), cx);
             cx.open_window(

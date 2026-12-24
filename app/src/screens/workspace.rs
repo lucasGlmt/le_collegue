@@ -21,7 +21,7 @@ use crate::i18n::tr;
 use crate::labels;
 use crate::route::Navigate;
 use crate::state::{Explorer, Live, Missions, View};
-use crate::theme::{self, Tint};
+use crate::theme::{self, Tint, scaled};
 
 const KIND_WIDTH: f32 = 130.0;
 const OWNER_WIDTH: f32 = 130.0;
@@ -206,7 +206,7 @@ impl WorkspaceScreen {
     ) -> impl IntoElement + use<> {
         Self::card(
             format!("project-{index}"),
-            tile(IconName::FolderKanban, theme::tint(Tint::Blue)),
+            tile(IconName::FolderKanban, theme::tint(Tint::Blue, cx)),
             project.name.clone(),
             labels::changed_at(project.updated_at),
             project.folder.clone(),
@@ -225,9 +225,9 @@ impl WorkspaceScreen {
         let muted = cx.theme().muted_foreground;
         // Those that all projects have.
         let (icon, color) = match entry.name.as_str() {
-            "sources" if in_project => (IconName::FolderInput, theme::tint(Tint::Orange)),
-            "travail" if in_project => (IconName::FolderPen, theme::tint(Tint::Teal)),
-            "livrables" if in_project => (IconName::FolderCheck, theme::tint(Tint::Green)),
+            "sources" if in_project => (IconName::FolderInput, theme::tint(Tint::Orange, cx)),
+            "travail" if in_project => (IconName::FolderPen, theme::tint(Tint::Teal, cx)),
+            "livrables" if in_project => (IconName::FolderCheck, theme::tint(Tint::Green, cx)),
             _ => (IconName::Folder, muted),
         };
         Self::card(
@@ -253,7 +253,7 @@ impl WorkspaceScreen {
                 .min_w_0()
                 .child(
                     h_flex()
-                        .size(px(22.0))
+                        .size(scaled(22.0))
                         .flex_none()
                         .justify_center()
                         .rounded_full()
@@ -296,7 +296,7 @@ impl WorkspaceScreen {
         )
         .id(("file", index))
         .debug_selector(move || format!("file-{index}"))
-        .h(px(46.0))
+        .h(scaled(46.0))
         .text_sm()
         .text_color(theme.muted_foreground)
         .border_b_1()
@@ -322,7 +322,7 @@ impl WorkspaceScreen {
             .partition(|entry| entry.size.is_none());
         let is_empty = folder.projects.is_empty() && folder.entries.is_empty();
 
-        let width = match window.viewport_size().width < px(MIN_FOR_SIZE) {
+        let width = match window.viewport_size().width < in_window(MIN_FOR_SIZE, window) {
             true => px(SMALL_CARD_WIDTH),
             false => px(CARD_WIDTH),
         };
@@ -410,6 +410,11 @@ fn title(text: String) -> impl IntoElement {
     div().font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
+/// Larger texts need a larger window to show as much.
+fn in_window(width: f32, window: &Window) -> Pixels {
+    scaled(width).to_pixels(window.rem_size())
+}
+
 /// A large icon on a background of its color.
 fn tile(icon: IconName, color: gpui::Hsla) -> AnyElement {
     h_flex()
@@ -431,14 +436,14 @@ fn columns(
     changed: String,
     size: String,
 ) -> Div {
-    let shown_from = |width: f32| window.viewport_size().width >= px(width);
-    let column = |width: f32| div().flex_none().w(px(width)).truncate();
+    let shown_from = |width: f32| window.viewport_size().width >= in_window(width, window);
+    let column = |width: f32| div().flex_none().w(scaled(width)).truncate();
     h_flex()
         .px_2()
         .gap_4()
         .child(name.flex_1().min_w(px(120.0)))
         .children(shown_from(MIN_FOR_KIND).then(|| column(KIND_WIDTH).child(kind)))
-        .child(owner.flex_none().w(px(OWNER_WIDTH)))
+        .child(owner.flex_none().w(scaled(OWNER_WIDTH)))
         .child(column(DATE_WIDTH).child(changed))
         .children(shown_from(MIN_FOR_SIZE).then(|| column(SIZE_WIDTH).text_right().child(size)))
 }

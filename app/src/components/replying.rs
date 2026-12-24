@@ -49,7 +49,7 @@ pub fn replying(names: Option<SharedString>, cx: &App) -> impl IntoElement + use
                 .rounded(px(10.0))
                 .border_1()
                 .border_color(theme.border)
-                .bg(colors::colleague_message())
+                .bg(colors::colleague_message(cx))
                 .children((0..3).map(dot)),
         )
 }

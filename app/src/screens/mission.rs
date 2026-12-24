@@ -322,7 +322,7 @@ impl MissionScreen {
                 .border_1()
                 .border_color(cx.theme().warning)
                 .rounded(px(10.0))
-                .bg(colors::colleague_message())
+                .bg(colors::colleague_message(cx))
                 .child(title)
                 .child(raw_text(text.to_owned().into(), cx))
                 .child(

@@ -18,6 +18,7 @@ i18n-embed = { version = "0.16.0", features = ["fluent-system", "rust-embed"] }
 i18n-embed-fl = "0.10.1"
 jiff = "1.1.1"
 protocol = { path = "../protocol" }
+serde_json = "1.0.157"
 rust-embed = { version = "8.14.0", features = ["debug-embed"] }
 sys-locale = "0.3.2"
 unic-langid = "0.9.6"

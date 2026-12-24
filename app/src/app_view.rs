@@ -24,6 +24,7 @@ use crate::screens::{
     AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
 };
 use crate::state::{FileError, Live, Missions, Place, download};
+use crate::theme::scaled;
 
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
@@ -185,7 +186,7 @@ impl AppView {
             Route::Administration => {
                 let server = self.server.clone();
                 let screen =
-                    cx.new(|cx| AdministrationScreen::new(api, live, missions, server, cx));
+                    cx.new(|cx| AdministrationScreen::new(api, live, missions, server, window, cx));
                 cx.subscribe(&screen, |_, _, _: &SignOut, cx| cx.emit(SignOut))
                     .detach();
                 cx.subscribe_in(
@@ -368,7 +369,7 @@ impl AppView {
             .id(gpui::SharedString::from(name.to_owned()))
             .debug_selector(move || selector)
             .w_full()
-            .h(px(34.0))
+            .h(scaled(34.0))
             .flex_none()
             .px_2()
             .gap_2()
@@ -513,6 +514,54 @@ mod tests {
         let messages = demo.general().unwrap();
         assert_eq!(messages[before].text, "@Zoé, tu es là ?");
         assert_eq!(messages.len(), before + 2);
+    }
+
+    #[gpui::test]
+    fn the_appearance_changes_at_once(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        cx.update(|_, cx| crate::theme::init(false, cx));
+        let theme = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let theme = cx.theme();
+                (theme.is_dark(), theme.primary, theme.font_size)
+            })
+        };
+        let first = theme(cx);
+        click(cx, "administration");
+        click(cx, "tab-appearance");
+        click(cx, "theme-classic_white");
+        assert!(first.0 && !theme(cx).0);
+        click(cx, "font-larger");
+        assert_eq!(theme(cx).2, first.2 + gpui::px(1.0));
+        click(cx, "accent-1");
+        assert_ne!(theme(cx).1, first.1);
+        // The field shows the color, and changes it once it is a whole one.
+        click(cx, "accent-code");
+        cx.simulate_keystrokes("end backspace");
+        cx.simulate_input("0");
+        cx.run_until_parked();
+        let accent = cx.update(|_, cx| crate::theme::appearance(cx).accent());
+        assert_eq!(accent, Some(0x7c_3a_e0));
+
+        // The first font of the list, then one that this computer lacks.
+        click(cx, "fonts");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let font = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let chosen = crate::theme::appearance(cx).font().map(str::to_owned);
+                (chosen, cx.theme().font_family.to_string())
+            })
+        };
+        assert_eq!(font(cx), (Some("Inter".into()), "Inter".into()));
+        cx.update(|_, cx| crate::theme::change(|it| it.set_font(Some("Absente")), cx))
+            .unwrap();
+        let (chosen, shown) = font(cx);
+        assert_eq!(chosen.as_deref(), Some("Absente"));
+        assert_ne!(shown, "Absente");
+
+        click(cx, "reset-appearance");
+        assert_eq!(theme(cx), first);
     }
 
     #[gpui::test]

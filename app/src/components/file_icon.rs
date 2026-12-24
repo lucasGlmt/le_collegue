@@ -64,16 +64,16 @@ impl FileKind {
 
     fn look(self, cx: &App) -> (IconName, Hsla) {
         match self {
-            Self::Pdf => (IconName::FileText, theme::tint(Tint::Red)),
-            Self::Spreadsheet => (IconName::FileSpreadsheet, theme::tint(Tint::Green)),
-            Self::Document | Self::Text => (IconName::FileText, theme::tint(Tint::Blue)),
-            Self::Slides => (IconName::FileChartPie, theme::tint(Tint::Orange)),
-            Self::Typst => (IconName::FilePen, theme::tint(Tint::Teal)),
-            Self::Image => (IconName::FileImage, theme::tint(Tint::Purple)),
-            Self::Audio => (IconName::FileMusic, theme::tint(Tint::Purple)),
-            Self::Video => (IconName::FileVideoCamera, theme::tint(Tint::Purple)),
-            Self::Archive => (IconName::FileArchive, theme::tint(Tint::Orange)),
-            Self::Code => (IconName::FileCode, theme::tint(Tint::Orange)),
+            Self::Pdf => (IconName::FileText, theme::tint(Tint::Red, cx)),
+            Self::Spreadsheet => (IconName::FileSpreadsheet, theme::tint(Tint::Green, cx)),
+            Self::Document | Self::Text => (IconName::FileText, theme::tint(Tint::Blue, cx)),
+            Self::Slides => (IconName::FileChartPie, theme::tint(Tint::Orange, cx)),
+            Self::Typst => (IconName::FilePen, theme::tint(Tint::Teal, cx)),
+            Self::Image => (IconName::FileImage, theme::tint(Tint::Purple, cx)),
+            Self::Audio => (IconName::FileMusic, theme::tint(Tint::Purple, cx)),
+            Self::Video => (IconName::FileVideoCamera, theme::tint(Tint::Purple, cx)),
+            Self::Archive => (IconName::FileArchive, theme::tint(Tint::Orange, cx)),
+            Self::Code => (IconName::FileCode, theme::tint(Tint::Orange, cx)),
             Self::Font => (IconName::FileType, cx.theme().muted_foreground),
             Self::Other => (IconName::File, cx.theme().muted_foreground),
         }

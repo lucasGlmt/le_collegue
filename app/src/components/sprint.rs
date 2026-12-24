@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Styled, Transformation, div, percentage, px, relative,
+    ParentElement, Rems, Styled, Transformation, div, percentage, px, relative, rems,
 };
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use crate::state::{is_waiting, is_working};
 
 /// Height of a line, the same as in messages.
-const LINE: f32 = 22.5;
+const LINE: Rems = rems(1.5);
 
 const TURN: Duration = Duration::from_millis(1000);
 
@@ -61,7 +61,7 @@ pub fn sprint(sprint: &Sprint, pace: Pace, cx: &App) -> impl IntoElement + use<>
                 h_flex()
                     .flex_none()
                     // Centered on the first line of the title.
-                    .h(px(LINE))
+                    .h(LINE)
                     .child(mark(step.status, pace, cx)),
             )
             .child(
@@ -75,7 +75,7 @@ pub fn sprint(sprint: &Sprint, pace: Pace, cx: &App) -> impl IntoElement + use<>
     });
     v_flex()
         .debug_selector(|| "sprint".into())
-        .line_height(px(LINE))
+        .line_height(LINE)
         .w(px(400.0))
         .max_w_full()
         .gap_3()

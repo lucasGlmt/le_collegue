@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chart::Chart;
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, ElementId, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement,
     ParentElement, SharedString, StyleRefinement, Styled, Window, div, img, px,
@@ -20,11 +21,21 @@ use crate::theme as colors;
 ///
 /// An agent may repeat what it read on a web page, so nothing is loaded from the
 /// network to show it: the address of an image could give away private data.
-pub fn rich_text(id: ElementId, text: &str) -> impl IntoElement + use<> {
-    let code = StyleRefinement::default().bg(colors::code());
+///
+/// With `is_on_accent`, all its colors follow the one of the text around.
+pub fn rich_text(
+    id: ElementId,
+    text: &str,
+    is_on_accent: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let code = StyleRefinement::default().bg(colors::code(cx));
     TextView::markdown(id, keep_lines(text))
-        .style(TextViewStyle::default().code_block(code.clone()))
-        .inline_code_style(code)
+        // Any style here would bring back the colors of the theme.
+        .when(!is_on_accent, |view| {
+            view.style(TextViewStyle::default().code_block(code.clone()))
+                .inline_code_style(code)
+        })
         .selectable(true)
         .markdown_extensions(
             MarkdownExtensions::default()
@@ -207,7 +218,7 @@ mod tests {
 
     #[gpui::test]
     fn showing_a_message_loads_nothing(cx: &mut TestAppContext) {
-        let show = |_: &App| rich_text("message".into(), IMAGES).into_any_element();
+        let show = |cx: &App| rich_text("message".into(), IMAGES, false, cx).into_any_element();
         assert_eq!(requests(show, cx), 0);
     }
 

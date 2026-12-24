@@ -54,7 +54,7 @@ fn one_day(
 fn line(activity: &Activity, is_last: bool, folder: &str, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let (icon, tint) = look(&activity.action);
-    let color = tint.map_or(theme.muted_foreground, theme::tint);
+    let color = tint.map_or(theme.muted_foreground, |tint| theme::tint(tint, cx));
     let author = match (&activity.action, &activity.author) {
         // Not by the colleague who asked for it.
         (ProjectAction::Reviewed { .. }, _) => tr!("reviewer"),

@@ -90,14 +90,14 @@ pub fn suggestions<F: Fn(&str, &mut Window, &mut App) + Clone + 'static>(
     let theme = cx.theme();
     let (icon, color) = match reference {
         Reference::Colleague => (IconName::CircleUser, theme.muted_foreground),
-        Reference::Project => (IconName::FolderKanban, theme::tint(Tint::Blue)),
+        Reference::Project => (IconName::FolderKanban, theme::tint(Tint::Blue, cx)),
     };
     let hover = theme.list_hover;
     let rows = names.iter().enumerate().map(|(index, name)| {
         let row = h_flex()
             .id(("suggestion", index))
             .debug_selector(move || format!("suggestion-{index}"))
-            .h(px(34.0))
+            .h(theme::scaled(34.0))
             .px_2()
             .gap_2()
             .rounded_md()

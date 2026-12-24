@@ -264,6 +264,7 @@ dependencies = [
  "jiff 1.1.1",
  "protocol",
  "rust-embed",
+ "serde_json",
  "sys-locale",
  "unic-langid",
  "url",

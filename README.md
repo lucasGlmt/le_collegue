@@ -145,7 +145,7 @@ Un collègue connaît ses missions. Demande-lui dans son canal d'en exécuter un
 
 Un travail en plusieurs étapes devient un sprint. Le collègue annonce son plan dans un message qui se met à jour : ce qui est fait, ce qui est en cours et ce qui reste. Il est alors « Occupé », mais lit toujours ce que tu lui écris, entre deux actions : tu peux le corriger ou l'arrêter. Après 100 actions d'affilée, le sprint est interrompu et il te demande s'il doit continuer.
 
-« Administration », en bas à gauche, montre ce qui concerne tout le monde, en quatre onglets : les dépenses et les plafonds, les connecteurs, les sites toujours autorisés, et les réglages (la langue et le serveur).
+« Administration », en bas à gauche, montre ce qui concerne tout le monde, en cinq onglets : les dépenses et les plafonds, les connecteurs, les sites toujours autorisés, l'apparence, et les réglages (la langue et le serveur).
 
 Dans `app/src` :
 
@@ -153,7 +153,7 @@ Dans `app/src` :
 - `components` : les morceaux d'écrans. Ils affichent ce qu'on leur donne, sans connaître ni l'API ni l'état
 - `state` : les données affichées. C'est le seul endroit qui appelle l'API, en arrière-plan
 - `shell.rs` : l'écran de démarrage, qui mène au formulaire de connexion ou à l'app
-- `theme.rs` : les couleurs, et `labels.rs` : comment les données sont dites
+- `theme` : les thèmes et l'apparence choisie, et `labels.rs` : comment les données sont dites
 - `i18n.rs` et `i18n/<langue>/app.ftl` : les textes, voir ci-dessous
 
 ### Textes et traductions
@@ -167,6 +167,26 @@ Aucun texte visible n'est écrit dans le code. Tous sont dans `app/i18n/<langue>
 Le code ne compile pas si un texte n'existe pas ou s'il lui manque une valeur. Les tests échouent si une langue est incomplète, si un texte ne sert plus, ou si un texte est resté dans le code.
 
 L'app suit la langue du système, sauf si une autre est choisie dans Administration. Les plugins ont leurs propres textes, dans `plugins/i18n` : le serveur les envoie dans toutes les langues et l'app choisit. Sur Telegram, le bot suit la langue de Telegram.
+
+### Apparence
+
+Le thème, la police, sa taille et la couleur d'accent se choisissent dans Administration et s'appliquent aussitôt. Ils sont propres à chaque ordinateur, dans `appearance.json`, à côté de la langue (sur macOS, `~/Library/Application Support/le-collegue`) :
+
+```json
+{
+  "version": 1,
+  "theme": "catppuccin_mocha",
+  "font": { "family": "Inter", "size": 15 },
+  "colors": { "accent": "#7c3aed" }
+}
+```
+
+Toutes les clés sont facultatives. Une valeur invalide est ignorée sans perdre les autres, et une clé inconnue est conservée. Si la police n'est pas installée, celle du système la remplace.
+
+- **Ajouter une clé** : lis-la dans `app/src/theme/appearance.rs`, avec sa valeur par défaut, puis applique-la dans `apply` (`app/src/theme/mod.rs`)
+- **Ajouter un thème** : ajoute-le à `ThemeId` dans `app/src/theme/themes.rs`. Les tests vérifient que ses textes sont assez contrastés
+
+Les thèmes Catppuccin viennent de [gpui-component](https://github.com/longbridge/gpui-component/tree/main/themes) (Apache 2.0).
 
 Pour ajouter un écran : un fichier dans `screens`, une variante dans `route.rs` et une ligne dans la fonction `open` de `app_view.rs`. Les boutons, champs et listes viennent de [gpui-component](https://gpui-kit.com).
 

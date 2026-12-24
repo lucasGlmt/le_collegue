@@ -484,3 +484,23 @@ project-reviewed = { $count ->
     [one] { $count } problème
    *[other] { $count } problèmes
 }
+
+## Apparence
+
+tab-appearance = Apparence
+theme = Thème
+theme-classic-dark = Classique sombre
+theme-classic-white = Classique clair
+theme-catppuccin-latte = Catppuccin Latte
+theme-catppuccin-frappe = Catppuccin Frappé
+theme-catppuccin-macchiato = Catppuccin Macchiato
+theme-catppuccin-mocha = Catppuccin Mocha
+font = Police
+font-system = Police du système
+font-missing = { $name } n'est pas installée.
+font-smaller = Réduire le texte
+font-larger = Agrandir le texte
+search = Rechercher
+accent = Couleur d'accent
+reset = Rétablir
+appearance-unsaved = L'apparence n'a pas pu être enregistrée. Elle devra être choisie au prochain lancement.

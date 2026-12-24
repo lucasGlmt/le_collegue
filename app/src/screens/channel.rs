@@ -626,7 +626,7 @@ impl ChannelScreen {
                 .border_1()
                 .border_color(cx.theme().warning)
                 .rounded(px(10.0))
-                .bg(colors::colleague_message())
+                .bg(colors::colleague_message(cx))
                 .child(title)
                 .child(
                     div()
@@ -691,7 +691,7 @@ impl ChannelScreen {
                     .rounded(px(12.0))
                     .border_1()
                     .border_color(if is_focused { theme.ring } else { theme.input })
-                    .bg(colors::field())
+                    .bg(colors::field(cx))
                     .child(
                         div()
                             .debug_selector(|| "draft".into())

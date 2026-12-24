@@ -481,3 +481,23 @@ project-reviewed = { $count ->
     [one] { $count } problem
    *[other] { $count } problems
 }
+
+## Appearance
+
+tab-appearance = Appearance
+theme = Theme
+theme-classic-dark = Classic dark
+theme-classic-white = Classic light
+theme-catppuccin-latte = Catppuccin Latte
+theme-catppuccin-frappe = Catppuccin Frappé
+theme-catppuccin-macchiato = Catppuccin Macchiato
+theme-catppuccin-mocha = Catppuccin Mocha
+font = Font
+font-system = System font
+font-missing = { $name } is not installed.
+font-smaller = Smaller text
+font-larger = Larger text
+search = Search
+accent = Accent color
+reset = Reset
+appearance-unsaved = The appearance could not be saved. You will have to choose it again next time.

@@ -192,7 +192,7 @@ impl MemoryDialog {
             .rounded(px(10.0))
             .border_1()
             .border_color(theme.border)
-            .bg(colors::colleague_message())
+            .bg(colors::colleague_message(cx))
             .child(
                 v_flex()
                     .flex_1()
