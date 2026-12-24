@@ -4,8 +4,10 @@ use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
+use crate::review::{Dossier, ReviewDecision};
 use crate::{
-    BoxError, Channel, Colleague, Entry, Memory, Mission, SignalInfo, SkillInfo, Sprint, State,
+    BoxError, Channel, Colleague, Entry, Memory, Mission, OpenProject, Project, SignalInfo,
+    SkillInfo, Sprint, State,
 };
 
 /// Chooses what an agent does next, typically by asking an LLM.
@@ -20,11 +22,25 @@ pub trait Brain: Send {
     ///
     /// Any failure. The engine logs it and retries at a later wake-up.
     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError>;
+
+    /// Reviews the work of an agent, as someone who knows nothing but the dossier.
+    /// Called again after each [reading](ReviewDecision::Read).
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is the case by default.
+    fn review(&mut self, _dossier: &Dossier<'_>) -> Result<ReviewDecision, BoxError> {
+        Err("this agent can't review anything".into())
+    }
 }
 
 impl<B: Brain + ?Sized> Brain for Box<B> {
     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
         (**self).decide(context)
+    }
+
+    fn review(&mut self, dossier: &Dossier<'_>) -> Result<ReviewDecision, BoxError> {
+        (**self).review(dossier)
     }
 }
 
@@ -69,6 +85,12 @@ pub struct Context<'a> {
     pub followed: &'a [String],
     /// The sprint that is running, if any.
     pub sprint: Option<&'a Sprint>,
+    /// The projects of all colleagues, the latest active first.
+    pub projects: &'a [Project],
+    /// The one that the agent works on, if any.
+    pub project: Option<&'a OpenProject>,
+    /// How many times it can still ask for a review.
+    pub reviews_left: usize,
     /// Shortest sleep allowed: a shorter one is extended.
     pub min_sleep: Duration,
 }
@@ -126,6 +148,21 @@ pub enum Decision {
     FinishStep,
     /// Give up the sprint.
     StopSprint,
+    /// Work on a project from now on. It is created if none has this name.
+    OpenProject {
+        /// Its name.
+        name: String,
+    },
+    /// Explain something to those who work on the project.
+    NoteProject {
+        /// What to tell them.
+        text: String,
+    },
+    /// Have files reviewed by someone who did not make them.
+    RequestReview {
+        /// Their paths.
+        files: Vec<String>,
+    },
     /// The objective is reached: end the mission.
     Complete {
         /// What was achieved.

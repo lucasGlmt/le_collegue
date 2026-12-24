@@ -667,6 +667,12 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
         | Event::Slept { .. }
         | Event::Idled
         | Event::Followed { .. }
+        | Event::ProjectOpened { .. }
+        | Event::ProjectNoted { .. }
+        | Event::ReviewStarted { .. }
+        | Event::ReviewerRead { .. }
+        | Event::Reviewed { .. }
+        | Event::ReviewStopped { .. }
         | Event::Signaled { .. } => None,
         Event::SkillSucceeded { .. }
         | Event::SkillFailed { .. }

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
-    Author, Channel, Colleague, Entry, Event, Memory, Mission, MissionStatus, Report, Snapshot,
-    Sprint, State,
+    Author, Channel, Colleague, Entry, Event, Memory, Mission, MissionStatus, Project, Report,
+    Snapshot, Sprint, State, project::Action,
 };
 use rusqlite::Connection;
 use store::{Expense, GeneralMessage, Spending, Store, StoreError};
@@ -239,8 +239,10 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v8, expected);
     let v9 = check_fixture(include_str!("fixtures/v9.sql"), new_events.clone());
     assert_eq!(v9, expected);
-    let v10 = check_fixture(include_str!("fixtures/v10.sql"), new_events);
+    let v10 = check_fixture(include_str!("fixtures/v10.sql"), new_events.clone());
     assert_eq!(v10, expected);
+    let v11 = check_fixture(include_str!("fixtures/v11.sql"), new_events);
+    assert_eq!(v11, expected);
 }
 
 #[test]
@@ -686,4 +688,78 @@ fn running_sprint_is_listed_but_never_unread() {
         .save(&Snapshot::new(conversation, State::Idle, vec![reported]))
         .unwrap();
     assert!(store.unread().unwrap().is_empty());
+}
+
+#[test]
+fn history_of_a_project_is_shared_and_outlives_colleagues() {
+    let (_database, mut store, mission) = setup();
+    let ada = mission.colleague_id().unwrap();
+    let project = Project::new("Report").unwrap();
+    let entry = |seconds, event| Entry {
+        at: at(seconds, 0),
+        event,
+    };
+    let opened = |seconds| {
+        let project = project.clone();
+        entry(seconds, Event::ProjectOpened { project })
+    };
+    let noted = |seconds, text: &str| entry(seconds, Event::ProjectNoted { text: text.into() });
+    let save = |store: &mut Store, mission: &Mission, journal: &[Entry]| {
+        let snapshot = Snapshot::new(mission.clone(), State::Ready, journal.to_vec());
+        store.save(&snapshot).unwrap();
+    };
+    let read = |store: &Store| -> Vec<_> {
+        let history = store.project_history(project.id, 0, 100).unwrap();
+        let named = history.into_iter();
+        named
+            .map(|line| (line.author.map(|author| author.name), line.action))
+            .collect()
+    };
+
+    let mut journal = vec![slept(1), opened(2)];
+    save(&mut store, &mission, &journal);
+    journal.push(noted(3, "in euros"));
+    // Saving twice adds nothing.
+    save(&mut store, &mission, &journal);
+    save(&mut store, &mission, &journal);
+
+    // In a conversation, which is deleted with its colleague.
+    let zoe = Colleague::new("Zoé").unwrap();
+    store.save_colleague(&zoe).unwrap();
+    let chat = Mission::conversation(zoe.id(), "Help").unwrap();
+    save(&mut store, &chat, &[opened(4), noted(5, "read")]);
+    assert!(store.delete_colleague(zoe.id()).unwrap());
+
+    let request = Action::Requested {
+        text: "Sort the inbox".into(),
+    };
+    let note = |text: &str| Action::Noted { text: text.into() };
+    let (ada_name, zoe_name) = (Some("Ada".to_owned()), Some("Zoé".to_owned()));
+    let expected = [
+        (None, request),
+        (ada_name.clone(), Action::Joined),
+        (ada_name, note("in euros")),
+        (zoe_name.clone(), Action::Joined),
+        (zoe_name, note("read")),
+    ];
+    assert_eq!(read(&store), expected);
+
+    let overview = store.project(project.id).unwrap().unwrap();
+    assert_eq!(overview.created_at, at(2, 0));
+    assert_eq!((overview.updated_at, overview.history_len), (at(5, 0), 5));
+    assert_eq!(store.projects().unwrap(), [overview]);
+    let open = |latest| store.open_project(project.id, latest).unwrap().unwrap();
+    assert_eq!((open(2).omitted, open(2).history.len()), (2, 3));
+    assert_eq!((open(9).omitted, open(9).history.len()), (0, 5));
+    assert_eq!(open(2).history[2].action, note("read"));
+
+    // Those who still work on it are not disturbed, and it does not come back.
+    assert!(store.delete_project(project.id).unwrap());
+    assert!(!store.delete_project(project.id).unwrap());
+    journal.push(noted(6, "late"));
+    save(&mut store, &mission, &journal);
+    assert_eq!(store.mission(mission.id()).unwrap().unwrap().journal_len, 4);
+    assert!(store.projects().unwrap().is_empty());
+    assert_eq!(store.project(project.id).unwrap(), None);
+    assert_eq!(mission.colleague_id(), Some(ada));
 }

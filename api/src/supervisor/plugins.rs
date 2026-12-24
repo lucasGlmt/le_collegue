@@ -646,7 +646,7 @@ impl Runner {
                     self.relay(messenger, id);
                     continue;
                 }
-                Ok(Update::Everything) => continue,
+                Ok(Update::Everything | Update::Project { .. }) => continue,
                 Err(RecvError::Lagged(_)) => {
                     let followed: Vec<_> = lock(&self.followed).keys().copied().collect();
                     followed

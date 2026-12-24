@@ -1,4 +1,4 @@
-//! Stores colleagues, missions, their journal and their notes in a SQLite database.
+//! Stores colleagues, missions, their journal, their notes and projects in a SQLite database.
 //!
 //! ```no_run
 //! use engine::Engine;
@@ -35,6 +35,7 @@
 
 mod migrations;
 mod plugins;
+mod projects;
 mod sites;
 mod spending;
 
@@ -49,6 +50,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use projects::ProjectOverview;
 pub use spending::{Expense, Spending};
 
 /// Errors returned by a [`Store`].
@@ -294,6 +296,8 @@ impl Store {
                 ],
             )?;
         }
+
+        projects::save(&transaction, mission, snapshot.journal(), stored)?;
 
         if notes(&transaction, &id)? != *snapshot.memory() {
             transaction.execute("DELETE FROM notes WHERE mission_id = ?1", [&id])?;

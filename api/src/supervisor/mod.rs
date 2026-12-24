@@ -3,6 +3,7 @@
 mod action;
 mod missions;
 mod plugins;
+mod projects;
 mod signals;
 mod sites;
 mod spending;
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use engine::review::Document;
 use engine::{
     BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State, Watch,
@@ -81,6 +83,15 @@ pub trait AgentFactory: Send + Sync {
         Err("there is no workspace".into())
     }
 
+    /// A file of the workspace, for those who review it.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be shown.
+    fn document(&self, _path: &str) -> Result<Document, BoxError> {
+        Err("there is no workspace".into())
+    }
+
     /// Describes how agents are set up, to the human. Without a price, what they
     /// spend can't be limited.
     fn setup(&self) -> Setup {
@@ -97,6 +108,9 @@ pub enum SupervisorError {
     /// No mission has this id.
     #[error("mission {0} does not exist")]
     UnknownMission(Uuid),
+    /// No project has this id.
+    #[error("project {0} does not exist")]
+    UnknownProject(Uuid),
     /// The colleague is invalid.
     #[error(transparent)]
     Colleague(#[from] ColleagueError),
@@ -185,7 +199,7 @@ pub struct Supervisor {
     /// Given to the skills that act on missions.
     itself: Weak<Self>,
     store: Arc<Mutex<Store>>,
-    factory: Box<dyn AgentFactory>,
+    factory: Arc<dyn AgentFactory>,
     workers: Arc<Mutex<HashMap<Uuid, Worker>>>,
     plugins: Plugins,
     /// Held while missions are given to colleagues or these deleted, so that no
@@ -214,7 +228,7 @@ impl Supervisor {
             itself: itself.clone(),
             store: Arc::new(Mutex::new(store)),
             plugins: Plugins::new(factory.plugins()),
-            factory: Box::new(factory),
+            factory: Arc::new(factory),
             workers: Arc::default(),
             assigning: Mutex::default(),
             watching: Mutex::default(),
@@ -700,6 +714,12 @@ impl Supervisor {
         let mut engine = Engine::restore(snapshot, brain)
             .with_signals(move || itself.upgrade().map_or_else(Vec::new, |s| s.signals()))
             .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
+        let (projects, project) = projects::readers(&self.store);
+        engine = engine.with_projects(projects, project);
+        let factory = Arc::clone(&self.factory);
+        engine = engine.with_reviews(projects::history(&self.store), move |path| {
+            factory.document(path)
+        });
         if let Some(colleague) = colleague {
             engine.introduce(colleague);
         }
@@ -741,6 +761,7 @@ impl Supervisor {
         let workers = Arc::downgrade(&self.workers);
         let updates = lock(&self.updates).clone();
         let mut known = engine.journal().len();
+        let mut project = engine.project();
         let worker = Worker::spawn(engine, move |engine| {
             lock(&store).save(&engine.snapshot())?;
 
@@ -759,6 +780,14 @@ impl Supervisor {
             if let Some(updates) = &updates {
                 // They fail when nobody listens.
                 let _ = updates.send(Update::Mission { id });
+                // The one it leaves may have changed too.
+                let previous = std::mem::replace(&mut project, engine.project());
+                let left = previous.filter(|previous| project != Some(*previous));
+                if !new.is_empty() {
+                    for id in left.into_iter().chain(project) {
+                        let _ = updates.send(Update::Project { id });
+                    }
+                }
                 if new.iter().any(is_general) {
                     let _ = updates.send(Update::General);
                 }

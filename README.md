@@ -203,6 +203,22 @@ Les agents peuvent lister, lire et créer des fichiers dans ce dossier, et en ti
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.
 
+### Projets
+
+Un travail qui aboutit à un document, ou que plusieurs collègues se partagent, appartient à un projet. Le collègue l'ouvre lui-même, ou reprend celui qui existe déjà. Un projet a un historique : qui a fait quoi, et quand. Il est déduit des actions réelles, donc un collègue ne peut pas l'embellir : seules ses notes (`noted`) sont son avis.
+
+- Tous les collègues qui travaillent sur le projet voient cet historique, avec tes demandes mot pour mot.
+- Dans une conversation, le projet se referme dès que le collègue attend ton message : la suite n'y entre que s'il le rouvre.
+- L'historique reste quand un collègue est supprimé. Supprimer un projet efface son historique, pas ses fichiers.
+
+`GET /v1/projects` les liste, `GET /v1/projects/{id}/history` lit un historique et `DELETE /v1/projects/{id}` supprime un projet.
+
+### Relecture
+
+Avant de rendre un document, un collègue le fait relire par quelqu'un qui ne l'a pas fait. Le relecteur reçoit tes demandes, le document (texte et images des six premières pages) et les données qui ont servi. Il ne voit ni les messages, ni les notes, ni le brouillon de l'auteur. Il ne peut que lire, jamais modifier.
+
+L'auteur corrige ce qui est faux, puis demande une seconde relecture. Il n'y en a jamais plus de deux de suite : ce qui reste douteux t'est signalé. Le journal garde ce que le relecteur a comparé. Une relecture demande de un à sept appels au modèle, plus chers à cause des images. Si le modèle ne sait pas lire d'images, seul le texte est relu.
+
 ### Documents
 
 Tes collègues écrivent des documents [Typst](https://typst.app) et en font des PDF : « prépare le bilan du trimestre en PDF à partir de `modeles/rapport.typ` ». Le PDF arrive dans la conversation. Un clic l'enregistre dans Téléchargements et l'ouvre. Sur Telegram, il est envoyé comme un document.

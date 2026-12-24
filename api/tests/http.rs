@@ -6,6 +6,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use common::{Database, Script, send_ask_complete, sleep};
+use engine::Decision;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use server::Secret;
@@ -314,6 +315,7 @@ async fn openapi_describes_all_routes() {
         [
             "delete /v1/colleagues/{id}",
             "delete /v1/plugins/{id}",
+            "delete /v1/projects/{id}",
             "delete /v1/sites/{domain}",
             "get /health",
             "get /v1/administration",
@@ -325,6 +327,9 @@ async fn openapi_describes_all_routes() {
             "get /v1/missions/{id}",
             "get /v1/missions/{id}/journal",
             "get /v1/missions/{id}/notes",
+            "get /v1/projects",
+            "get /v1/projects/{id}",
+            "get /v1/projects/{id}/history",
             "get /v1/updates",
             "post /v1/colleagues",
             "post /v1/colleagues/{id}/read",
@@ -463,4 +468,56 @@ async fn files_are_downloaded_but_never_shown_by_browsers() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(client.send(anonymous).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn projects_are_listed_read_by_pages_and_deleted() {
+    let client = Client::new(|context| match context.project {
+        None => Decision::OpenProject {
+            name: "Report".into(),
+        },
+        Some(_) => Decision::Complete {
+            summary: "done".into(),
+        },
+    });
+    assert_eq!(client.get("/v1/projects").await.1, json!([]));
+    client.activate(&client.create_mission().await).await;
+    let project = loop {
+        let (_, projects) = client.get("/v1/projects").await;
+        if projects[0]["history_len"] == 3 {
+            break projects[0].clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
+    assert_eq!(project["name"], "Report");
+    let path = format!("/v1/projects/{}", project["id"].as_str().unwrap());
+    assert_eq!(client.get(&path).await, (StatusCode::OK, project));
+
+    let (_, page) = client.get(&format!("{path}/history?limit=2")).await;
+    assert_eq!(page["next"], 2);
+    let first = &page["activities"][0];
+    assert_eq!(
+        (&first["position"], &first["author"]),
+        (&0.into(), &Value::Null)
+    );
+    assert_eq!(first["action"]["type"], "requested");
+    let (_, page) = client.get(&format!("{path}/history?from=2")).await;
+    assert_eq!(page["next"], Value::Null);
+    let last = &page["activities"][0];
+    assert_eq!(
+        (&last["position"], &last["author"]["name"]),
+        (&2.into(), &"Ada".into())
+    );
+    let completed = json!({ "type": "completed", "summary": "done" });
+    assert_eq!(last["action"], completed);
+
+    let delete = || client.send(request(Method::DELETE, &path, ""));
+    assert_eq!(delete().await.0, StatusCode::NO_CONTENT);
+    let (status, error) = delete().await;
+    assert_eq!(
+        (status, &error["code"]),
+        (StatusCode::NOT_FOUND, &"unknown_project".into())
+    );
+    let (status, _) = client.get(&format!("{path}/history")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

@@ -334,6 +334,16 @@ signal = { $name ->
     [alert_resolved] alert over
    *[other] { $name }
 }
+event-project-opened = Project: { $name }
+event-project-noted = Note on the project
+event-review-started = Review in progress
+event-reviewer-read = Read by the reviewer
+event-reviewed = { $count ->
+    [0] Reviewed: no problem
+    [one] Reviewed: { $count } problem
+   *[other] Reviewed: { $count } problems
+}
+event-review-stopped = Review not done
 event-assigned = Assigned to { $name }
 event-unassigned = Left without a colleague
 event-redefined = New objective

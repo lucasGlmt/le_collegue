@@ -75,10 +75,25 @@ fn body(model: &str, request: &Request) -> Value {
         })
         .collect();
 
+    let input = match request.images.is_empty() {
+        true => json!(request.user),
+        false => {
+            let mut content = vec![json!({ "type": "input_text", "text": request.user })];
+            content.extend(request.images.iter().map(|image| {
+                json!({
+                    "type": "input_image",
+                    "image_url": http::data_url(image),
+                    "detail": "high",
+                })
+            }));
+            json!([{ "role": "user", "content": content }])
+        }
+    };
+
     json!({
         "model": model,
         "instructions": request.system,
-        "input": request.user,
+        "input": input,
         "tools": tools,
         "tool_choice": "required",
         "parallel_tool_calls": false,

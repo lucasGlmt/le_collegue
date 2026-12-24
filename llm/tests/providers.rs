@@ -218,6 +218,7 @@ fn error_status_is_reported_with_its_body() {
     let request = Request {
         system: String::new(),
         user: String::new(),
+        images: Vec::new(),
         tools: Vec::new(),
     };
 
@@ -240,6 +241,7 @@ fn unusable_answers_are_metered() {
     let request = Request {
         system: String::new(),
         user: String::new(),
+        images: Vec::new(),
         tools: Vec::new(),
     };
     let mut mistral = Mistral::new("test-key").with_base_url(url);
@@ -247,4 +249,31 @@ fn unusable_answers_are_metered() {
     server.join().unwrap();
     assert!(matches!(answer.call, Err(LlmError::InvalidResponse(_))));
     assert_eq!(answer.usage.input, 9);
+}
+
+#[test]
+fn images_are_sent_as_each_provider_expects() {
+    let sent = |provider: &dyn Fn(String) -> Box<dyn Llm>| {
+        let (url, server) = serve("400 Bad Request", String::new());
+        let request = Request {
+            system: String::new(),
+            user: "Look".into(),
+            images: vec![b"png".to_vec()],
+            tools: Vec::new(),
+        };
+        provider(url).call_tool(&request).unwrap_err();
+        server.join().unwrap().1
+    };
+    let url = "data:image/png;base64,cG5n";
+
+    let body = sent(&|url| Box::new(OpenAi::new("test-key").with_base_url(url)));
+    let content = &body["input"][0]["content"];
+    assert_eq!(content[0], json!({ "type": "input_text", "text": "Look" }));
+    assert_eq!(content[1]["image_url"], url);
+    let body = sent(&|url| Box::new(Mistral::new("test-key").with_base_url(url)));
+    let content = &body["messages"][1]["content"];
+    assert_eq!(content[1], json!({ "type": "image_url", "image_url": url }));
+    let body = sent(&|url| Box::new(Anthropic::new("test-key").with_base_url(url)));
+    let source = &body["messages"][0]["content"][1]["source"];
+    assert_eq!(source["data"], "cG5n");
 }

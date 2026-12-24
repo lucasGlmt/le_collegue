@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use engine::{BoxError, Brain, Mission, Skill, Watch};
+use engine::{BoxError, Brain, Mission, Skill, Watch, review::Document};
 use llm::LlmBrain;
 use plugins::{Calendar, Plugin, Prometheus, Telegram};
 use skills::files::Workspace;
@@ -75,6 +75,10 @@ impl AgentFactory for LlmFactory {
 
     fn file(&self, path: &str) -> Result<Vec<u8>, BoxError> {
         self.workspace.content(path)
+    }
+
+    fn document(&self, path: &str) -> Result<Document, BoxError> {
+        self.workspace.document(path)
     }
 
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {

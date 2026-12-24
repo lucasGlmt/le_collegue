@@ -1,4 +1,4 @@
-//! Turns [Typst](https://typst.app) documents into PDF files.
+//! Turns [Typst](https://typst.app) documents into PDF files, or into images to look at.
 //!
 //! Everything comes from the [`Files`] given: neither the network, nor the rest of the
 //! computer can be reached. A document that never ends is given up.
@@ -16,9 +16,11 @@ use std::time::{Duration, Instant};
 use typst::World;
 use typst::comemo;
 use typst::diag::{SourceDiagnostic, Warned};
+use typst::layout::{Abs, Frame, FrameItem};
 use typst::syntax::DiagSpan;
 use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
+use typst_render::RenderOptions;
 
 use world::Sources;
 
@@ -30,6 +32,12 @@ const PAUSE: Duration = Duration::from_millis(50);
 const STACK: usize = 64 * 1024 * 1024;
 /// Most problems told at once: the first ones often explain the others.
 const MAX_PROBLEMS: usize = 8;
+
+/// Size of images: small texts must stay readable, but each pixel is billed by the
+/// provider of the model that looks at them.
+const PIXELS_PER_POINT: f64 = 1.5;
+/// Distance between two texts of the same line, at most, in points.
+const SAME_LINE: f64 = 2.0;
 
 /// The fonts that are always there.
 pub const FONTS: [&str; 3] = [
@@ -62,13 +70,35 @@ pub struct Pdf {
     pub warnings: Vec<String>,
 }
 
+/// A document, as someone would see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// All it says, page after page.
+    pub text: String,
+    /// Its first pages, as PNG images.
+    pub pages: Vec<Vec<u8>>,
+    /// How many pages are not shown.
+    pub omitted: usize,
+}
+
 /// Makes a PDF from the document at this path.
 ///
 /// # Errors
 ///
 /// What to correct in the document, and where.
 pub fn pdf(files: Arc<dyn Files>, path: &str) -> Result<Pdf, String> {
-    within(TIMEOUT, files, path)
+    within(TIMEOUT, files, path, make)
+}
+
+/// Shows the document at this path: all its text, and images of the first pages.
+///
+/// # Errors
+///
+/// What to correct in the document, and where.
+pub fn preview(files: Arc<dyn Files>, path: &str, max_pages: usize) -> Result<Preview, String> {
+    within(TIMEOUT, files, path, move |sources| {
+        show(&compile(sources)?.0, max_pages)
+    })
 }
 
 /// Whether a document is being made. There is only one at a time: those that never end
@@ -96,7 +126,12 @@ impl Drop for Turn {
     }
 }
 
-fn within(timeout: Duration, files: Arc<dyn Files>, path: &str) -> Result<Pdf, String> {
+fn within<T: Send + 'static>(
+    timeout: Duration,
+    files: Arc<dyn Files>,
+    path: &str,
+    make: impl FnOnce(&Sources) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let until = Instant::now() + timeout;
     let Some(turn) = Turn::wait(until) else {
         return Err(
@@ -130,23 +165,72 @@ fn within(timeout: Duration, files: Arc<dyn Files>, path: &str) -> Result<Pdf, S
     })?
 }
 
-fn make(sources: &Sources) -> Result<Pdf, String> {
+/// Returns the document and its warnings.
+fn compile(sources: &Sources) -> Result<(PagedDocument, Vec<String>), String> {
     let Warned { output, warnings } = typst::compile::<PagedDocument>(sources);
-    let explain = |problems: &[SourceDiagnostic]| -> Vec<String> {
-        problems
-            .iter()
-            .take(MAX_PROBLEMS)
-            .map(|problem| describe(sources, problem))
-            .collect()
-    };
-    let document = output.map_err(|errors| explain(&errors).join("\n"))?;
+    let document = output.map_err(|errors| explain(sources, &errors).join("\n"))?;
+    Ok((document, explain(sources, &warnings)))
+}
+
+fn make(sources: &Sources) -> Result<Pdf, String> {
+    let (document, warnings) = compile(sources)?;
     let content = typst_pdf::pdf(&document, &PdfOptions::default())
-        .map_err(|errors| explain(&errors).join("\n"))?;
+        .map_err(|errors| explain(sources, &errors).join("\n"))?;
     Ok(Pdf {
         content,
         pages: document.pages().len(),
-        warnings: explain(&warnings),
+        warnings,
     })
+}
+
+fn show(document: &PagedDocument, max_pages: usize) -> Result<Preview, String> {
+    let options = RenderOptions {
+        pixel_per_pt: PIXELS_PER_POINT.into(),
+        ..RenderOptions::default()
+    };
+    let shown = document.pages().iter().take(max_pages);
+    let pages = shown
+        .map(|page| typst_render::render(page, &options).encode_png())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let texts: Vec<_> = document
+        .pages()
+        .iter()
+        .map(|page| {
+            let (mut text, mut line) = (String::new(), None);
+            write(&page.frame, Abs::zero(), &mut line, &mut text);
+            text
+        })
+        .collect();
+    Ok(Preview {
+        text: texts.join("\n\n"),
+        omitted: document.pages().len() - pages.len(),
+        pages,
+    })
+}
+
+/// Adds the texts of a frame placed at this height. `line` is the height of the last one.
+fn write(frame: &Frame, top: Abs, line: &mut Option<Abs>, text: &mut String) {
+    for (position, item) in frame.items() {
+        let height = top + position.y;
+        match item {
+            FrameItem::Group(group) => write(&group.frame, height, line, text),
+            FrameItem::Text(run) => {
+                if let Some(last) = *line {
+                    let is_same = (last - height).abs() <= Abs::pt(SAME_LINE);
+                    text.push(if is_same { ' ' } else { '\n' });
+                }
+                *line = Some(height);
+                text.push_str(&run.text);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn explain(sources: &Sources, problems: &[SourceDiagnostic]) -> Vec<String> {
+    let told = problems.iter().take(MAX_PROBLEMS);
+    told.map(|problem| describe(sources, problem)).collect()
 }
 
 /// Such as `report.typ:3:5: unknown variable: total (hint: …)`.
@@ -217,6 +301,15 @@ mod tests {
     }
 
     #[test]
+    fn a_document_is_shown_as_text_and_images() {
+        let text = "#table(columns: 2, [Tea], [*800*])\n#pagebreak()\nLast page";
+        let shown = preview(files([("a.typ", text)]), "a.typ", 1).unwrap();
+        assert_eq!(shown.text, "Tea 800\n\nLast page");
+        assert_eq!((shown.pages.len(), shown.omitted), (1, 1));
+        assert!(shown.pages[0].starts_with(b"\x89PNG"));
+    }
+
+    #[test]
     fn problems_say_where_they_are() {
         let error = |text| pdf(files([("a.typ", text)]), "a.typ").unwrap_err();
         assert!(error("Hi\n #total").starts_with("a.typ:2:3: unknown variable: total"));
@@ -243,10 +336,10 @@ mod tests {
         }
 
         let brief = Duration::from_millis(100);
-        let make = || within(brief, Arc::new(Slow), "a.typ").unwrap_err();
+        let try_it = || within(brief, Arc::new(Slow), "a.typ", make).unwrap_err();
         // The other tests also take turns.
-        while !make().contains("a loop that never ends") {}
-        assert!(make().contains("another document"));
+        while !try_it().contains("a loop that never ends") {}
+        assert!(try_it().contains("another document"));
         // It ended after all.
         assert_eq!(pdf(Arc::new(Slow), "a.typ").unwrap().pages, 1);
     }

@@ -3,9 +3,12 @@
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use engine::review::{Document, Dossier, Finding, ReviewDecision};
 use engine::{
-    Author, BoxError, Brain, Channel, Context, Decision, Engine, EngineError, Event, Limits,
-    MAX_MESSAGE, Mission, MissionStatus, SignalInfo, Skill, State, StepStatus,
+    Activity, Author as NoteAuthor, BoxError, Brain, Channel, Context, Decision, Engine,
+    EngineError, Event, Limits, MAX_MESSAGE, Mission, MissionStatus, OpenProject, Project,
+    SignalInfo, Skill, State, StepStatus,
+    project::{self, Action},
 };
 use uuid::Uuid;
 
@@ -418,7 +421,7 @@ fn agent_manages_its_own_notes_only() {
     assert_eq!(notes.len(), 1);
     assert_eq!(
         (notes[0].0, notes[0].1.author, notes[0].1.text.as_str()),
-        ("tone", Author::Human, "polite")
+        ("tone", NoteAuthor::Human, "polite")
     );
 }
 
@@ -822,4 +825,319 @@ fn step_without_sprint_is_a_failure() {
             Event::BrainFailed { .. }
         ));
     }
+}
+
+fn open(name: &str) -> Decision {
+    Decision::OpenProject { name: name.into() }
+}
+
+/// What is written in the history of the projects, without their ids.
+fn history(engine: &Engine) -> Vec<Action> {
+    let traces = project::trace(engine.mission(), engine.journal(), 0);
+    traces.into_iter().map(|trace| trace.action).collect()
+}
+
+fn requested(text: &str) -> Action {
+    Action::Requested { text: text.into() }
+}
+
+fn used(input: &str) -> Action {
+    Action::Used {
+        skill: "safe".into(),
+        input: input.into(),
+    }
+}
+
+#[test]
+fn history_tells_what_is_done_in_a_project_only() {
+    let mission = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
+    let report = Project::new("Report").unwrap();
+    let listed = report.clone();
+    let script = [
+        use_skill("safe", "before"),
+        open("Report"),
+        plan(&["Read", "Write"]),
+        use_skill("safe", "a.csv\nlong content"),
+        Decision::FinishStep,
+        use_skill("safe", "fail"),
+        Decision::NoteProject {
+            text: " In euros ".into(),
+        },
+        Decision::Wait,
+        use_skill("safe", "secret"),
+        Decision::Wait,
+        open("Report"),
+        Decision::Wait,
+    ];
+    let mut engine = Engine::new(mission, Script(script.into()))
+        .unwrap()
+        .with_skill(SAFE)
+        .unwrap()
+        .with_projects(
+            move || vec![listed.clone()],
+            move |_| {
+                Some(OpenProject {
+                    project: report.clone(),
+                    history: Vec::new(),
+                    omitted: 0,
+                })
+            },
+        );
+    let mut say = |text: &str| {
+        engine.say(at(0), Channel::Private, text).unwrap();
+        engine.tick(at(0));
+        (history(&engine), engine.project())
+    };
+
+    let steps = vec!["Read".to_owned(), "Write".to_owned()];
+    let first = [
+        requested("Make it"),
+        Action::Joined,
+        Action::Planned { steps },
+        used("a.csv …"),
+        Action::StepFinished {
+            title: "Read".into(),
+        },
+        Action::Failed {
+            skill: "safe".into(),
+            input: "fail".into(),
+            error: "echo failed".into(),
+        },
+        Action::Noted {
+            text: "In euros".into(),
+        },
+    ];
+    assert_eq!(say("Make it"), (first.to_vec(), None));
+    // What the human says next may be about something else.
+    assert_eq!(say("Something private"), (first.to_vec(), None));
+    let (last, _) = say("Change the title");
+    assert_eq!(last[..7], first);
+    assert_eq!(last[7..], [requested("Change the title")]);
+}
+
+#[test]
+fn known_projects_are_joined_whatever_the_case() {
+    let known = Project::new("Report").unwrap();
+    let listed = known.clone();
+    let mut engine = engine([open(" report "), open("Other")])
+        .with_projects(move || vec![listed.clone()], |_| None);
+    engine.tick(at(0));
+    let opened: Vec<_> = engine
+        .journal()
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            Event::ProjectOpened { project } => Some(project),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened[0], &known);
+    assert_eq!(opened[1].name, "Other");
+    // A mission stays in it when it sleeps.
+    assert_eq!(engine.project(), Some(opened[1].id));
+    // It has no human words: its objective tells what is asked.
+    assert_eq!(history(&engine)[0], requested("Test"));
+}
+
+#[test]
+fn projects_need_a_name_and_notes_need_a_project() {
+    let note = |text: &str| Decision::NoteProject { text: text.into() };
+    for decision in [open(" "), open("a\nb"), open(&"a".repeat(81)), note("lost")] {
+        let mut engine = engine([decision]);
+        assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(60) });
+        assert!(matches!(
+            engine.journal()[0].event,
+            Event::BrainFailed { .. }
+        ));
+    }
+}
+
+/// Knows the project "Report", where a.csv was read, and reviews with this script.
+struct Author(Vec<Decision>, Vec<Result<ReviewDecision, BoxError>>);
+
+impl Brain for Author {
+    fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+        match (self.0.is_empty(), context.reviews_left) {
+            (true, _) => Ok(Decision::Wait),
+            _ => Ok(self.0.remove(0)),
+        }
+    }
+
+    fn review(&mut self, dossier: &Dossier<'_>) -> Result<ReviewDecision, BoxError> {
+        assert_eq!(dossier.requests, ["Make it"]);
+        assert_eq!(dossier.documents[0].path, "a.pdf");
+        // Neither what the author made, nor what it wrote.
+        let sources: Vec<_> = dossier.sources.iter().map(|s| s.input.as_str()).collect();
+        assert_eq!(sources, ["a.csv"]);
+        assert_eq!(dossier.sources[0].content.as_deref(), Some("text"));
+        assert!(!format!("{dossier:?}").contains("secret"));
+        self.1.remove(0)
+    }
+}
+
+struct Look;
+
+impl Skill for Look {
+    fn name(&self) -> &str {
+        "look"
+    }
+
+    fn description(&self) -> &str {
+        "Reads."
+    }
+
+    fn requires_approval(&self) -> bool {
+        false
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, BoxError> {
+        Ok(format!("content of {input}"))
+    }
+}
+
+fn review(files: &[&str]) -> Decision {
+    Decision::RequestReview {
+        files: files.iter().map(|&path| path.into()).collect(),
+    }
+}
+
+fn conclude(problems: &[&str]) -> Result<ReviewDecision, BoxError> {
+    let findings = problems.iter().map(|&problem| Finding {
+        quote: "q".into(),
+        problem: problem.into(),
+        evidence: "e".into(),
+    });
+    Ok(ReviewDecision::Conclude {
+        checks: vec!["total".into()],
+        findings: findings.collect(),
+    })
+}
+
+fn read(skill: &str) -> Result<ReviewDecision, BoxError> {
+    Ok(ReviewDecision::Read {
+        skill: skill.into(),
+        input: "b.csv".into(),
+    })
+}
+
+/// Lets it work after a message, and returns what happened about reviews.
+fn reviewed(
+    decisions: Vec<Decision>,
+    reviews: Vec<Result<ReviewDecision, BoxError>>,
+) -> Vec<String> {
+    let mission = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
+    let project = Project::new("Report").unwrap();
+    let activity = |action| Activity {
+        at: at(0),
+        mission: mission.id(),
+        author: None,
+        action,
+    };
+    let look = |input: &str| Action::Used {
+        skill: "look".into(),
+        input: input.into(),
+    };
+    let history = vec![
+        activity(requested("Make it")),
+        activity(look("a.csv")),
+        activity(used("draft.typ …")),
+        activity(look("draft.typ")),
+        activity(Action::Noted {
+            text: "secret".into(),
+        }),
+        activity(look("a.pdf")),
+    ];
+    let open = OpenProject {
+        project,
+        history: history.clone(),
+        omitted: 0,
+    };
+    let mut script = vec![Decision::OpenProject {
+        name: "Report".into(),
+    }];
+    script.extend(decisions);
+    let mut engine = Engine::new(mission, Author(script, reviews))
+        .unwrap()
+        .with_skill(SAFE)
+        .unwrap()
+        .with_skill(Look)
+        .unwrap()
+        .with_projects(Vec::new, move |_| Some(open.clone()))
+        .with_reviews(
+            move |_| history.clone(),
+            |path| match path {
+                "lost.pdf" => Err("it does not exist".into()),
+                path => Ok(Document {
+                    path: path.into(),
+                    text: "text".into(),
+                    ..Document::default()
+                }),
+            },
+        );
+    engine.say(at(0), Channel::Private, "Make it").unwrap();
+    for minute in 0..5 {
+        engine.tick(at(minute * 60));
+    }
+    let events = engine.journal().iter().map(|entry| &entry.event);
+    events
+        .filter_map(|event| match event {
+            Event::ReviewStarted { files } => Some(format!("start {}", files.join(" "))),
+            Event::ReviewerRead { output, .. } => Some(format!("read {output}")),
+            Event::Reviewed { findings, .. } => Some(format!("found {}", findings.len())),
+            Event::ReviewStopped { reason } => Some(format!("stop {reason}")),
+            Event::BrainFailed { error } => Some(format!("failed {error}")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn reviewer_reads_then_tells_what_is_wrong() {
+    let events = reviewed(
+        vec![review(&[" a.pdf "]), review(&["a.pdf"]), review(&["a.pdf"])],
+        vec![
+            read("look"),
+            read("safe"),
+            conclude(&["false"]),
+            conclude(&[]),
+        ],
+    );
+    let expected = [
+        "start a.pdf",
+        "read content of b.csv",
+        "read error: unknown skill",
+        "found 1",
+        "start a.pdf",
+        "found 0",
+        // Not for ever.
+        "failed there were already 2 reviews",
+    ];
+    assert_eq!(events, expected);
+}
+
+#[test]
+fn reviews_that_cannot_be_done_do_not_block_the_author() {
+    assert_eq!(
+        reviewed(vec![review(&["lost.pdf"])], vec![]),
+        ["stop lost.pdf: it does not exist"]
+    );
+    let endless = (0..8).map(|_| read("look")).collect();
+    let events = reviewed(vec![review(&["a.pdf"])], endless);
+    assert_eq!(events.len(), 8);
+    assert!(events[7].starts_with("stop the reviewer read too much"));
+    let failing = (0..3).map(|_| Err("offline".into())).collect();
+    assert_eq!(
+        reviewed(vec![review(&["a.pdf"])], failing),
+        [
+            "start a.pdf",
+            "failed offline",
+            "failed offline",
+            "stop offline"
+        ]
+    );
+    let many = ["a.pdf"; 6];
+    assert_eq!(reviewed(vec![review(&many)], vec![]).len(), 1);
 }

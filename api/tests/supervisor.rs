@@ -9,7 +9,7 @@ use api::{Action, AgentFactory, Meter, MissionView, Supervisor, SupervisorError}
 use common::{COST, Database, eventually, send_ask_complete, sleep};
 use engine::{
     BoxError, Brain, Channel, Context, Decision, EngineError, Event, Mission, MissionError,
-    MissionStatus, News, Report, Skill, State, Watch,
+    MissionStatus, News, Report, Skill, State, Watch, project::Action as ProjectAction,
 };
 use protocol::{Cap, PluginStatus, Text, Update};
 use uuid::Uuid;
@@ -1797,4 +1797,79 @@ fn sprint_of_a_mission_is_followed_from_the_conversation() {
     assert_eq!(steps, [Some(0), Some(1), None]);
     // Only the question is.
     assert_eq!(supervisor.colleagues().unwrap()[0].unread, 1);
+}
+
+/// Opens the same project as others, notes how many of their activities it knows, then
+/// waits.
+fn work_together(context: &Context<'_>) -> Decision {
+    let known = context.project.map(|open| open.history.len());
+    match (context.journal.last().map(|entry| &entry.event), known) {
+        (Some(Event::ProjectOpened { .. }), Some(known)) => Decision::NoteProject {
+            text: format!("I see {known}"),
+        },
+        (Some(Event::ProjectNoted { .. } | Event::Idled), _) => Decision::Wait,
+        _ => Decision::OpenProject {
+            name: "Report".into(),
+        },
+    }
+}
+
+#[test]
+fn colleagues_share_the_history_of_a_project() {
+    let database = Database::new();
+    let supervisor = database.start(work_together);
+    let mut updates = supervisor.subscribe().unwrap();
+    let ask = |name: &str, text: &str| {
+        let view = supervisor.create_colleague(name, "").unwrap();
+        let id = view.conversation.overview.mission.id();
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        eventually(|| {
+            let journal = supervisor.journal(id, 0, 100).unwrap();
+            matches!(journal.last()?.event, Event::Idled).then_some(())
+        });
+    };
+    ask("Ada", "Start it");
+    ask("Zoé", "Go on");
+
+    let projects = supervisor.projects().unwrap();
+    assert_eq!(projects.len(), 1, "it is the same: {projects:?}");
+    let id = projects[0].project.id;
+    let history = supervisor.project_history(id, 0, 100).unwrap();
+    let lines: Vec<_> = history
+        .iter()
+        .map(|line| {
+            let author = line.author.as_ref().map(|author| author.name.as_str());
+            let text = match &line.action {
+                ProjectAction::Requested { text } | ProjectAction::Noted { text } => text.as_str(),
+                ProjectAction::Joined => "joined",
+                other => panic!("unexpected {other:?}"),
+            };
+            (author, text)
+        })
+        .collect();
+    let expected = [
+        (None, "Start it"),
+        (Some("Ada"), "joined"),
+        (Some("Ada"), "I see 2"),
+        (None, "Go on"),
+        (Some("Zoé"), "joined"),
+        (Some("Zoé"), "I see 5"),
+    ];
+    assert_eq!(lines, expected);
+    let received = std::iter::from_fn(|| updates.try_recv().ok());
+    assert!(
+        received
+            .into_iter()
+            .any(|update| update == Update::Project { id })
+    );
+
+    supervisor.delete_project(id).unwrap();
+    assert!(matches!(
+        supervisor.project_history(id, 0, 1),
+        Err(SupervisorError::UnknownProject(_))
+    ));
 }

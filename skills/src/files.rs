@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
-use engine::{BoxError, Skill};
+use engine::{BoxError, Skill, review::Document};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -34,6 +34,8 @@ const MAX_FILES: usize = 200;
 const MAX_SIZE: u64 = 1024 * 1024;
 /// Size of the biggest image, font or document, in bytes.
 const MAX_BINARY_SIZE: u64 = 20 * 1024 * 1024;
+/// Pages of a PDF shown as images.
+const MAX_PAGES: usize = 6;
 /// Where the fonts of documents are.
 const FONTS: &str = "fonts";
 
@@ -167,6 +169,41 @@ impl Workspace {
             return Err(format!("the file is too big (more than {max} MiB)").into());
         }
         Ok(bytes)
+    }
+
+    /// Shows a file to someone who reviews it: a text, or a PDF that an agent made.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be shown.
+    pub fn document(&self, path: &str) -> Result<Document, BoxError> {
+        let file = self.file(path)?;
+        let is_pdf = file.extension().is_some_and(|extension| extension == "pdf");
+        if !is_pdf {
+            let text = String::from_utf8(self.bytes(path, MAX_SIZE)?);
+            return Ok(Document {
+                path: readable(&file),
+                text: text.map_err(|_| "only texts and PDF files can be shown")?,
+                ..Document::default()
+            });
+        }
+
+        // Drawing a PDF needs its source: the one it was made from.
+        let made = self.directory.metadata(&file)?.modified()?;
+        let source = file.with_extension("typ");
+        let Ok(changed) = self.directory.metadata(&source) else {
+            return Err("only the PDF files made with create_pdf can be shown".into());
+        };
+        if changed.modified()? > made {
+            return Err("its document changed since: use create_pdf again".into());
+        }
+        let shown = typeset::preview(Arc::new(self.clone()), &readable(&source), MAX_PAGES)?;
+        Ok(Document {
+            path: readable(&file),
+            text: shown.text,
+            pages: shown.pages,
+            omitted: shown.omitted,
+        })
     }
 
     /// Makes a PDF next to a document, and tells the agent about it.
@@ -388,6 +425,10 @@ impl Skill for ListFiles {
         false
     }
 
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         self.0.list(input)
     }
@@ -408,6 +449,10 @@ impl Skill for ReadFile {
 
     fn requires_approval(&self) -> bool {
         false
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
@@ -587,6 +632,40 @@ mod tests {
         assert!(made.starts_with(b"%PDF-"));
         let workspace = Workspace::open(fixture.path("")).unwrap();
         assert_eq!(workspace.content("sales/t1.pdf").unwrap(), made);
+    }
+
+    #[test]
+    fn a_pdf_is_shown_as_it_was_made() {
+        let mut fixture = Fixture::new();
+        let workspace = Workspace::open(fixture.path("")).unwrap();
+        fixture.run("create_file", "a.typ\nTotal: 12").unwrap();
+        let shown = |path: &str| workspace.document(path);
+        assert!(shown("a.pdf").is_err());
+        fixture.run("create_pdf", "a.typ").unwrap();
+        let pdf = shown("./a.pdf").unwrap();
+        assert_eq!(
+            (pdf.path.as_str(), pdf.text.as_str()),
+            ("a.pdf", "Total: 12")
+        );
+        assert_eq!(pdf.pages.len(), 1);
+
+        fixture.run("replace_own_file", "a.typ\nTotal: 13").unwrap();
+        assert!(
+            shown("a.pdf")
+                .unwrap_err()
+                .to_string()
+                .contains("create_pdf again")
+        );
+        fixture.write("other.pdf", "%PDF-");
+        assert!(
+            shown("other.pdf")
+                .unwrap_err()
+                .to_string()
+                .contains("only the PDF")
+        );
+        let text = shown("a.typ").unwrap();
+        assert_eq!((text.text.as_str(), text.pages.len()), ("Total: 13", 0));
+        assert!(shown("../a.typ").is_err());
     }
 
     #[test]

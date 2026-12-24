@@ -12,6 +12,7 @@ mod general;
 mod health;
 mod missions;
 mod plugins;
+mod projects;
 mod sites;
 mod updates;
 
@@ -51,6 +52,7 @@ type Shared = Arc<Supervisor>;
         (name = "colleagues", description = "The agents themselves"),
         (name = "general", description = "The channel shared with all colleagues"),
         (name = "missions", description = "What agents are working on"),
+        (name = "projects", description = "What agents do together, and who did what"),
         (name = "files", description = "What agents work with and produce"),
         (name = "administration", description = "What agents cost, and how they are set up"),
         (name = "updates", description = "What changes, as it happens"),
@@ -86,6 +88,7 @@ fn private_routes() -> OpenApiRouter<Shared> {
         .nest("/v1/general", general::router())
         .nest("/v1/missions", missions::router())
         .nest("/v1/plugins", plugins::router())
+        .nest("/v1/projects", projects::router())
         .nest("/v1/sites", sites::router())
         .nest("/v1/updates", updates::router())
 }

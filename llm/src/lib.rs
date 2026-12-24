@@ -30,6 +30,7 @@ mod mistral;
 mod openai;
 mod price;
 mod provider;
+mod review;
 
 use serde_json::Value;
 use thiserror::Error;
@@ -65,6 +66,8 @@ pub struct Request {
     pub system: String,
     /// The current situation.
     pub user: String,
+    /// PNG images to look at, in order. Not all models can.
+    pub images: Vec<Vec<u8>>,
     /// The tools to choose from.
     pub tools: Vec<Tool>,
 }

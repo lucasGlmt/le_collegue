@@ -70,6 +70,7 @@ impl From<SupervisorError> for ApiError {
 
         let (status, code) = match &error {
             E::UnknownMission(_) => (StatusCode::NOT_FOUND, "unknown_mission"),
+            E::UnknownProject(_) => (StatusCode::NOT_FOUND, "unknown_project"),
             E::UnknownColleague(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_colleague"),
             E::Colleague(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_colleague"),
             E::Mission(MissionError::BlankObjective) => {

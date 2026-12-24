@@ -187,6 +187,20 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
             vec![error],
         ),
         Event::SprintChanged { sprint } => (self::sprint(sprint), vec![]),
+        Event::ProjectOpened { name, .. } => {
+            let title = tr!("event-project-opened", name = name.as_str());
+            (title, vec![])
+        }
+        Event::ProjectNoted { text } => (tr!("event-project-noted"), vec![text]),
+        Event::ReviewStarted { .. } => (tr!("event-review-started"), vec![]),
+        Event::ReviewerRead { input, output, .. } => {
+            (tr!("event-reviewer-read"), vec![input, output])
+        }
+        Event::Reviewed { findings, .. } => {
+            let title = tr!("event-reviewed", count = findings.len());
+            (title, findings.iter().map(|f| f.problem.as_str()).collect())
+        }
+        Event::ReviewStopped { reason } => (tr!("event-review-stopped"), vec![reason]),
         Event::BrainFailed { error } => (tr!("event-brain-failed"), vec![error]),
         Event::StepLimitReached => (tr!("event-step-limit"), vec![]),
         Event::OutOfBudget { until } => (out_of_budget(*until), vec![]),
