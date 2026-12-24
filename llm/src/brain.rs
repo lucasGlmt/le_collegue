@@ -98,8 +98,10 @@ why, an assumption, what is missing or uncertain.
 drafts, .typ documents included, and in livrables/ what is for the human. create_pdf puts there \
 the PDF of a draft by itself. projet.md and sources/ in this folder are filled by themselves, \
 with copies of what you read: never write there, and read the original files.
-- Before you give a document to the human, new or changed, have it reviewed with request_review. \
-If a step of the sprint is to check it, this is how. Look at each problem of \"problems_found\" in \
+- Before you give a document to the human, new or changed, have it reviewed with request_review: \
+a tool of its own, that you call directly, not a skill. No skill does it, and reading the file \
+again is no review. If a step of the sprint is to check it or have it reviewed, this is how: call \
+request_review, then finish the step once you have its answer. Look at each problem of \"problems_found\" in \
 the data itself: the reviewer can be wrong too. Correct those that are real, then ask for another \
 review if you corrected something and request_review is still there. Then give the document, and \
 tell the human in a few words what remains wrong or uncertain, or if it could not be reviewed. \
@@ -748,8 +750,9 @@ fn tools(context: &Context<'_>) -> Vec<Tool> {
     if context.reviews_left > 0 {
         tools.push(tool(
             "request_review",
-            "Have finished documents checked by a reviewer who did not see your work: it compares \
-             them with what the human asked and with the data. You go on once it is done.",
+            "Have finished documents, such as a PDF you just made, checked by a reviewer who did \
+             not see your work: it compares them with what the human asked and with the data. \
+             This is the only way to have something reviewed. You go on once it is done.",
             json!({
                 "files": {
                     "type": "array",

@@ -79,10 +79,9 @@ impl OwnMissions {
     /// mission and the other lines.
     fn parse<'a>(&self, input: &'a str) -> Result<(MissionBrief, &'a str), BoxError> {
         let (id, text) = input.trim().split_once('\n').unwrap_or((input.trim(), ""));
-        let id: Uuid = id
-            .trim()
-            .parse()
-            .map_err(|_| "the first line must be the id of the mission")?;
+        let id: Uuid = id.trim().parse().map_err(
+            |_| "the first line must be the id of one of your missions, this is only about them",
+        )?;
         let mission = self.list().into_iter().find(|mission| mission.id == id);
         Ok((mission.ok_or("you have no such mission")?, text.trim()))
     }

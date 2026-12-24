@@ -281,7 +281,7 @@ impl Workspace {
             .extension()
             .is_none_or(|extension| extension != "typ")
         {
-            return Err("the document must be a .typ file".into());
+            return Err("this only makes a PDF from a .typ document: it can't check, review nor send a file".into());
         }
         let source = readable(&source);
         let made = typeset::pdf(Arc::new(self.clone()), &source)?;
@@ -584,7 +584,7 @@ impl Skill for CreatePdf {
          in. Packages (@preview/...) can't be used. The fonts are Libertinus Serif, New Computer \
          Modern, DejaVu Sans Mono, and those in the directory \"fonts\". Use it again after each \
          correction: the PDF is replaced. If it fails, the output says what to correct and where. \
-         Then give the PDF to the human in a message."
+         The PDF still has to be checked before it is given to the human."
     }
 
     fn requires_approval(&self) -> bool {
@@ -758,6 +758,9 @@ mod tests {
         // Its author can check it too, as any other file.
         assert_eq!(fixture.run("read_file", "a.pdf").unwrap(), "Total: 12");
         assert_eq!(fixture.run("read_file", "a.pdf\n7").unwrap(), "12");
+        // Taken for a way to have it reviewed.
+        let error = fixture.run("create_pdf", "a.pdf").unwrap_err();
+        assert!(error.contains("can't check"), "{error}");
 
         fixture.run("replace_own_file", "a.typ\nTotal: 13").unwrap();
         assert!(
