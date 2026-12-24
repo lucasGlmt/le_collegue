@@ -99,6 +99,8 @@ pub struct OpenProject {
     pub project: Project,
     /// Path of the folder where its files go, if there is one.
     pub folder: Option<String>,
+    /// Paths of the files that the human gave to explain things.
+    pub resources: Vec<String>,
     /// How it started, then the end of its history.
     pub history: Vec<Activity>,
     /// How many activities are left out, after the first one.

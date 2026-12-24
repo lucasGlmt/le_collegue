@@ -1,0 +1,21 @@
+--- engine/src/colleague.rs
++++ replace Colleague::name -> &str with ""
+@@ -91,17 +91,17 @@
+ 
+     /// The colleague's unique id.
+     pub fn id(&self) -> Uuid {
+         self.id
+     }
+ 
+     /// The colleague's display name.
+     pub fn name(&self) -> &str {
+-        &self.name
++        "" /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     /// Its role and how to behave, whatever its missions. May be empty.
+     pub fn instructions(&self) -> &str {
+         &self.instructions
+     }
+ }
+ 

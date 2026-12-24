@@ -6,9 +6,10 @@
 //!   sources/      copies of what was read, made by the server
 //!   travail/      drafts
 //!   livrables/    what is for the human
+//!   ressources/   what the human gives, to explain things
 //! ```
 //!
-//! Agents can't write the first two: they tell what really happened.
+//! Agents can't write the first two, which tell what really happened, nor the last one.
 
 use std::path::{Path, PathBuf};
 
@@ -24,12 +25,21 @@ const SHEET: &str = "projet.md";
 const SOURCES: &str = "sources";
 const DRAFTS: &str = "travail";
 const DELIVERABLES: &str = "livrables";
+/// Where the human puts what colleagues must know.
+pub const RESOURCES: &str = "ressources";
+/// Most resources told to agents, and folders looked into to find them.
+const MAX_RESOURCES: usize = 100;
 /// Longest part of the name of a folder that comes from the one of the project.
 const MAX_SLUG: usize = 40;
 
-/// The path of the folder of a project. It never changes, and is not shared even if
-/// another project has nearly the same name.
-pub fn folder(project: &Project) -> String {
+/// The end of the name of the folder of a project, whatever the name of the latter.
+fn mark(project: &Project) -> String {
+    project.id.simple().to_string()[..8].to_owned()
+}
+
+/// The path of the folder of a project that has none yet. It is not shared even if another
+/// project has nearly the same name.
+fn new_folder(project: &Project) -> String {
     let mut slug = String::new();
     for character in project.name.to_lowercase().chars() {
         let plain = match character {
@@ -49,8 +59,12 @@ pub fn folder(project: &Project) -> String {
         }
     }
     slug.truncate(MAX_SLUG);
-    let id = project.id.simple().to_string();
-    format!("{PROJECTS}/{}-{}", slug.trim_end_matches('-'), &id[..8]).replace("/-", "/")
+    format!(
+        "{PROJECTS}/{}-{}",
+        slug.trim_end_matches('-'),
+        mark(project)
+    )
+    .replace("/-", "/")
 }
 
 /// The parts of a path in the folder of a project: this folder, the directory in it, and
@@ -67,8 +81,13 @@ fn parts(path: &Path) -> Option<(PathBuf, String, PathBuf)> {
     Some((folder, directory, names.as_path().into()))
 }
 
+/// Whether the human gave this file to a project.
+pub(crate) fn is_given(path: &Path) -> bool {
+    parts(path).is_some_and(|(_, directory, _)| directory == RESOURCES)
+}
+
 /// Whether only the server writes this file.
-pub(crate) fn is_reserved(path: &Path) -> bool {
+pub(crate) fn is_written(path: &Path) -> bool {
     parts(path).is_some_and(|(_, directory, _)| directory == SHEET || directory == SOURCES)
 }
 
@@ -91,6 +110,39 @@ pub(crate) fn draft_of(pdf: &Path) -> Option<PathBuf> {
 }
 
 impl Workspace {
+    /// The path of the folder of a project. It stays the same when the project is renamed:
+    /// agents and messages name its files.
+    pub fn project_folder(&self, project: &Project) -> String {
+        let mark = mark(project);
+        let known = self.directory.read_dir(PROJECTS).ok();
+        let mut names = known
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()));
+        let name = names.find(|name| name.rsplit('-').next() == Some(mark.as_str()));
+        name.map_or_else(|| new_folder(project), |name| format!("{PROJECTS}/{name}"))
+    }
+
+    /// The paths of what the human gave to a project, in the workspace.
+    pub fn resources(&self, folder: &str) -> Vec<String> {
+        let mut folders = vec![format!("{folder}/{RESOURCES}")];
+        let mut files = Vec::new();
+        let mut seen = 0;
+        while let Some(folder) = folders.pop().filter(|_| seen < MAX_RESOURCES) {
+            seen += 1;
+            // There may be none.
+            for entry in self.entries(&folder).unwrap_or_default() {
+                match entry.size {
+                    Some(_) => files.push(entry.path),
+                    None => folders.push(entry.path),
+                }
+            }
+        }
+        files.sort();
+        files.truncate(MAX_RESOURCES);
+        files
+    }
+
     /// Copies in the folder of a project a file that an agent just read, unless it is
     /// already there. The input is the one of the skill that reads files.
     ///
@@ -147,7 +199,7 @@ impl Workspace {
     ///
     /// Any error from the file system.
     pub fn delete_folder(&self, project: &Project) -> Result<(), BoxError> {
-        let path = self.file(&folder(project))?;
+        let path = self.file(&self.project_folder(project))?;
         match self.directory.remove_dir_all(path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
@@ -179,7 +231,7 @@ mod tests {
         let named = |name: &str| {
             let project = Project::new(name).unwrap();
             let id = project.id.simple().to_string();
-            folder(&project).replace(&id[..8], "id")
+            new_folder(&project).replace(&id[..8], "id")
         };
         assert_eq!(
             named("Synthèse : ventes T1 !"),
@@ -188,15 +240,7 @@ mod tests {
         assert_eq!(named("../日本"), "projets/id");
         assert!(named(&"long ".repeat(16)).len() < 60);
         let (one, other) = (Project::new("a").unwrap(), Project::new("A").unwrap());
-        assert_ne!(folder(&one), folder(&other));
-
-        // The number that tells apart those that had the same name leaves it as it was.
-        for name in ["Été !".to_owned(), "long ".repeat(15), "日本".to_owned()] {
-            let mut project = Project::new(&name).unwrap();
-            let before = folder(&project);
-            project.name.push_str(" ²");
-            assert_eq!(folder(&project), before);
-        }
+        assert_ne!(new_folder(&one), new_folder(&other));
     }
 
     #[test]
@@ -210,7 +254,7 @@ mod tests {
             result.map_err(|error| error.to_string())
         };
         let project = Project::new("Report").unwrap();
-        let folder = folder(&project);
+        let folder = workspace.project_folder(&project);
         fs::create_dir(root.join("sales")).unwrap();
         fs::write(root.join("sales/may.csv"), "Tea;800").unwrap();
 
@@ -246,8 +290,14 @@ mod tests {
         assert_eq!(workspace.document(&pdf).unwrap().text, "Total");
         assert_eq!(workspace.deliverables(&folder), ["livrables/a.pdf"]);
 
+        let renamed = Project {
+            name: "Sales".into(),
+            ..project.clone()
+        };
+        assert_eq!(workspace.project_folder(&renamed), folder);
+        workspace.delete_folder(&renamed).unwrap();
         workspace.delete_folder(&project).unwrap();
-        workspace.delete_folder(&project).unwrap();
+        assert_ne!(workspace.project_folder(&renamed), folder);
         assert!(!root.join(&folder).exists() && root.join("sales/may.csv").exists());
         fs::remove_dir_all(root).unwrap();
     }

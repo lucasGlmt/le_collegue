@@ -889,6 +889,7 @@ fn history_tells_what_is_done_in_a_project_only() {
                 Some(OpenProject {
                     project: report.clone(),
                     folder: None,
+                    resources: Vec::new(),
                     history: Vec::new(),
                     omitted: 0,
                 })
@@ -1110,6 +1111,7 @@ fn reviewed(
     let open = OpenProject {
         project,
         folder: None,
+        resources: Vec::new(),
         history: history.clone(),
         omitted: 0,
     };

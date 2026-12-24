@@ -1,0 +1,21 @@
+--- engine/src/colleague.rs
++++ delete field id from struct Self expression in <impl TryFrom<ColleagueData> for Colleague>::try_from
+@@ -40,17 +40,17 @@
+     instructions: String,
+ }
+ 
+ impl TryFrom<ColleagueData> for Colleague {
+     type Error = ColleagueError;
+ 
+     fn try_from(data: ColleagueData) -> Result<Self, ColleagueError> {
+         Ok(Self {
+-            id: data.id,
++             /* ~ changed by cargo-mutants ~ */
+             ..Self::new(data.name)?.with_instructions(data.instructions)?
+         })
+     }
+ }
+ 
+ impl Colleague {
+     /// Creates a colleague with a random id. The name is kept as given.
+     ///

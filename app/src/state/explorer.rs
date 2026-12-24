@@ -120,6 +120,11 @@ impl Explorer {
         self.refresh();
     }
 
+    /// The folder that is asked, which may not be known yet.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     pub fn known(&self) -> Option<&View> {
         self.known.as_ref()
     }

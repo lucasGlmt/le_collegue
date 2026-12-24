@@ -120,6 +120,14 @@ error-refused = { $code ->
     [unknown_file] Ce fichier n'existe plus, ou ne peut pas être lu.
     [unknown_folder] Ce dossier n'existe plus, ou ne peut pas être lu.
     [unknown_project] Ce projet n'existe plus.
+    [name_taken] Ce nom est déjà utilisé.
+    [invalid_project] Nom vide ou trop long (80 caractères au maximum).
+    [file_exists] Ce nom est déjà utilisé dans ce dossier.
+    [file_reserved] Cet élément est géré par le serveur.
+    [file_too_big] Fichier trop volumineux (20 Mo au maximum).
+    [invalid_file] Ce nom ne peut pas être utilisé.
+    [file_changed] Ce fichier a changé depuis son ouverture. Copiez votre texte, puis rouvrez-le.
+    [not_a_text] Ce fichier n'est pas un texte.
     [invalid_site] Ce site ne peut pas être autorisé.
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
     [invalid_account] Ce nom est déjà utilisé, ou trop long.
@@ -455,6 +463,30 @@ file-kind = Type
 file-owner = Responsable
 file-changed = Modifié
 file-size = Taille
+new-project = Nouveau projet
+new-folder = Nouveau dossier
+new-text = Nouveau document
+add-files = Ajouter des fichiers
+adding-files = Envoi…
+rename = Renommer
+rename-title = Renommer { $name }
+edit-text = Modifier
+name-with-slash = Un nom ne peut pas contenir / ni \.
+file-delete-help = La suppression est définitive.
+folder-delete-help = Le dossier et tout ce qu'il contient seront définitivement supprimés.
+project-delete-help = Son historique et tous ses fichiers seront définitivement supprimés.
+file-deleted = { $name } a été supprimé.
+files-added = { $count ->
+    [one] { $count } fichier ajouté
+   *[other] { $count } fichiers ajoutés
+}
+file-not-added = { $name } n'a pas été ajouté : { $reason }
+files-replace-question = { $count ->
+    [one] Remplacer { $name } ?
+   *[other] Remplacer { $count } fichiers ?
+}
+files-replace-help = Déjà dans ce dossier : { $names }. Leur contenu actuel sera perdu.
+files-replace = Remplacer
 changed-at = Modifié : { $when }
 date-format = %d/%m/%Y
 size-bytes = { $size } o

@@ -8,6 +8,7 @@ mod app_view;
 mod cap_form;
 mod colleague_form;
 mod components;
+mod file_form;
 mod i18n;
 mod labels;
 mod login_form;

@@ -7,9 +7,9 @@ use std::time::Duration;
 use jiff::Timestamp;
 use protocol::{
     AccountDetails, Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody,
-    Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage, Mission,
-    NewAccount, NewColleague, NewMessage, NewMission, Note, PluginTest, PluginValues, Project,
-    ReadMark, Text, ToolChoice, Update,
+    FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage,
+    Mission, NewAccount, NewColleague, NewMessage, NewMission, Note, PluginTest, PluginValues,
+    Project, ProjectName, ReadMark, Text, ToolChoice, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -375,6 +375,61 @@ impl Api for Http {
 
     fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error> {
         self.get(&format!("/projects/{id}/history?from={from}"))
+    }
+
+    fn create_project(&self, name: &str) -> Result<Project, Error> {
+        self.post("/projects", &ProjectName { name: name.into() })
+    }
+
+    fn rename_project(&self, id: Uuid, name: &str) -> Result<Project, Error> {
+        let name = ProjectName { name: name.into() };
+        self.put(&format!("/projects/{id}/name"), &name)
+    }
+
+    fn delete_project(&self, id: Uuid, with_files: bool) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(format!("{}/projects/{id}?files={with_files}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
+    }
+
+    fn save_file(&self, path: &str, content: &[u8], replace: bool) -> Result<(), Error> {
+        let request = self
+            .agent
+            .put(format!("{}/files", self.base))
+            .query("path", path)
+            .query("replace", replace.to_string())
+            .header("authorization", &self.authorization)
+            .content_type("application/octet-stream");
+        check(request.send(content)).map(drop)
+    }
+
+    fn create_folder(&self, path: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .put(format!("{}/workspace", self.base))
+            .query("path", path)
+            .header("authorization", &self.authorization);
+        check(request.send_empty()).map(drop)
+    }
+
+    fn move_file(&self, from: &str, to: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .post(format!("{}/files/move", self.base))
+            .header("authorization", &self.authorization);
+        let (from, to) = (from.into(), to.into());
+        check(request.send_json(FileMove { from, to })).map(drop)
+    }
+
+    fn delete_file(&self, path: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(format!("{}/files", self.base))
+            .query("path", path)
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
     }
 
     fn updates(&self) -> Result<Updates, Error> {

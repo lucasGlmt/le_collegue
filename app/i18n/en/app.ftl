@@ -117,6 +117,14 @@ error-refused = { $code ->
     [unknown_file] This file no longer exists, or cannot be read.
     [unknown_folder] This folder no longer exists, or can't be read.
     [unknown_project] This project no longer exists.
+    [name_taken] This name is already used.
+    [invalid_project] Empty name, or too long (80 characters at most).
+    [file_exists] This name is already used in this folder.
+    [file_reserved] This item is managed by the server.
+    [file_too_big] File too big (20 MB at most).
+    [invalid_file] This name cannot be used.
+    [file_changed] This file has changed since it was opened. Copy your text, then open it again.
+    [not_a_text] This file is not a text.
     [invalid_site] This site cannot be allowed.
     [unknown_plugin] This connector does not exist on the server.
     [invalid_account] This name is already used, or too long.
@@ -452,6 +460,30 @@ file-kind = Type
 file-owner = Owner
 file-changed = Modified
 file-size = Size
+new-project = New project
+new-folder = New folder
+new-text = New document
+add-files = Add files
+adding-files = Sending…
+rename = Rename
+rename-title = Rename { $name }
+edit-text = Edit
+name-with-slash = A name cannot contain / or \.
+file-delete-help = This cannot be undone.
+folder-delete-help = The folder and all it contains will be permanently deleted.
+project-delete-help = Its history and all its files will be permanently deleted.
+file-deleted = { $name } was deleted.
+files-added = { $count ->
+    [one] { $count } file added
+   *[other] { $count } files added
+}
+file-not-added = { $name } was not added: { $reason }
+files-replace-question = { $count ->
+    [one] Replace { $name }?
+   *[other] Replace { $count } files?
+}
+files-replace-help = Already in this folder: { $names }. Their current content will be lost.
+files-replace = Replace
 changed-at = Modified: { $when }
 date-format = %Y-%m-%d
 size-bytes = { $size } B

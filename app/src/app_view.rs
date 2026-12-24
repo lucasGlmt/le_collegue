@@ -862,6 +862,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_human_manages_projects_and_files(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1300.0), gpui::px(1600.0)));
+        click(cx, "workspace");
+        assert!(cx.debug_bounds("delete-folder").is_none());
+        click(cx, "new-project");
+        cx.simulate_input("Refonte de la carte");
+        click(cx, "save-file");
+        // Its name is taken: the dialog stays open.
+        assert_eq!(demo.projects().unwrap().len(), 2);
+        cx.simulate_input(" 2");
+        click(cx, "save-file");
+        let project = demo.projects().unwrap()[0].clone();
+        assert_eq!(project.name, "Refonte de la carte 2");
+
+        // It is open. What is dropped there explains it.
+        let given = std::env::temp_dir().join(format!("app-given-{}.md", std::process::id()));
+        std::fs::write(&given, "Blue").unwrap();
+        cx.executor().allow_parking();
+        let drop_file = |cx: &mut VisualTestContext| {
+            let position = cx.debug_bounds("files").unwrap().center();
+            cx.simulate_event(gpui::FileDropEvent::Entered {
+                position,
+                paths: gpui::ExternalPaths(std::iter::once(given.clone()).collect()),
+            });
+            cx.simulate_event(gpui::FileDropEvent::Submit { position });
+            cx.run_until_parked();
+        };
+        drop_file(cx);
+        let folder = format!("{}/ressources", project.folder.unwrap());
+        let names = || {
+            let entries = demo.folder(&folder).unwrap().entries.into_iter();
+            entries.map(|entry| entry.name).collect::<Vec<_>>()
+        };
+        let name = given.file_name().unwrap().to_str().unwrap();
+        assert_eq!(names(), [name]);
+
+        // The folder of resources is now shown. Nothing is replaced without asking.
+        std::fs::write(&given, "Red").unwrap();
+        drop_file(cx);
+        let path = format!("{folder}/{name}");
+        assert_eq!(demo.file(&path).unwrap(), b"Blue");
+        click(cx, "confirm");
+        assert_eq!(demo.file(&path).unwrap(), b"Red");
+        std::fs::remove_file(&given).unwrap();
+
+        click(cx, "edit-file-0");
+        cx.simulate_input("Dark ");
+        demo.save_file(&path, b"Green", true).unwrap();
+        click(cx, "save-file");
+        assert_eq!(demo.file(&path).unwrap(), b"Green");
+        click(cx, "cancel-file");
+        click(cx, "new-text");
+        cx.simulate_input("a");
+        click(cx, "save-file");
+        assert_eq!(names()[0], "a.md");
+        click(cx, "delete-file-0");
+        click(cx, "confirm");
+        assert_eq!(names(), [name]);
+
+        // The project itself.
+        click(cx, "path-1");
+        click(cx, "delete-folder");
+        click(cx, "confirm");
+        assert_eq!(demo.projects().unwrap().len(), 2);
+        assert!(cx.debug_bounds("project-1").is_some());
+    }
+
+    #[gpui::test]
     fn a_sprint_shows_that_a_colleague_is_busy(cx: &mut TestAppContext) {
         let (_, _, cx) = open_app(cx);
         assert!(cx.debug_bounds("busy").is_some());

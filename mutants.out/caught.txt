@@ -1,0 +1,3 @@
+engine/src/colleague.rs:94:9: replace Colleague::id -> Uuid with Default::default()
+engine/src/colleague.rs:99:9: replace Colleague::name -> &str with ""
+engine/src/colleague.rs:99:9: replace Colleague::name -> &str with "xyzzy"

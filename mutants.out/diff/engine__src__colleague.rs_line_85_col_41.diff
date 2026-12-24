@@ -1,0 +1,21 @@
+--- engine/src/colleague.rs
++++ replace > with == in Colleague::with_instructions
+@@ -77,17 +77,17 @@
+     /// # Errors
+     ///
+     /// Returns [`ColleagueError::InstructionsTooLong`].
+     pub fn with_instructions(
+         mut self,
+         instructions: impl Into<String>,
+     ) -> Result<Self, ColleagueError> {
+         let instructions = instructions.into();
+-        if instructions.chars().count() > MAX_INSTRUCTIONS {
++        if instructions.chars().count() == /* ~ changed by cargo-mutants ~ */ MAX_INSTRUCTIONS {
+             return Err(ColleagueError::InstructionsTooLong);
+         }
+         self.instructions = instructions;
+         Ok(self)
+     }
+ 
+     /// The colleague's unique id.
+     pub fn id(&self) -> Uuid {

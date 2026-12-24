@@ -150,6 +150,27 @@ pub trait Api: Send + Sync {
     /// A page of the history of a project, from the position `from`.
     fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error>;
 
+    /// Creates a project.
+    fn create_project(&self, name: &str) -> Result<Project, Error>;
+
+    /// Gives another name to a project.
+    fn rename_project(&self, id: Uuid, name: &str) -> Result<Project, Error>;
+
+    /// Deletes a project and its history, and its folder if `with_files`.
+    fn delete_project(&self, id: Uuid, with_files: bool) -> Result<(), Error>;
+
+    /// Saves a file. It replaces another one only if `replace`.
+    fn save_file(&self, path: &str, content: &[u8], replace: bool) -> Result<(), Error>;
+
+    /// Creates a folder.
+    fn create_folder(&self, path: &str) -> Result<(), Error>;
+
+    /// Moves or renames a file or a folder, without replacing anything.
+    fn move_file(&self, from: &str, to: &str) -> Result<(), Error>;
+
+    /// Deletes a file, or a folder with all it holds.
+    fn delete_file(&self, path: &str) -> Result<(), Error>;
+
     /// Watches what changes. The first update comes at once, then each one blocks
     /// until something changes. It ends when the API stops.
     fn updates(&self) -> Result<Updates, Error>;

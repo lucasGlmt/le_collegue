@@ -2340,6 +2340,90 @@ impl AgentFactory for Office {
     }
 }
 
+/// Joins the project that the human prepared, then tells what is explained there.
+fn learn(context: &Context<'_>) -> Decision {
+    match (
+        context.journal.last().map(|entry| &entry.event),
+        context.project,
+    ) {
+        (Some(Event::Idled), _) => Decision::Wait,
+        (Some(Event::AgentSaid { .. }), _) => Decision::Wait,
+        (_, None) => Decision::OpenProject {
+            name: "ventes".into(),
+        },
+        (Some(Event::SkillSucceeded { output, .. }), _) => Decision::Say {
+            text: output.clone(),
+            channel: Channel::Private,
+        },
+        (_, Some(open)) => Decision::UseSkill {
+            skill: "read_file".into(),
+            input: open.resources[0].clone(),
+        },
+    }
+}
+
+/// Its agents work on files, and only [`learn`].
+struct Library(Workspace);
+
+impl AgentFactory for Library {
+    fn workspace(&self) -> Option<Workspace> {
+        Some(self.0.clone())
+    }
+
+    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        struct Learner;
+        impl Brain for Learner {
+            fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+                Ok(learn(context))
+            }
+        }
+        Ok(Box::new(Learner))
+    }
+
+    fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
+        self.0.skills(mission.id())
+    }
+}
+
+#[test]
+fn colleagues_learn_from_what_the_human_gives_to_a_project() {
+    let database = Database::new();
+    let root = std::env::temp_dir().join(format!("api-test-{}", Uuid::new_v4()));
+    let workspace = Workspace::open(&root).unwrap();
+    let supervisor = Supervisor::start(database.store(), Library(workspace)).unwrap();
+    let (project, folder) = supervisor.create_project("Ventes").unwrap();
+    let folder = folder.unwrap();
+    let path = format!("{folder}/ressources/regles.md");
+    supervisor.save_file(&path, b"In euros", false).unwrap();
+    let sheet = || std::fs::read_to_string(root.join(&folder).join("projet.md")).unwrap();
+    assert_eq!(
+        sheet(),
+        "# Ventes\n\n## Ressources\n\n- ressources/regles.md\n"
+    );
+
+    let view = supervisor.create_colleague("Ada", "").unwrap();
+    let id = view.conversation.overview.mission.id();
+    let say = Action::Say {
+        text: "Go".into(),
+        channel: Channel::Private,
+    };
+    supervisor.act(id, say).unwrap();
+    let said = eventually(|| {
+        let journal = supervisor.journal(id, 0, 100).unwrap();
+        journal.into_iter().find_map(|entry| match entry.event {
+            Event::AgentSaid { text, .. } => Some(text),
+            _ => None,
+        })
+    });
+    assert_eq!(said, "In euros");
+    supervisor
+        .rename_project(project.project.id, "Sales")
+        .unwrap();
+    assert!(sheet().starts_with("# Sales\n"));
+    drop(supervisor);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn project_has_a_folder_with_its_sources_and_documents() {
     let database = Database::new();

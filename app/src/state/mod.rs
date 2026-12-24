@@ -2,6 +2,7 @@
 //! background so that the window never freezes.
 
 mod administration;
+mod changes;
 mod connection;
 mod explorer;
 mod files;
@@ -19,6 +20,7 @@ use protocol::{Action, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 pub use administration::Overview;
+pub use changes::{FileChange, Sent, change, join, name_of, read_text, send};
 pub use connection::{Connect, Credentials, connect, forget, load, save};
 pub use explorer::{Explorer, View};
 #[cfg(test)]

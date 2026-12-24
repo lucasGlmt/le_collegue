@@ -22,6 +22,7 @@ use engine::{
 };
 use protocol::{Setup, Update};
 use skills::files::Workspace;
+use skills::manage::ChangeError;
 use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -132,6 +133,9 @@ pub enum SupervisorError {
     /// This folder does not exist, or can't be read.
     #[error("can't read this folder: {0}")]
     UnknownFolder(#[source] BoxError),
+    /// The human can't change this file or this folder.
+    #[error("can't change this file: {0}")]
+    Change(#[from] ChangeError),
     /// The folder of a project can't be deleted.
     #[error("can't delete the files of the project: {0}")]
     Folder(#[source] BoxError),

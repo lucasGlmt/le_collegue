@@ -1,32 +1,42 @@
 //! The files of colleagues, as in an online drive.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, ExternalPaths, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit_assets::IconName;
-use protocol::{Folder, FolderEntry, Project};
+use protocol::{Folder, FolderEntry, Project, RESOURCES};
 
-use crate::components::{FileKind, FileOpener, error_alert, file_icon, timeline, top_bar};
+use crate::components::{
+    FileKind, FileOpener, confirm, error_alert, file_icon, timeline, toast, toast_error,
+    toast_warning, top_bar,
+};
+use crate::file_form::{Done, FileForm, Purpose};
 use crate::i18n::tr;
 use crate::labels;
 use crate::route::Navigate;
-use crate::state::{Explorer, Live, Missions, View};
+use crate::state::{
+    Explorer, FileChange, FileError, Live, Missions, Sent, View, change, join, name_of, read_text,
+    send,
+};
 use crate::theme::{self, Tint, scaled};
 
 const KIND_WIDTH: f32 = 130.0;
 const OWNER_WIDTH: f32 = 130.0;
 const DATE_WIDTH: f32 = 90.0;
 const SIZE_WIDTH: f32 = 80.0;
+const ACTIONS_WIDTH: f32 = 84.0;
 
 /// Two cards fit side by side in the narrowest window.
 const CARD_WIDTH: f32 = 250.0;
@@ -43,7 +53,44 @@ enum Section {
     History,
 }
 
+/// Who is in charge of a part of the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The human and the colleagues.
+    Free,
+    /// The server, which keeps there what colleagues read.
+    Written,
+    /// The folder of a project, or what the server says about it there.
+    Root,
+}
+
+impl Part {
+    /// Of a path in a folder, or of this folder itself.
+    fn of(folder: &Folder, path: &str) -> Self {
+        let root = folder.project.as_ref().and_then(|it| it.folder.as_deref());
+        let Some(rest) = root.and_then(|root| path.strip_prefix(root)) else {
+            return Self::Free;
+        };
+        match rest.split('/').nth(1) {
+            None | Some("projet.md") => Self::Root,
+            Some("sources") => Self::Written,
+            _ => Self::Free,
+        }
+    }
+}
+
+/// Where new files go: in a project, colleagues are told about its resources.
+fn target(folder: &Folder) -> String {
+    match (Part::of(folder, &folder.path), &folder.project) {
+        (Part::Root, Some(_)) => join(&folder.path, RESOURCES),
+        _ => folder.path.clone(),
+    }
+}
+
 pub struct WorkspaceScreen {
+    api: Arc<dyn Api>,
+    /// How many times files are being sent.
+    sending: usize,
     explorer: Entity<Explorer>,
     /// To name colleagues.
     missions: Entity<Missions>,
@@ -59,10 +106,12 @@ impl WorkspaceScreen {
         missions: Entity<Missions>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let explorer = cx.new(|cx| Explorer::new(api, live, cx));
+        let explorer = cx.new(|cx| Explorer::new(Arc::clone(&api), live, cx));
         cx.observe(&explorer, |_, _, cx| cx.notify()).detach();
         cx.observe(&missions, |_, _, cx| cx.notify()).detach();
         Self {
+            api,
+            sending: 0,
             explorer,
             missions,
             section: Section::Files,
@@ -72,6 +121,318 @@ impl WorkspaceScreen {
     fn open(&mut self, path: String, cx: &mut Context<Self>) {
         self.section = Section::Files;
         self.explorer.update(cx, |explorer, _| explorer.open(path));
+    }
+
+    /// Asks for a name or a text, then shows the result.
+    fn ask(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        let form = FileForm::open(Arc::clone(&self.api), purpose, window, cx);
+        cx.subscribe(&form, |this, _, done: &Done, cx| {
+            let shown = this.explorer.read(cx).path().to_owned();
+            let folder = done.folder.clone().or_else(|| match &done.change {
+                // Its parts are followed too.
+                FileChange::Move { from, to } => {
+                    let rest = shown.strip_prefix(from.as_str())?;
+                    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
+                }
+                _ => None,
+            });
+            this.explorer
+                .update(cx, |explorer, _| explorer.open(folder.unwrap_or(shown)));
+        })
+        .detach();
+    }
+
+    fn edit(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let text = read_text(&self.api, &path, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let text = text.await;
+            // Fails if the screen was closed.
+            let _ = this.update_in(cx, |this, window, cx| match text {
+                Ok(text) => this.ask(Purpose::EditText { path, text }, window, cx),
+                Err(error) => toast_error(&error, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Asks before deleting. `help` says what goes away.
+    fn delete(
+        &mut self,
+        name: String,
+        help: String,
+        deletion: FileChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let question = tr!("delete-question", name = name.as_str());
+        let on_confirm = move |window: &mut Window, cx: &mut App| {
+            let (name, deletion) = (name.clone(), deletion.clone());
+            // Fails if the screen was closed.
+            let _ = this.update(cx, |this, cx| {
+                this.delete_now(name, deletion, window, cx);
+            });
+        };
+        confirm(question, help, tr!("delete"), on_confirm, window, cx);
+    }
+
+    fn delete_now(
+        &mut self,
+        name: String,
+        deletion: FileChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let deleted = change(&self.api, deletion.clone(), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let deleted = deleted.await;
+            let _ = this.update_in(cx, |this, window, cx| match deleted {
+                Ok(_) => {
+                    toast(tr!("file-deleted", name = name.as_str()), window, cx);
+                    let shown = this.explorer.read(cx).path().to_owned();
+                    let folder = match &deletion {
+                        FileChange::DeleteProject { .. } => String::new(),
+                        FileChange::Delete { path } if *path == shown => {
+                            let parent = shown.rsplit_once('/');
+                            parent.map_or_else(String::new, |(parent, _)| parent.to_owned())
+                        }
+                        _ => shown,
+                    };
+                    this.explorer
+                        .update(cx, |explorer, _| explorer.open(folder));
+                }
+                Err(error) => toast_error(&error, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn choose_files(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // Otherwise the human gave up.
+            if let Ok(Ok(Some(files))) = chosen.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.send(files, folder, false, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn send(
+        &mut self,
+        files: Vec<PathBuf>,
+        folder: String,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sending += 1;
+        cx.notify();
+        let sent = send(&self.api, files, folder.clone(), replace, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.sending -= 1;
+                this.sent(sent, folder, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sent(&mut self, sent: Sent, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        if sent.saved > 0 {
+            toast(tr!("files-added", count = sent.saved), window, cx);
+            // Unless the human went elsewhere meanwhile.
+            let shown = self.explorer.read(cx).path().to_owned();
+            if folder.starts_with(&shown) {
+                let folder = folder.clone();
+                self.explorer
+                    .update(cx, |explorer, _| explorer.open(folder));
+            }
+        }
+        for (name, error) in &sent.failed {
+            let reason = match error {
+                FileError::Api(error) => labels::error(error),
+                FileError::Disk(error) => error.to_string(),
+            };
+            let text = tr!("file-not-added", name = name.as_str(), reason = reason);
+            toast_warning(text, window, cx);
+        }
+        if sent.taken.is_empty() {
+            return;
+        }
+        let names: Vec<_> = sent.taken.iter().map(|path| name_of(path)).collect();
+        let question = tr!(
+            "files-replace-question",
+            count = names.len(),
+            name = names[0].as_str()
+        );
+        let help = tr!("files-replace-help", names = names.join(", "));
+        let this = cx.weak_entity();
+        let replace = move |window: &mut Window, cx: &mut App| {
+            let (files, folder) = (sent.taken.clone(), folder.clone());
+            let _ = this.update(cx, |this, cx| this.send(files, folder, true, window, cx));
+        };
+        confirm(question, help, tr!("files-replace"), replace, window, cx);
+    }
+
+    /// What can be done in the folder that is shown.
+    fn actions(&self, folder: &Folder, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let button = |id: &'static str, icon: IconName, name: String| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip(name)
+        };
+        let part = Part::of(folder, &folder.path);
+        let target = target(folder);
+        let new_project = folder.path.is_empty().then(|| {
+            button("new-project", IconName::FolderKanban, tr!("new-project")).on_click(
+                cx.listener(|this, _, window, cx| this.ask(Purpose::NewProject, window, cx)),
+            )
+        });
+        let changes = match (part, &folder.project) {
+            (Part::Root, Some(project)) => {
+                let (id, name) = (project.id, project.name.clone());
+                let rename = Purpose::RenameProject {
+                    id,
+                    name: name.clone(),
+                };
+                let help = tr!("project-delete-help");
+                Some((rename, name, help, FileChange::DeleteProject { id }))
+            }
+            (Part::Free, _) if !folder.path.is_empty() => {
+                let path = folder.path.clone();
+                let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                let rename = Purpose::Rename { path: path.clone() };
+                let help = tr!("folder-delete-help");
+                Some((rename, name, help, FileChange::Delete { path }))
+            }
+            _ => None,
+        };
+        let changes = changes.map(|(purpose, name, help, deletion)| {
+            h_flex()
+                .gap_1()
+                .child(
+                    button("rename-folder", IconName::Pencil, tr!("rename")).on_click(cx.listener(
+                        move |this, _, window, cx| this.ask(purpose.clone(), window, cx),
+                    )),
+                )
+                .child(
+                    button("delete-folder", IconName::Trash, tr!("delete")).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            let (name, help) = (name.clone(), help.clone());
+                            this.delete(name, help, deletion.clone(), window, cx);
+                        },
+                    )),
+                )
+        });
+        let additions = (part != Part::Written).then(|| {
+            let parent = folder.path.clone();
+            let texts = target.clone();
+            h_flex()
+                .gap_1()
+                .child(
+                    button("new-folder", IconName::FolderPlus, tr!("new-folder")).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            let parent = parent.clone();
+                            this.ask(Purpose::NewFolder { parent }, window, cx);
+                        }),
+                    ),
+                )
+                .child(
+                    button("new-text", IconName::FilePlus, tr!("new-text")).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            let folder = texts.clone();
+                            this.ask(Purpose::NewText { folder }, window, cx);
+                        },
+                    )),
+                )
+                .child(
+                    Button::new("add-files")
+                        .debug_selector(|| "add-files".into())
+                        .ml_2()
+                        .small()
+                        .primary()
+                        .icon(IconName::Upload)
+                        .label(match self.sending {
+                            0 => tr!("add-files"),
+                            _ => tr!("adding-files"),
+                        })
+                        .disabled(self.sending > 0)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose_files(target.clone(), window, cx);
+                        })),
+                )
+        });
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .children(changes)
+            .children(new_project)
+            .children(additions)
+    }
+
+    /// What can be done with a file, on its line.
+    fn file_actions(
+        index: usize,
+        entry: &FolderEntry,
+        part: Part,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let button = |id: &'static str, icon: IconName, name: String| {
+            Button::new((id, index))
+                .debug_selector(move || format!("{id}-{index}"))
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .tooltip(name)
+        };
+        let path = entry.path.clone();
+        let edit = (part == Part::Free && FileKind::of(&entry.name).is_text()).then(|| {
+            let path = path.clone();
+            button("edit-file", IconName::SquarePen, tr!("edit-text")).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.edit(path.clone(), window, cx);
+                },
+            ))
+        });
+        let rename = (part == Part::Free).then(|| {
+            let path = path.clone();
+            button("rename-file", IconName::Pencil, tr!("rename")).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.ask(Purpose::Rename { path: path.clone() }, window, cx);
+                },
+            ))
+        });
+        let name = entry.name.clone();
+        let delete = (part != Part::Root).then(|| {
+            button("delete-file", IconName::Trash, tr!("delete")).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let deletion = FileChange::Delete { path: path.clone() };
+                    let help = tr!("file-delete-help");
+                    this.delete(name.clone(), help, deletion, window, cx);
+                },
+            ))
+        });
+        h_flex()
+            .justify_end()
+            .children(edit)
+            .children(rename)
+            .children(delete)
     }
 
     /// Where this folder is, to go back up.
@@ -227,6 +588,7 @@ impl WorkspaceScreen {
         let (icon, color) = match entry.name.as_str() {
             "sources" if in_project => (IconName::FolderInput, theme::tint(Tint::Orange, cx)),
             "travail" if in_project => (IconName::FolderPen, theme::tint(Tint::Teal, cx)),
+            RESOURCES if in_project => (IconName::FolderHeart, theme::tint(Tint::Purple, cx)),
             "livrables" if in_project => (IconName::FolderCheck, theme::tint(Tint::Green, cx)),
             _ => (IconName::Folder, muted),
         };
@@ -270,6 +632,7 @@ impl WorkspaceScreen {
         &self,
         index: usize,
         entry: &FolderEntry,
+        part: Part,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -293,6 +656,7 @@ impl WorkspaceScreen {
             div().children(self.owner(entry, cx)),
             labels::when(entry.modified_at),
             entry.size.map(labels::size).unwrap_or_default(),
+            div().child(Self::file_actions(index, entry, part, cx)),
         )
         .id(("file", index))
         .debug_selector(move || format!("file-{index}"))
@@ -352,10 +716,13 @@ impl WorkspaceScreen {
                 div().child(tr!("file-owner")),
                 tr!("file-changed"),
                 tr!("file-size"),
+                div(),
             );
             let rows = files.into_iter().enumerate();
             let rows: Vec<_> = rows
-                .map(|(index, entry)| self.file(index, entry, window, cx))
+                .map(|(index, entry)| {
+                    self.file(index, entry, Part::of(folder, &entry.path), window, cx)
+                })
                 .collect();
             v_flex()
                 .child(title(tr!("files")))
@@ -435,6 +802,7 @@ fn columns(
     owner: Div,
     changed: String,
     size: String,
+    actions: Div,
 ) -> Div {
     let shown_from = |width: f32| window.viewport_size().width >= in_window(width, window);
     let column = |width: f32| div().flex_none().w(scaled(width)).truncate();
@@ -446,6 +814,7 @@ fn columns(
         .child(owner.flex_none().w(scaled(OWNER_WIDTH)))
         .child(column(DATE_WIDTH).child(changed))
         .children(shown_from(MIN_FOR_SIZE).then(|| column(SIZE_WIDTH).text_right().child(size)))
+        .child(actions.flex_none().w(scaled(ACTIONS_WIDTH)))
 }
 
 impl Render for WorkspaceScreen {
@@ -454,28 +823,52 @@ impl Render for WorkspaceScreen {
         let view = explorer.known();
         let is_loading = view.is_none() && explorer.error().is_none();
         let folder = view.map(|view| &view.folder);
+        // Files can be dropped where they can be added.
+        let dropped = folder.filter(|it| Part::of(it, &it.path) != Part::Written);
+        let dropped = dropped.map(target);
+        let over = cx.theme().drop_target;
         // Each folder and each part has its own scroll position.
         let place = folder.map_or("", |folder| &folder.path);
         let place = SharedString::from(format!("{:?}{}", self.section, place));
         v_flex()
             .size_full()
-            .child(top_bar(Self::path(folder, cx).into_any_element(), cx))
+            .child(top_bar(
+                h_flex()
+                    .w_full()
+                    .gap_4()
+                    .child(div().flex_1().min_w_0().child(Self::path(folder, cx)))
+                    .children(folder.map(|folder| self.actions(folder, cx)))
+                    .into_any_element(),
+                cx,
+            ))
             .children(
                 view.and_then(View::project)
                     .is_some()
                     .then(|| self.tabs(cx)),
             )
             .child(
-                div().id(place).flex_1().min_h_0().child(
-                    v_flex()
-                        .size_full()
-                        .p_6()
-                        .gap_4()
-                        .children(explorer.error().map(error_alert))
-                        .children(is_loading.then(|| tr!("loading")))
-                        .children(view.map(|view| self.content(view, window, cx)))
-                        .overflow_y_scrollbar(),
-                ),
+                div()
+                    .id(place)
+                    .debug_selector(|| "files".into())
+                    .flex_1()
+                    .min_h_0()
+                    .when_some(dropped, |area, target| {
+                        area.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(over))
+                            .on_drop(cx.listener(move |this, files: &ExternalPaths, window, cx| {
+                                let files = files.paths().to_vec();
+                                this.send(files, target.clone(), false, window, cx);
+                            }))
+                    })
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .p_6()
+                            .gap_4()
+                            .children(explorer.error().map(error_alert))
+                            .children(is_loading.then(|| tr!("loading")))
+                            .children(view.map(|view| self.content(view, window, cx)))
+                            .overflow_y_scrollbar(),
+                    ),
             )
     }
 }

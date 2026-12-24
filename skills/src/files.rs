@@ -27,7 +27,8 @@ use uuid::Uuid;
 
 use typeset::Files;
 
-use crate::projects::{draft_of, is_reserved, pdf_of};
+use crate::extract::{self, has_extension};
+use crate::projects::{draft_of, is_given, is_written, pdf_of};
 use crate::text::{part, split, split_start};
 
 /// Files listed at once.
@@ -53,7 +54,7 @@ const CREATED: &str = ".created_by_agents.json";
 pub struct Workspace {
     pub(crate) directory: Arc<Dir>,
     /// Held while [`CREATED`] and the files it describes change.
-    writing: Arc<Mutex<()>>,
+    pub(crate) writing: Arc<Mutex<()>>,
 }
 
 /// A file or a folder of a [`Workspace`].
@@ -72,10 +73,10 @@ pub struct Entry {
 }
 
 /// Files created by agents, by path.
-type Created = BTreeMap<PathBuf, Origin>;
+pub(crate) type Created = BTreeMap<PathBuf, Origin>;
 
 #[derive(Serialize, Deserialize)]
-struct Origin {
+pub(crate) struct Origin {
     owner: Uuid,
     /// Fingerprint of what the owner last wrote, to notice other changes.
     sha256: String,
@@ -195,13 +196,13 @@ impl Workspace {
         Ok(names.join("\n"))
     }
 
-    /// Reads a part of a file, from the character `start`: a text, or what a PDF that an
-    /// agent made says.
+    /// Reads a part of a file, from the character `start`: a text, or what a PDF or a Word
+    /// document says.
     fn read(&self, path: &str, start: usize) -> Result<String, BoxError> {
-        let text = match is_pdf(&self.file(path)?) {
+        let text = match is_document(&self.file(path)?) {
             true => self.shown(path, 0)?.text,
             false => String::from_utf8(self.bytes(path, MAX_SIZE)?)
-                .map_err(|_| "this is not a text file")?,
+                .map_err(|_| "this is neither a text, a PDF nor a Word document")?,
         };
         Ok(part(&text, start))
     }
@@ -234,7 +235,8 @@ impl Workspace {
         Ok(bytes)
     }
 
-    /// Shows a file to someone who reviews it: a text, or a PDF that an agent made.
+    /// Shows a file to someone who reviews it: a text, a PDF or a Word document. Only the
+    /// PDF files that agents made have images.
     ///
     /// # Errors
     ///
@@ -246,11 +248,18 @@ impl Workspace {
     /// Same as [`document`](Self::document), with at most `max_pages` images.
     fn shown(&self, path: &str, max_pages: usize) -> Result<Document, BoxError> {
         let file = self.file(path)?;
+        if has_extension(&file, "docx") {
+            return Ok(Document {
+                path: readable(&file),
+                text: extract::docx(&self.bytes(path, MAX_BINARY_SIZE)?)?,
+                ..Document::default()
+            });
+        }
         if !is_pdf(&file) {
             let text = String::from_utf8(self.bytes(path, MAX_SIZE)?);
             return Ok(Document {
                 path: readable(&file),
-                text: text.map_err(|_| "only texts and PDF files can be shown")?,
+                text: text.map_err(|_| "only texts, PDF files and Word documents can be shown")?,
                 ..Document::default()
             });
         }
@@ -260,7 +269,12 @@ impl Workspace {
         let draft = draft_of(&file).filter(|draft| self.directory.exists(draft));
         let source = draft.unwrap_or_else(|| file.with_extension("typ"));
         let Ok(changed) = self.directory.metadata(&source) else {
-            return Err("only the PDF files made with create_pdf can be shown".into());
+            // It comes from elsewhere.
+            return Ok(Document {
+                path: readable(&file),
+                text: extract::pdf(&self.bytes(path, MAX_BINARY_SIZE)?)?,
+                ..Document::default()
+            });
         };
         if changed.modified()? > made {
             return Err("its document changed since: use create_pdf again".into());
@@ -372,13 +386,18 @@ impl Workspace {
     /// Same as [`file`](Self::file), for what agents can write.
     fn writable(&self, path: &str) -> Result<PathBuf, BoxError> {
         let path = self.file(path)?;
-        if is_reserved(&path) {
+        if is_given(&path) {
+            return Err(
+                "only the human changes the resources of a project: write elsewhere".into(),
+            );
+        }
+        if is_written(&path) {
             return Err("this part of a project is written by itself, from what is done".into());
         }
         Ok(path)
     }
 
-    fn created(&self) -> Result<Created, BoxError> {
+    pub(crate) fn created(&self) -> Result<Created, BoxError> {
         match self.directory.read(CREATED) {
             Ok(json) => Ok(serde_json::from_slice(&json)
                 .map_err(|error| format!("{CREATED} is damaged: {error}"))?),
@@ -387,7 +406,7 @@ impl Workspace {
         }
     }
 
-    fn save_created(&self, created: &Created) -> Result<(), BoxError> {
+    pub(crate) fn save_created(&self, created: &Created) -> Result<(), BoxError> {
         let json = serde_json::to_string_pretty(created)?;
         Ok(self.write(Path::new(CREATED), json.as_bytes())?)
     }
@@ -512,7 +531,12 @@ impl Skill for ListFiles {
 }
 
 fn is_pdf(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "pdf")
+    has_extension(path, "pdf")
+}
+
+/// Whether [`Workspace::shown`] knows how to read it, although it is not a text.
+fn is_document(path: &Path) -> bool {
+    is_pdf(path) || has_extension(path, "docx")
 }
 
 struct ReadFile(Workspace);
@@ -523,8 +547,8 @@ impl Skill for ReadFile {
     }
 
     fn description(&self) -> &str {
-        "Reads a text file of the workspace, or the text of a PDF made with create_pdf, without \
-         its layout nor its images. The input is its relative path. Long files are read \
+        "Reads a text file of the workspace, or the text of a PDF or of a Word document (.docx), \
+         without its layout nor its images. The input is its relative path. Long files are read \
          in parts: the output then ends with the character to continue from, to be given alone on \
          a second line of the input."
     }
@@ -771,12 +795,15 @@ mod tests {
         );
         let error = fixture.run("read_file", "a.pdf").unwrap_err();
         assert!(error.contains("create_pdf again"), "{error}");
+        // One that comes from elsewhere is read too.
+        std::fs::copy(fixture.path("a.pdf"), fixture.path("given.PDF")).unwrap();
+        assert_eq!(fixture.run("read_file", "given.PDF").unwrap(), "Total: 12");
         fixture.write("other.pdf", "%PDF-");
         assert!(
             shown("other.pdf")
                 .unwrap_err()
                 .to_string()
-                .contains("only the PDF")
+                .contains("can't be read")
         );
         let text = shown("a.typ").unwrap();
         assert_eq!((text.text.as_str(), text.pages.len()), ("Total: 13", 0));

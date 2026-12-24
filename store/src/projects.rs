@@ -100,6 +100,7 @@ impl Store {
         Ok(Some(OpenProject {
             project: overview.project,
             folder: None,
+            resources: Vec::new(),
             history,
             omitted: from - 1,
         }))
@@ -137,6 +138,45 @@ impl Store {
         insert(&transaction, &project, now)?;
         transaction.commit()?;
         Ok(project)
+    }
+
+    /// Creates a project.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Project`], [`StoreError::NameTaken`], or any error from SQLite.
+    pub fn create_project(&mut self, name: &str, now: SystemTime) -> Result<Project, StoreError> {
+        let project = Project::new(name)?;
+        match insert(&self.connection, &project, now)? {
+            true => Ok(project),
+            false => Err(StoreError::NameTaken),
+        }
+    }
+
+    /// Gives another name to a project. Returns whether it exists.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Project`], [`StoreError::NameTaken`], or any error from SQLite.
+    pub fn rename_project(&mut self, id: Uuid, name: &str) -> Result<bool, StoreError> {
+        let name = Project::new(name)?.name;
+        let id = id.to_string();
+        let changed = self.connection.execute(
+            "UPDATE OR IGNORE projects SET name = ?2, key = ?3 WHERE id = ?1",
+            params![id, name, project::key(&name)],
+        )?;
+        if changed > 0 {
+            return Ok(true);
+        }
+        let is_known = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        match is_known {
+            true => Err(StoreError::NameTaken),
+            false => Ok(false),
+        }
     }
 
     /// Deletes a project and its history, but no file. Returns whether it existed.
@@ -195,9 +235,9 @@ pub(crate) fn save(
     Ok(())
 }
 
-/// Adds a project, unless it is known or its name is taken.
-fn insert(connection: &Connection, project: &Project, at: SystemTime) -> Result<(), StoreError> {
-    connection.execute(
+/// Adds a project, unless it is known or its name is taken. Returns whether it did.
+fn insert(connection: &Connection, project: &Project, at: SystemTime) -> Result<bool, StoreError> {
+    let added = connection.execute(
         "INSERT INTO projects (id, name, created_at, key) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT DO NOTHING",
         params![
@@ -207,7 +247,7 @@ fn insert(connection: &Connection, project: &Project, at: SystemTime) -> Result<
             project::key(&project.name),
         ],
     )?;
-    Ok(())
+    Ok(added > 0)
 }
 
 /// Previous versions could give the same name to several projects: the first one keeps it,

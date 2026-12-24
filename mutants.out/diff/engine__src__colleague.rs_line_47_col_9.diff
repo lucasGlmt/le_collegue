@@ -1,0 +1,24 @@
+--- engine/src/colleague.rs
++++ replace <impl TryFrom<ColleagueData> for Colleague>::try_from -> Result<Self, ColleagueError> with Ok(Default::default())
+@@ -39,20 +39,17 @@
+     #[serde(default)]
+     instructions: String,
+ }
+ 
+ impl TryFrom<ColleagueData> for Colleague {
+     type Error = ColleagueError;
+ 
+     fn try_from(data: ColleagueData) -> Result<Self, ColleagueError> {
+-        Ok(Self {
+-            id: data.id,
+-            ..Self::new(data.name)?.with_instructions(data.instructions)?
+-        })
++        Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+     }
+ }
+ 
+ impl Colleague {
+     /// Creates a colleague with a random id. The name is kept as given.
+     ///
+     /// # Errors
+     ///

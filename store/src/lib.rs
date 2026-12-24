@@ -83,6 +83,9 @@ pub enum StoreError {
     /// A project can't be created.
     #[error(transparent)]
     Project(#[from] engine::ProjectError),
+    /// Another project has this name.
+    #[error("another project has this name")]
+    NameTaken,
     /// The stored journal has entries that the saved one does not: the same
     /// mission is also being run elsewhere. Nothing was saved.
     #[error("mission {0} was changed by someone else")]

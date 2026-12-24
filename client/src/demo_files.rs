@@ -1,8 +1,13 @@
 //! The workspace of the demonstration.
 
+use std::collections::BTreeMap;
+
 use jiff::{SignedDuration, Timestamp};
 use protocol::{Activity, Folder, FolderEntry, HistoryPage, Member, Project, ProjectAction};
 use uuid::Uuid;
+
+use crate::Error;
+use crate::demo::refused;
 
 /// The bytes of any PDF file of the demonstration.
 const REPORT: &[u8] = include_bytes!("../demo/bilan.pdf");
@@ -14,6 +19,8 @@ const DAY: i64 = 24 * HOUR;
 #[derive(Debug)]
 pub(crate) struct Files {
     entries: Vec<FolderEntry>,
+    /// What the human wrote, by path. The rest is made up.
+    written: BTreeMap<String, Vec<u8>>,
     projects: Vec<(Project, Vec<Activity>)>,
 }
 
@@ -37,6 +44,7 @@ impl Files {
     fn empty() -> Self {
         Self {
             entries: Vec::new(),
+            written: BTreeMap::new(),
             projects: Vec::new(),
         }
     }
@@ -57,6 +65,7 @@ impl Files {
             ("{sales}/livrables/bilan-t4.pdf", 48_200, 35, Some(marcel)),
             ("{sales}/livrables/synthese.md", 1_840, 30, Some(ada)),
             ("{sales}/projet.md", 912, 30, None),
+            ("{sales}/ressources/charte.pdf", 96_400, DAY + 45, None),
             ("{sales}/sources/ventes/decembre.csv", 2_310, 70, None),
             ("{sales}/sources/ventes/novembre.csv", 2_275, 70, None),
             ("{sales}/sources/ventes/octobre.csv", 2_190, 70, None),
@@ -78,10 +87,7 @@ impl Files {
             let path = path.replace("{sales}", &sales).replace("{menu}", &menu);
             files.add(&path, size, ago(age), owner);
         }
-        // Folders first, by name.
-        files
-            .entries
-            .sort_by_cached_key(|entry| (entry.size.is_some(), entry.name.to_lowercase()));
+        files.sort();
 
         let used = |skill: &str, input: &str| ProjectAction::Used {
             skill: skill.into(),
@@ -208,6 +214,9 @@ impl Files {
     pub(crate) fn content(&self, path: &str) -> Option<Vec<u8>> {
         let mut entries = self.entries.iter();
         let file = entries.find(|entry| entry.path == path && entry.size.is_some())?;
+        if let Some(content) = self.written.get(path) {
+            return Some(content.clone());
+        }
         Some(match file.name.ends_with(".pdf") {
             true => REPORT.into(),
             false => file.name.clone().into_bytes(),
@@ -216,7 +225,10 @@ impl Files {
 
     pub(crate) fn folder(&self, path: &str) -> Option<Folder> {
         let is_known = |entry: &FolderEntry| entry.path == path && entry.size.is_none();
-        if !path.is_empty() && !self.entries.iter().any(is_known) {
+        let mut owners = self.projects.iter();
+        // The folder of a project has nothing until it is used.
+        let is_project = owners.any(|(project, _)| project.folder.as_deref() == Some(path));
+        if !is_project && !path.is_empty() && !self.entries.iter().any(is_known) {
             return None;
         }
         let projects = self.projects.iter().map(|(project, _)| project);
@@ -245,6 +257,148 @@ impl Files {
         projects.map(|(project, _)| project.clone()).collect()
     }
 
+    fn check_name(&self, name: &str, id: Option<Uuid>) -> Result<String, Error> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err(refused("invalid_project", "invalid name"));
+        }
+        let is_same = |known: &str| known.to_lowercase() == name.to_lowercase();
+        let mut projects = self.projects.iter().map(|(project, _)| project);
+        if projects.any(|project| is_same(&project.name) && Some(project.id) != id) {
+            return Err(refused("name_taken", "another project has this name"));
+        }
+        Ok(name.into())
+    }
+
+    pub(crate) fn create_project(&mut self, name: &str) -> Result<Project, Error> {
+        let name = self.check_name(name, None)?;
+        let id = Uuid::new_v4().simple().to_string();
+        self.project(&name, &format!("projets/{}", &id[..8]));
+        let created = self.projects.pop().expect("it was just added");
+        self.projects.insert(0, created);
+        Ok(self.projects[0].0.clone())
+    }
+
+    pub(crate) fn rename_project(&mut self, id: Uuid, name: &str) -> Result<Project, Error> {
+        let name = self.check_name(name, Some(id))?;
+        let mut projects = self.projects.iter_mut().map(|(project, _)| project);
+        let project = projects.find(|project| project.id == id);
+        let project = project.ok_or_else(|| refused("unknown_project", "unknown project"))?;
+        project.name = name;
+        Ok(project.clone())
+    }
+
+    pub(crate) fn delete_project(&mut self, id: Uuid, with_files: bool) -> Result<(), Error> {
+        let index = self
+            .projects
+            .iter()
+            .position(|(project, _)| project.id == id);
+        let index = index.ok_or_else(|| refused("unknown_project", "unknown project"))?;
+        let (project, _) = self.projects.remove(index);
+        if let Some(folder) = project.folder.filter(|_| with_files) {
+            self.entries.retain(|entry| !is_in(&entry.path, &folder));
+        }
+        Ok(())
+    }
+
+    fn check_free(&self, path: &str) -> Result<(), Error> {
+        let mut projects = self.projects.iter();
+        if path == "projets" || projects.any(|(project, _)| project.folder.as_deref() == Some(path))
+        {
+            return Err(refused("file_reserved", "it belongs to a project"));
+        }
+        Ok(())
+    }
+
+    fn check_path(&self, path: &str) -> Result<(), Error> {
+        let mut names = path.split('/');
+        match names.any(|name| name.is_empty() || name.starts_with('.')) {
+            true => Err(refused("invalid_file", "invalid path")),
+            false => Ok(()),
+        }
+    }
+
+    fn find(&self, path: &str) -> Option<&FolderEntry> {
+        self.entries.iter().find(|entry| entry.path == path)
+    }
+
+    pub(crate) fn save(&mut self, path: &str, content: &[u8], replace: bool) -> Result<(), Error> {
+        self.check_path(path)?;
+        if content.len() > protocol::MAX_FILE {
+            return Err(refused("file_too_big", "the file is too big"));
+        }
+        if let Some(known) = self.find(path) {
+            if !replace || known.size.is_none() {
+                return Err(refused("file_exists", "it already exists"));
+            }
+            self.entries.retain(|entry| entry.path != path);
+        }
+        self.add(path, content.len() as u64, Timestamp::now(), None);
+        self.written.insert(path.into(), content.into());
+        self.sort();
+        Ok(())
+    }
+
+    pub(crate) fn create_folder(&mut self, path: &str) -> Result<(), Error> {
+        self.check_path(path)?;
+        if self.find(path).is_some() {
+            return Err(refused("file_exists", "it already exists"));
+        }
+        // Adds those that lead to it.
+        self.add(&format!("{path}/new"), 0, Timestamp::now(), None);
+        self.entries.pop();
+        self.sort();
+        Ok(())
+    }
+
+    pub(crate) fn rename(&mut self, from: &str, to: &str) -> Result<(), Error> {
+        self.check_free(from)?;
+        self.check_path(to)?;
+        if self.find(from).is_none() {
+            return Err(refused("unknown_file", "it does not exist"));
+        }
+        if self.find(to).is_some() {
+            return Err(refused("file_exists", "it already exists"));
+        }
+        if let Some((folder, _)) = to.rsplit_once('/')
+            && self.find(folder).is_none()
+        {
+            self.create_folder(folder)?;
+        }
+        let moved = |path: &str| format!("{to}{}", &path[from.len()..]);
+        for entry in &mut self.entries {
+            if is_in(&entry.path, from) {
+                entry.path = moved(&entry.path);
+                entry.name = entry.path.rsplit('/').next().unwrap_or_default().into();
+            }
+        }
+        let written = std::mem::take(&mut self.written).into_iter();
+        self.written = written
+            .map(|(path, content)| match is_in(&path, from) {
+                true => (moved(&path), content),
+                false => (path, content),
+            })
+            .collect();
+        self.sort();
+        Ok(())
+    }
+
+    pub(crate) fn delete(&mut self, path: &str) -> Result<(), Error> {
+        self.check_free(path)?;
+        if self.find(path).is_none() {
+            return Err(refused("unknown_file", "it does not exist"));
+        }
+        self.entries.retain(|entry| !is_in(&entry.path, path));
+        self.written.retain(|written, _| !is_in(written, path));
+        Ok(())
+    }
+
+    /// Folders first, by name.
+    fn sort(&mut self) {
+        self.entries
+            .sort_by_cached_key(|entry| (entry.size.is_some(), entry.name.to_lowercase()));
+    }
+
     pub(crate) fn history(&self, id: Uuid, from: usize) -> Option<HistoryPage> {
         let (_, history) = self.projects.iter().find(|(project, _)| project.id == id)?;
         let next = from + PAGE;
@@ -253,6 +407,12 @@ impl Files {
             next: (next < history.len()).then_some(next),
         })
     }
+}
+
+/// Whether a path is this one, or inside it.
+fn is_in(path: &str, folder: &str) -> bool {
+    let rest = path.strip_prefix(folder);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn entry(path: &str, size: Option<u64>, at: Timestamp, owner: Option<Uuid>) -> FolderEntry {

@@ -284,6 +284,15 @@ fn projects_have_different_names() {
     let menu = find("Menu").unwrap();
     assert_eq!(find("menu").unwrap(), menu);
     assert!(matches!(find(" "), Err(StoreError::Project(_))));
+    let taken = store.create_project("MENU", at(9, 0));
+    assert!(matches!(taken, Err(StoreError::NameTaken)));
+    let cards = store.create_project("Cards", at(9, 0)).unwrap();
+    let taken = store.rename_project(cards.id, "Menu");
+    assert!(matches!(taken, Err(StoreError::NameTaken)));
+    assert!(store.rename_project(cards.id, " CARDS ").unwrap());
+    let renamed = store.project(cards.id).unwrap().unwrap();
+    assert_eq!(renamed.project.name, "CARDS");
+    assert!(!store.rename_project(Uuid::nil(), "Other").unwrap());
     // Its name is free again.
     assert!(store.delete_project(menu.id).unwrap());
     let other = store.find_or_create_project("Menu", at(9, 0)).unwrap();

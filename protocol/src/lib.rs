@@ -865,6 +865,32 @@ pub struct Project {
     pub history_len: usize,
 }
 
+/// The name to give to a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ProjectName {
+    /// Up to 80 characters. No other project can have it, whatever the case.
+    pub name: String,
+}
+
+/// Where to move a file or a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct FileMove {
+    /// Its path in the workspace.
+    #[cfg_attr(feature = "openapi", schema(example = "reports/january.pdf"))]
+    pub from: String,
+    /// Its new path, name included.
+    #[cfg_attr(feature = "openapi", schema(example = "archives/january.pdf"))]
+    pub to: String,
+}
+
+/// Biggest file that can be sent, in bytes.
+pub const MAX_FILE: usize = 20 * 1024 * 1024;
+
+/// Folder of a project where the human puts what colleagues must know.
+pub const RESOURCES: &str = "ressources";
+
 /// A folder of the workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]

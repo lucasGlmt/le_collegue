@@ -1,0 +1,21 @@
+--- engine/src/brain.rs
++++ replace <impl Brain for Box<B>>::decide -> Result<Decision, BoxError> with Ok(Default::default())
+@@ -31,17 +31,17 @@
+     /// Any failure. This is the case by default.
+     fn review(&mut self, _dossier: &Dossier<'_>) -> Result<ReviewDecision, BoxError> {
+         Err("this agent can't review anything".into())
+     }
+ }
+ 
+ impl<B: Brain + ?Sized> Brain for Box<B> {
+     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+-        (**self).decide(context)
++        Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     fn review(&mut self, dossier: &Dossier<'_>) -> Result<ReviewDecision, BoxError> {
+         (**self).review(dossier)
+     }
+ }
+ 
+ /// A mission that the colleague carries out besides a conversation.

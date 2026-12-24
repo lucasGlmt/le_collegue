@@ -1,0 +1,4 @@
+engine/src/colleague.rs:48:13: delete field id from struct Self expression in <impl TryFrom<ColleagueData> for Colleague>::try_from
+engine/src/colleague.rs:85:41: replace > with == in Colleague::with_instructions
+engine/src/colleague.rs:85:41: replace > with < in Colleague::with_instructions
+engine/src/colleague.rs:85:41: replace > with >= in Colleague::with_instructions

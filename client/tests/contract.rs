@@ -13,8 +13,8 @@ use plugins::{
     Approval, Host, Incoming, Manifest, Messenger, Outcome, Outgoing, Plugin, Problem, Telegram,
 };
 use protocol::{
-    AccountDetails, Action, Author, Channel, Event, MAX_ACCOUNT_NAME, MissionStatus, NewAccount,
-    PluginStatus, State, Text, ToolAccess, ToolChoice, Update,
+    AccountDetails, Action, Author, Channel, Event, MAX_ACCOUNT_NAME, MAX_FILE, MissionStatus,
+    NewAccount, PluginStatus, RESOURCES, State, Text, ToolAccess, ToolChoice, Update,
 };
 use server::Secret;
 use skills::files::Workspace;
@@ -163,6 +163,61 @@ fn wait_until_asleep(api: &dyn Api, id: Uuid) {
     }
 }
 
+/// Leaves everything as it was.
+fn check_files(api: &dyn Api) {
+    let project = api.create_project(" Été ").unwrap();
+    assert_eq!((project.name.as_str(), project.history_len), ("Été", 0));
+    assert_eq!(code(api.create_project("ÉTÉ")), "name_taken");
+    assert_eq!(code(api.create_project(" ")), "invalid_project");
+    let other = api.create_project("Other").unwrap();
+    assert_eq!(code(api.rename_project(other.id, "été")), "name_taken");
+    assert_eq!(
+        code(api.rename_project(Uuid::nil(), "a")),
+        "unknown_project"
+    );
+    api.delete_project(other.id, true).unwrap();
+    assert_eq!(code(api.delete_project(other.id, true)), "unknown_project");
+
+    // It is empty until it is used.
+    let folder = project.folder.unwrap();
+    let empty = api.folder(&folder).unwrap();
+    assert!(empty.entries.is_empty() && empty.project.is_some());
+    let given = format!("{folder}/{RESOURCES}/a & b.md");
+    api.save_file(&given, "é".as_bytes(), false).unwrap();
+    assert_eq!(api.file(&given).unwrap(), "é".as_bytes());
+    let renamed = api.rename_project(project.id, "Winter").unwrap();
+    assert_eq!(renamed.name, "Winter");
+    assert_eq!(renamed.folder.as_ref(), Some(&folder));
+
+    assert_eq!(code(api.save_file(&given, b"no", false)), "file_exists");
+    api.save_file(&given, b"yes", true).unwrap();
+    assert_eq!(api.file(&given).unwrap(), b"yes");
+    assert_eq!(code(api.save_file("a/.env", b"", false)), "invalid_file");
+    let big = vec![0; MAX_FILE + 1];
+    assert_eq!(code(api.save_file("big", &big, false)), "file_too_big");
+    api.save_file("big", &big[1..], false).unwrap();
+    api.delete_file("big").unwrap();
+    assert_eq!(code(api.delete_file("big")), "unknown_file");
+
+    api.create_folder("notes/old").unwrap();
+    assert_eq!(code(api.create_folder("notes")), "file_exists");
+    api.move_file(&given, "notes/old/c.md").unwrap();
+    assert_eq!(code(api.move_file(&given, "d.md")), "unknown_file");
+    assert_eq!(
+        code(api.move_file("notes/old/c.md", "notes")),
+        "file_exists"
+    );
+    api.move_file("notes/old", "notes/new").unwrap();
+    assert_eq!(api.file("notes/new/c.md").unwrap(), b"yes");
+    for path in ["projets", folder.as_str()] {
+        assert_eq!(code(api.delete_file(path)), "file_reserved");
+        assert_eq!(code(api.move_file(path, "e")), "file_reserved");
+    }
+    api.delete_file("notes").unwrap();
+    api.delete_project(project.id, true).unwrap();
+    assert_eq!(api.folder("").unwrap().entries.len(), 1);
+}
+
 fn check(api: &dyn Api) {
     assert!(api.missions().unwrap().is_empty());
     let ada = api.create_colleague("Ada", "").unwrap();
@@ -185,6 +240,8 @@ fn check(api: &dyn Api) {
     assert_eq!(code(api.folder("a & b?")), "unknown_folder");
     assert_eq!(api.projects(), Ok(Vec::new()));
     assert_eq!(code(api.project_history(Uuid::nil(), 0)), "unknown_project");
+
+    check_files(api);
 
     let draft = api.create_mission(ada.id, "Test").unwrap();
     assert_eq!(draft.status, MissionStatus::Draft);

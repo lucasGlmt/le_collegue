@@ -238,14 +238,26 @@ Chaque projet a aussi un dossier dans le dossier de travail, par exemple `projet
 | `sources/` | Une copie des fichiers lus, tels qu'ils étaient à la dernière lecture. Écrit par le serveur |
 | `travail/` | Les brouillons, dont les documents Typst |
 | `livrables/` | Ce qui est pour toi, dont les PDF |
+| `ressources/` | Ce que tu donnes aux collègues pour expliquer le projet : consignes, exemples, documents |
+
+Les collègues qui travaillent sur un projet savent ce que contient `ressources/`, et ont pour consigne de lire ce qui peut les aider avant de commencer. Ils ne peuvent pas modifier ce dossier. Ils lisent les textes, les PDF et les documents Word (`.docx`), sans leur mise en page ni leurs images : un PDF scanné ou un classeur Excel ne leur dit donc rien.
 
 Les collègues ne peuvent pas modifier `projet.md` ni `sources/` : le relecteur compare donc le document aux données qui ont vraiment servi. Les pages web lues sont citées, pas copiées. Un projet plus ancien reçoit son dossier à sa prochaine utilisation.
 
-`GET /v1/projects` les liste avec leur dossier, `GET /v1/projects/{id}/history` lit un historique et `DELETE /v1/projects/{id}` supprime un projet, avec son dossier si `?files=true`.
+`GET /v1/projects` les liste avec leur dossier, `GET /v1/projects/{id}/history` lit un historique et `DELETE /v1/projects/{id}` supprime un projet, avec son dossier si `?files=true`. `POST /v1/projects` en crée un et `PUT /v1/projects/{id}/name` le renomme : son dossier garde son nom, car des messages peuvent citer ses fichiers.
 
 ### Workspace
 
 `GET /v1/workspace?path=ventes` liste un dossier du workspace : fichiers, sous-dossiers, taille, date et collègue responsable. Sans `path`, c'est la racine, avec tous les projets. L'app l'affiche dans « Workspace », sous « Général » ; un projet y a deux onglets, ses fichiers et son historique.
+
+Depuis l'app, tu peux créer, renommer et supprimer des projets, des dossiers et des fichiers, écrire un texte, et ajouter des fichiers de ton ordinateur avec le bouton ou en les déposant dans la fenêtre. À la racine d'un projet, ils vont dans `ressources/`. Rien n'est remplacé sans te demander, et supprimer un projet dans l'app supprime aussi son dossier.
+
+| Route | Effet |
+|---|---|
+| `PUT /v1/files?path=…` | Enregistre un fichier de 20 Mio au plus, et n'en remplace un que si `&replace=true` |
+| `POST /v1/files/move` | Déplace ou renomme un fichier ou un dossier |
+| `DELETE /v1/files?path=…` | Supprime un fichier, ou un dossier avec son contenu |
+| `PUT /v1/workspace?path=…` | Crée un dossier |
 
 ### Relecture
 

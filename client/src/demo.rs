@@ -286,6 +286,14 @@ impl Demo {
         Self(Mutex::new(world))
     }
 
+    /// Tells that files or projects changed, if they did.
+    fn tell<T>(&self, change: Result<T, Error>) -> Result<T, Error> {
+        if change.is_ok() {
+            self.world().publish(Update::Everything);
+        }
+        change
+    }
+
     fn world(&self) -> MutexGuard<'_, World> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -739,7 +747,7 @@ fn succeeded(skill: &str, input: &str, output: &str) -> Event {
     }
 }
 
-fn refused(code: &str, message: &str) -> Error {
+pub(crate) fn refused(code: &str, message: &str) -> Error {
     Error::Refused {
         code: code.into(),
         message: message.into(),
@@ -764,6 +772,41 @@ impl Api for Demo {
     fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error> {
         let history = self.world().files.history(id, from);
         history.ok_or_else(|| refused("unknown_project", "unknown project"))
+    }
+
+    fn create_project(&self, name: &str) -> Result<Project, Error> {
+        let created = self.world().files.create_project(name);
+        self.tell(created)
+    }
+
+    fn rename_project(&self, id: Uuid, name: &str) -> Result<Project, Error> {
+        let renamed = self.world().files.rename_project(id, name);
+        self.tell(renamed)
+    }
+
+    fn delete_project(&self, id: Uuid, with_files: bool) -> Result<(), Error> {
+        let deleted = self.world().files.delete_project(id, with_files);
+        self.tell(deleted)
+    }
+
+    fn save_file(&self, path: &str, content: &[u8], replace: bool) -> Result<(), Error> {
+        let saved = self.world().files.save(path, content, replace);
+        self.tell(saved)
+    }
+
+    fn create_folder(&self, path: &str) -> Result<(), Error> {
+        let created = self.world().files.create_folder(path);
+        self.tell(created)
+    }
+
+    fn move_file(&self, from: &str, to: &str) -> Result<(), Error> {
+        let moved = self.world().files.rename(from, to);
+        self.tell(moved)
+    }
+
+    fn delete_file(&self, path: &str) -> Result<(), Error> {
+        let deleted = self.world().files.delete(path);
+        self.tell(deleted)
     }
 
     fn colleagues(&self) -> Result<Vec<Colleague>, Error> {
