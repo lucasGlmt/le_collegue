@@ -156,6 +156,10 @@ Dans `app/src` :
 - `theme` : les thèmes et l'apparence choisie, et `labels.rs` : comment les données sont dites
 - `i18n.rs` et `i18n/<langue>/app.ftl` : les textes, voir ci-dessous
 
+### Notifications
+
+Quand l'app est derrière d'autres fenêtres, un message, une demande d'accord ou une question d'un collègue s'affiche comme une notification du système. Un clic ouvre le bon canal ou la bonne mission. Il n'y en a qu'une par collègue, la dernière, et elle disparaît une fois lue. À la première, macOS demande ton autorisation ; elles se règlent ensuite dans les réglages du système. L'app doit être ouverte : sinon, utilise Telegram.
+
 ### Textes et traductions
 
 Aucun texte visible n'est écrit dans le code. Tous sont dans `app/i18n/<langue>/app.ftl`, au format [Fluent](https://projectfluent.org), en français et en anglais. Le ton à suivre est décrit au début de chaque fichier.

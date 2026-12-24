@@ -85,12 +85,16 @@ fn start() -> Result<Start, Box<dyn std::error::Error>> {
     })
 }
 
+/// The one of the app on macOS, and the name of its desktop file on Linux, to find its icon.
+const APP_ID: &str = "io.github.lucasglmt.le-collegue";
+
 fn run(start: Start) {
     gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
+            cx.set_app_identity(APP_ID, APP_NAME);
             // The demo must not change anything.
             theme::init(std::env::args().len() == 1, cx);
 
@@ -98,8 +102,7 @@ fn run(start: Start) {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    // The name of the desktop file on Linux, to find its icon.
-                    app_id: Some("io.github.lucasglmt.le-collegue".into()),
+                    app_id: Some(APP_ID.into()),
                     window_min_size: Some(size(px(720.0), px(480.0))),
                     // Drawn by `top_bar`, but the system still names the window.
                     titlebar: Some(TitlebarOptions {

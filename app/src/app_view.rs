@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, SystemNotification, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
@@ -19,11 +19,12 @@ use protocol::Colleague;
 use crate::colleague_form::{ColleagueForm, Created};
 use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast, toast_error, toast_warning};
 use crate::i18n::{APP_NAME, tr};
+use crate::labels;
 use crate::route::{Navigate, Route};
 use crate::screens::{
     AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
 };
-use crate::state::{FileError, Live, Missions, Place, download};
+use crate::state::{FileError, Live, Missions, News, Place, Seen, download, find, last_message};
 use crate::theme::scaled;
 
 /// The frame around screens, which also decides which one is shown.
@@ -37,6 +38,10 @@ pub struct AppView {
     screen: AnyView,
     /// Listens to the screen.
     _navigation: Subscription,
+    /// `None` until something is known: what is already there at the start is no news.
+    seen: Option<Seen>,
+    /// Where each notification of the system leads, by its tag.
+    notified: HashMap<SharedString, Route>,
     /// Those already opened, to keep what is being written there.
     channels: HashMap<Place, Entity<ChannelScreen>>,
 }
@@ -80,6 +85,9 @@ pub struct SignOut;
 /// Emitted when the human chose another language.
 pub struct LanguageChanged;
 
+/// Longest text of a notification of the system, in characters.
+const MAX_NOTIFICATION: usize = 200;
+
 impl EventEmitter<SignOut> for AppView {}
 
 impl AppView {
@@ -97,9 +105,18 @@ impl AppView {
         let missions = cx.new(|cx| Missions::new(Arc::clone(&api), &live, cx));
         cx.observe_in(&missions, window, |this, _, window, cx| {
             this.forget_deleted(window, cx);
+            this.tell_news(window, cx);
             cx.notify();
         })
         .detach();
+
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        cx.on_system_notification_response(move |response, cx| {
+            // Fails if the window was closed.
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.open_notified(&response.tag, window, cx))
+            });
+        });
 
         let general = cx.new(|cx| {
             let api = Arc::clone(&api);
@@ -115,6 +132,8 @@ impl AppView {
             route: Route::Channel(Place::General),
             screen,
             _navigation: navigation,
+            seen: None,
+            notified: HashMap::new(),
             channels: HashMap::from([(Place::General, general)]),
         }
     }
@@ -137,6 +156,111 @@ impl AppView {
         };
         if !is_open {
             self.navigate(Route::Channel(Place::General), window, cx);
+        }
+    }
+
+    /// Notifies the human of what is new, unless the app is in front.
+    fn tell_news(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let missions = self.missions.read(cx);
+        let Some(seen) = Seen::of(missions) else {
+            return;
+        };
+        let Some(before) = self.seen.replace(seen.clone()) else {
+            return;
+        };
+        // They were read, maybe elsewhere.
+        let is_clear = |tag: &SharedString| seen.is_clear(tag.parse().ok(), missions);
+        let read: Vec<_> = self
+            .notified
+            .keys()
+            .filter(|tag| is_clear(tag))
+            .cloned()
+            .collect();
+        let news = seen.since(&before, missions);
+        for tag in read {
+            self.notified.remove(&tag);
+            cx.dismiss_system_notification(&tag).detach();
+        }
+        if window.is_window_active() {
+            return;
+        }
+        for news in news {
+            self.tell(news, cx);
+        }
+    }
+
+    fn tell(&mut self, news: News, cx: &mut Context<Self>) {
+        let missions = self.missions.read(cx);
+        match news {
+            News::Message(place) => {
+                let last = last_message(&self.api, place, missions, cx);
+                cx.spawn(async move |this, cx| {
+                    let Some((author, text)) = last.await else {
+                        return;
+                    };
+                    // Fails if the app was closed.
+                    let _ = this.update(cx, |this, cx| {
+                        let name = labels::name(this.missions.read(cx).colleague_name(author));
+                        let (tag, title) = match place {
+                            Place::General => {
+                                ("general".into(), tr!("notification-general", name = name))
+                            }
+                            Place::Private { colleague, .. } => (colleague.to_string(), name),
+                        };
+                        this.notify(tag, title, &text, Route::Channel(place), cx);
+                    });
+                })
+                .detach();
+            }
+            News::Waiting(id) => {
+                let Some(mission) = find(missions, id) else {
+                    return;
+                };
+                let colleague = mission.colleague_id.and_then(|id| missions.colleague(id));
+                let title = labels::name(colleague.map(|colleague| colleague.name.as_str()));
+                let state = labels::state(mission).unwrap_or_default();
+                let is_conversation = colleague.is_some_and(|it| it.conversation.id == id);
+                let (text, route) = match colleague {
+                    Some(colleague) if is_conversation => {
+                        (state, Route::Channel(private(colleague)))
+                    }
+                    _ => {
+                        let mission = labels::mission(&mission.objective);
+                        (format!("{mission}\n{state}"), Route::Mission(id))
+                    }
+                };
+                // The same as its messages: a single notification for each colleague.
+                let tag = mission.colleague_id.unwrap_or(id).to_string();
+                self.notify(tag, title, &text, route, cx);
+            }
+        }
+    }
+
+    /// Shows a notification of the system, instead of the one with the same tag.
+    fn notify(&mut self, tag: String, title: String, text: &str, route: Route, cx: &mut App) {
+        let tag = SharedString::from(tag);
+        // It is not drawn as in the app.
+        let text = text.replace("**", "").replace('`', "");
+        let mut body: String = text.trim().chars().take(MAX_NOTIFICATION).collect();
+        if body.len() < text.trim().len() {
+            body.push('…');
+        }
+        self.notified.insert(tag.clone(), route);
+        cx.show_system_notification(SystemNotification {
+            tag,
+            title: title.into(),
+            body: body.into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// Shows what a notification is about.
+    fn open_notified(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        cx.activate(true);
+        window.activate_window();
+        // It may come from before the app was started again.
+        if let Some(route) = self.notified.remove(tag) {
+            self.navigate(route, window, cx);
         }
     }
 
@@ -436,9 +560,9 @@ impl Render for AppView {
 #[cfg(test)]
 mod tests {
     use client::Demo;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, SystemNotificationResponse, TestAppContext, VisualTestContext};
     use gpui_component::{Root, WindowExt};
-    use protocol::State;
+    use protocol::{Action, State};
 
     use super::*;
 
@@ -750,6 +874,49 @@ mod tests {
         assert_eq!(unread(), (2, 0));
         click(cx, "general");
         assert_eq!(unread(), (0, 0));
+    }
+
+    #[gpui::test]
+    fn news_are_notified_unless_the_app_is_in_front(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_app_identity("test", "Test"));
+        let (demo, view, cx) = open_app(cx);
+        let marcel = demo.colleagues().unwrap()[1].clone();
+        let say = |text: &str, cx: &mut VisualTestContext| {
+            let text = text.into();
+            demo.act(marcel.conversation.id, &Action::Say { text })
+                .unwrap();
+            let live = view.read_with(cx, |view, _| view.live.clone());
+            live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+            cx.run_until_parked();
+        };
+        // What was already there is not news.
+        assert!(cx.shown_system_notifications().is_empty());
+        say("Tu es là ?", cx);
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].title.as_ref(), "Marcel");
+        assert_eq!(shown[0].body.as_ref(), "Bien reçu, je m'en occupe.");
+
+        // It asks for an approval, without a message.
+        say("https://example.com", cx);
+        let delivered = cx.delivered_system_notifications();
+        assert_eq!(delivered.len(), 1, "the previous one is replaced");
+        assert_eq!(delivered[0].body.as_ref(), tr!("state-approval"));
+
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: delivered[0].tag.clone(),
+            action_id: None,
+        });
+        cx.run_until_parked();
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Channel(private(&marcel)));
+
+        let count = cx.shown_system_notifications().len();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        demo.announce("Du nouveau ?").unwrap();
+        say("Merci", cx);
+        assert_eq!(cx.shown_system_notifications().len(), count);
     }
 
     #[gpui::test]

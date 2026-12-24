@@ -279,6 +279,7 @@ status = { $status ->
    *[cancelled] Stopped
 }
 state-stopped = Stopped by an error, see the server logs
+notification-general = { $name } in General
 state-thinking = Thinking…
 state-busy = Busy · { $step }
 sprint-step = Step { $step } of { $count }

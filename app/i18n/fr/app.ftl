@@ -282,6 +282,7 @@ status = { $status ->
    *[cancelled] Arrêtée
 }
 state-stopped = Arrêt sur erreur, voir les journaux du serveur
+notification-general = { $name } dans Général
 state-thinking = Réflexion en cours…
 state-busy = Occupé · { $step }
 sprint-step = Étape { $step } sur { $count }
