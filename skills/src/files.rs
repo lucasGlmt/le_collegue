@@ -341,19 +341,46 @@ impl Workspace {
 
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        let mut file = self
-            .directory
-            .open_with(&path, &options)
-            .map_err(|error| -> BoxError {
-                match error.kind() {
-                    ErrorKind::AlreadyExists => "it already exists".into(),
-                    _ => error.into(),
-                }
-            })?;
-        file.write_all(content)?;
+        let mut file = match self.directory.open_with(&path, &options) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                return self.already_there(owner, &path, content, created.get(&path));
+            }
+            opened => opened?,
+        };
+        let mut record = |created: &mut Created| -> Result<(), BoxError> {
+            file.write_all(content)?;
+            created.insert(path.clone(), Origin::new(owner, content));
+            self.save_created(created)
+        };
+        record(&mut created).inspect_err(|_| {
+            // Otherwise it could neither be created again, nor replaced by its owner.
+            let _ = self.directory.remove_file(&path);
+        })
+    }
 
-        created.insert(path, Origin::new(owner, content));
-        self.save_created(&created)
+    /// Tells what to do instead of creating a file that exists. Nothing if it is already what
+    /// its owner wants: agents may ask twice.
+    fn already_there(
+        &self,
+        owner: Uuid,
+        path: &Path,
+        content: &[u8],
+        origin: Option<&Origin>,
+    ) -> Result<(), BoxError> {
+        if self.directory.metadata(path)?.is_dir() {
+            return Err("this is a directory: give the path of a file".into());
+        }
+        if origin.is_none_or(|origin| origin.owner != owner) {
+            return Err(
+                "it already exists, and you did not create it: read it, then either \
+                        choose another name or use replace_file"
+                    .into(),
+            );
+        }
+        match self.directory.read(path)? == content {
+            true => Ok(()),
+            false => Err("you already created it: use replace_own_file to change it".into()),
+        }
     }
 
     /// Replaces any file, as allowed by a human.
@@ -590,7 +617,7 @@ impl Skill for CreateFile {
 
     fn description(&self) -> &str {
         "Creates a text file in the workspace, and its directories if needed. Fails if the file \
-         exists. The first line of the input is its relative path, the following ones its content. \
+         exists: to change one that you created, use replace_own_file. The first line of the input is its relative path, the following ones its content. \
          Keep the files of each piece of work in their own directory."
     }
 
@@ -850,6 +877,37 @@ mod tests {
     }
 
     #[test]
+    fn creating_an_existing_file_tells_what_to_do_instead() {
+        let mut fixture = Fixture::new();
+        let create = "projets/bilan/travail/bilan.typ\n= Bilan";
+        fixture.run("create_file", create).unwrap();
+        // Asked twice: nothing is wrong.
+        fixture.run("create_file", create).unwrap();
+        let changed = format!("{create} 2026");
+        let error = fixture.run("create_file", &changed).unwrap_err();
+        assert!(error.contains("replace_own_file"), "{error}");
+        fixture.run("replace_own_file", &changed).unwrap();
+
+        let error = fixture.run("create_file", "projets/bilan\nx").unwrap_err();
+        assert!(error.contains("directory"), "{error}");
+        fixture.restart(OTHER);
+        let error = fixture.run("create_file", &changed).unwrap_err();
+        assert!(error.contains("another name"), "{error}");
+    }
+
+    #[test]
+    fn a_file_that_is_half_created_is_removed() {
+        let mut fixture = Fixture::new();
+        // The list of created files can't be replaced.
+        fs::create_dir(fixture.path(".created_by_agents.json.tmp")).unwrap();
+        fs::create_dir(fixture.path("..created_by_agents.json.tmp")).unwrap();
+        assert!(fixture.run("create_file", "a.txt\nx").is_err());
+        assert!(!fixture.path("a.txt").exists());
+        fs::remove_dir(fixture.path("..created_by_agents.json.tmp")).unwrap();
+        fixture.run("create_file", "a.txt\nx").unwrap();
+    }
+
+    #[test]
     fn only_replacing_needs_an_approval() {
         let fixture = Fixture::new();
         let sensitive: Vec<_> = fixture
@@ -889,10 +947,8 @@ mod tests {
     fn creating_never_replaces() {
         let mut fixture = Fixture::new();
         fixture.write("a.txt", "before");
-        assert_eq!(
-            fixture.run("create_file", "a.txt\nafter").unwrap_err(),
-            "it already exists"
-        );
+        let error = fixture.run("create_file", "a.txt\nafter").unwrap_err();
+        assert!(error.starts_with("it already exists"), "{error}");
         assert_eq!(fs::read_to_string(fixture.path("a.txt")).unwrap(), "before");
     }
 
