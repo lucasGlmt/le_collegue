@@ -183,6 +183,7 @@ actions = Actions
 configure = Configurer
 memory = Mémoire
 no-message = Aucun message.
+say-hello = Dites bonjour à { $name }.
 last-message = Aller au dernier message
 older-messages = Messages plus anciens
 conversation-paused = Conversation en pause. Vos messages seront lus à la reprise, depuis « Journal » dans le menu.

@@ -180,6 +180,7 @@ actions = Actions
 configure = Configure
 memory = Memory
 no-message = No messages.
+say-hello = Say hello to { $name }.
 last-message = Go to the latest message
 older-messages = Older messages
 conversation-paused = Conversation paused. Your messages will be read once it is resumed, from "Journal" in the menu.

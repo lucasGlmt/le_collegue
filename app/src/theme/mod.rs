@@ -190,6 +190,25 @@ pub fn colleague_message(cx: &App) -> Hsla {
     cx.theme().muted
 }
 
+/// Behind the messages of the human.
+pub fn human_message(cx: &App) -> Hsla {
+    human_message_of(cx.theme())
+}
+
+fn human_message_of(theme: &Theme) -> Hsla {
+    let share = if theme.is_dark() { 0.32 } else { 0.14 };
+    theme.background.blend(theme.primary.opacity(share))
+}
+
+/// Behind what needs an answer of the human.
+pub fn request(cx: &App) -> Hsla {
+    request_of(cx.theme())
+}
+
+fn request_of(theme: &Theme) -> Hsla {
+    theme.background.blend(theme.warning.opacity(0.1))
+}
+
 /// Behind code and raw text, whatever is around.
 pub fn code(cx: &App) -> Hsla {
     let is_dark = cx.theme().is_dark();

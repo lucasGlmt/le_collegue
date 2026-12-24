@@ -1,16 +1,18 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chart::Part;
 use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyElement, App, AppContext, Context, Entity, EventEmitter, ExternalPaths, Focusable,
-    FontWeight, InteractiveElement, IntoElement, ListAlignment, ParentElement, PathPromptOptions,
-    Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window,
-    div, px,
+    Anchor, AnyElement, App, AppContext, BoxShadow, Context, Entity, EventEmitter, ExternalPaths,
+    Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment, ParentElement,
+    PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, WeakEntity, Window, div, point, px,
 };
+use gpui_base::motion::{Interpolate, Transition, transition};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{
     Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
@@ -27,9 +29,9 @@ use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
 use crate::components::{
-    Arrival, Content, Message, Pace, Reference, Typing, confirm, entrance, error_alert, file_icon,
-    message, presence, promises, raw_text, replying, sprint as sprint_steps, suggestions, toast,
-    toast_error, toast_warning, top_bar,
+    Arrival, Author, Content, Message, Pace, Reference, Typing, appear, avatar, avatar_size,
+    confirm, entrance, error_alert, file_icon, message, presence, promises, raw_text, replying,
+    sprint as sprint_steps, suggestions, toast, toast_error, toast_warning, top_bar,
 };
 use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
@@ -38,6 +40,12 @@ use crate::state::{
     Line, Live, Missions, Notice, Place, Projects, Thread, Unsent, attach, is_waiting, name_of,
 };
 use crate::{labels, site, theme as colors};
+
+/// Widest that messages are, to be read without moving the head.
+const WIDTH: Pixels = px(820.0);
+
+/// How long the text field takes to show that it is used.
+const FOCUS: Duration = Duration::from_millis(180);
 
 /// A file that goes with the next message.
 #[derive(Debug, Clone, PartialEq)]
@@ -259,7 +267,7 @@ impl ChannelScreen {
             });
             // One that is now sent did not just come.
             let kept: Vec<_> = self.arrivals[replaced.clone()].to_vec();
-            let added = std::iter::repeat_with(|| is_new.then(Arrival::now));
+            let added = (0..).map(|rank| is_new.then(|| Arrival::nth(rank)));
             let arrivals: Vec<_> = kept.into_iter().chain(added).take(count).collect();
             self.arrivals.splice(replaced, arrivals);
             self.lines = new;
@@ -463,17 +471,16 @@ impl ChannelScreen {
         let theme = cx.theme();
         let files = self.attachments.iter().enumerate().map(|(index, file)| {
             let name = file.name();
-            h_flex()
+            let id = SharedString::from(format!("attached-{name}"));
+            let chip = h_flex()
                 .debug_selector(move || format!("attachment-{index}"))
                 .max_w(px(260.0))
                 .gap_2()
-                .pl_2()
+                .pl_3()
                 .pr_1()
                 .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
+                .rounded_full()
+                .bg(theme.foreground.opacity(0.07))
                 .text_sm()
                 .child(file_icon(&name, px(16.0), cx))
                 .child(div().min_w_0().truncate().child(name))
@@ -482,6 +489,7 @@ impl ChannelScreen {
                         .debug_selector(move || format!("detach-{index}"))
                         .ghost()
                         .xsmall()
+                        .rounded_full()
                         .icon(IconName::X)
                         .tooltip(tr!("detach"))
                         .disabled(self.is_attaching)
@@ -489,7 +497,8 @@ impl ChannelScreen {
                             this.attachments.remove(index);
                             cx.notify();
                         })),
-                )
+                );
+            appear(id, chip)
         });
         let files: Vec<_> = files.collect();
         (!files.is_empty()).then(|| h_flex().flex_wrap().gap_2().px_1().pt_1().children(files))
@@ -517,15 +526,39 @@ impl ChannelScreen {
             true => Some(tr!("deleting")),
             false => details,
         };
-        let presence = thread
-            .mission()
-            .map(|mission| presence(mission, busy.is_some(), cx));
+        let name = channel_name(place, &self.missions, cx);
+        let face = match place {
+            Place::General => h_flex()
+                .size(avatar_size())
+                .justify_center()
+                .rounded_full()
+                .bg(cx.theme().muted)
+                .child(Icon::new(IconName::MessageSquare).small())
+                .into_any_element(),
+            Place::Private { colleague, .. } => avatar(
+                &author(colleague, self.missions.read(cx)),
+                avatar_size(),
+                cx,
+            )
+            .into_any_element(),
+        };
+        let presence = thread.mission().map(|mission| {
+            div()
+                .absolute()
+                .right(px(-3.0))
+                .bottom(px(-3.0))
+                // Cut out of the avatar.
+                .p(px(2.0))
+                .rounded_full()
+                .bg(cx.theme().background)
+                .child(presence(mission, busy.is_some(), cx))
+        });
 
         top_bar(
             h_flex()
                 .w_full()
-                .gap_4()
-                .justify_between()
+                .gap_3()
+                .child(div().relative().flex_none().child(face).children(presence))
                 .child(
                     v_flex()
                         .flex_1()
@@ -534,14 +567,13 @@ impl ChannelScreen {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
-                                .child(channel_name(place, &self.missions, cx)),
+                                .child(name),
                         )
                         .child(
-                            h_flex()
-                                .gap_2()
+                            div()
+                                .truncate()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .children(presence)
                                 .children(details),
                         ),
                 )
@@ -627,11 +659,13 @@ impl ChannelScreen {
     fn messages(&self, cx: &Context<Self>) -> AnyElement {
         let thread = self.thread.read(cx);
         if self.lines.is_empty() {
-            let text = match thread.is_loaded() {
-                true => tr!("no-message"),
-                // The error says enough.
-                false if thread.error().is_some() => String::new(),
-                false => tr!("loading"),
+            if thread.is_loaded() {
+                return self.welcome(thread.place(), cx);
+            }
+            let text = match thread.error() {
+                // It says enough.
+                Some(_) => String::new(),
+                None => tr!("loading"),
             };
             return div()
                 .flex_1()
@@ -641,17 +675,43 @@ impl ChannelScreen {
         }
 
         let this = cx.entity().downgrade();
-        MessageScroller::new("messages", self.scroller.clone(), move |index, _, cx| {
-            let line = this
-                .upgrade()
-                .and_then(|entity| entity.read(cx).line(index, &this, cx));
-            div().w_full().children(line)
-        })
-        .with_row_style(StyleRefinement::default().pb(px(0.0)))
-        .with_jump_button_label(tr!("last-message"))
-        .flex_1()
-        .min_h_0()
-        .into_any_element()
+        let messages =
+            MessageScroller::new("messages", self.scroller.clone(), move |index, _, cx| {
+                let line = this
+                    .upgrade()
+                    .and_then(|entity| entity.read(cx).line(index, &this, cx));
+                div().w_full().children(line)
+            })
+            .with_row_style(StyleRefinement::default().pb(px(0.0)))
+            .with_jump_button_label(tr!("last-message"))
+            .with_bottom_fade(cx.theme().background);
+        // Another one when the conversation changes.
+        appear("conversation", div().flex_1().min_h_0().child(messages)).into_any_element()
+    }
+
+    /// Instead of messages, when there is none.
+    fn welcome(&self, place: Place, cx: &App) -> AnyElement {
+        let name = channel_name(place, &self.missions, cx);
+        let (face, text) = match place {
+            Place::General => (None, tr!("no-message")),
+            Place::Private { colleague, .. } => (
+                Some(avatar(
+                    &author(colleague, self.missions.read(cx)),
+                    colors::scaled(72.0),
+                    cx,
+                )),
+                tr!("say-hello", name = name.as_str()),
+            ),
+        };
+        let welcome = v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .children(face)
+            .child(muted(text, cx));
+        appear("welcome", welcome).into_any_element()
     }
 
     /// A line, under the day if it is the first one of it.
@@ -659,6 +719,13 @@ impl ChannelScreen {
         let line = self.lines.get(index)?;
         let previous = index.checked_sub(1).and_then(|index| self.lines.get(index));
         let is_next = previous.is_some_and(|previous| follows(previous, line));
+        let is_activity = |line: &Line| matches!(line, Line::Activity(_));
+        let space = match previous {
+            _ if is_next && is_activity(line) => 4.0,
+            _ if is_next => 10.0,
+            Some(previous) if is_activity(previous) || is_activity(line) => 14.0,
+            _ => 24.0,
+        };
         let day = day(line);
         let separator = previous
             .is_none_or(|previous| self::day(previous) != day)
@@ -666,15 +733,21 @@ impl ChannelScreen {
 
         let row = v_flex()
             .w_full()
+            .max_w(WIDTH)
+            .mx_auto()
             // The list adds as much, to be aligned with the text field.
             .px_3()
-            .pt(px(if is_next { 4.0 } else { 16.0 }))
+            .pt(px(space))
             .when(index + 1 == self.lines.len(), |row| row.pb_4())
             .children(separator)
             .child(self.line_content(index, line, is_next, this, cx))
             .into_any_element();
         let arrival = self.arrivals.get(index).and_then(Option::as_ref);
-        Some(entrance(arrival, row, cx))
+        let side = match line {
+            Line::Message { author: None, .. } => px(24.0),
+            _ => px(-12.0),
+        };
+        Some(entrance(arrival, side, row, cx))
     }
 
     fn line_content(
@@ -685,8 +758,7 @@ impl ChannelScreen {
         this: &WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
-        let name =
-            |id| -> SharedString { labels::name(self.missions.read(cx).colleague_name(id)).into() };
+        let named = |id| author(id, self.missions.read(cx));
         let id = ("message", index).into();
         match line {
             Line::Report {
@@ -699,7 +771,7 @@ impl ChannelScreen {
                 let open = mission_link(index, *mission, objective, this, cx);
                 let report = Message {
                     id,
-                    author: Some(name(*author)),
+                    author: Some(named(*author)),
                     at: Some(*at),
                     content: Content::Text(&labels::report(report)),
                     is_next,
@@ -722,10 +794,11 @@ impl ChannelScreen {
                     .map(|(id, objective)| mission_link(index, *id, objective, this, cx));
                 let steps = Message {
                     id,
-                    author: Some(name(*author)),
+                    author: Some(named(*author)),
                     at: Some(*at),
                     content: Content::Element(
-                        sprint_steps(sprint, Pace::of(doer), cx).into_any_element(),
+                        sprint_steps(("sprint", index).into(), sprint, Pace::of(doer), cx)
+                            .into_any_element(),
                     ),
                     is_next,
                     footer: open,
@@ -735,7 +808,7 @@ impl ChannelScreen {
             Line::Message { author, at, text } => {
                 let said = Message {
                     id,
-                    author: author.map(name),
+                    author: author.map(named),
                     at: *at,
                     content: Content::Text(text),
                     is_next,
@@ -757,11 +830,17 @@ impl ChannelScreen {
     ) -> AnyElement {
         let theme = cx.theme();
         let line = h_flex()
-            .px_1()
-            .gap_2()
+            .gap_3()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(div().size(px(4.0)).rounded_full().bg(theme.input))
+            .child(
+                // Under the avatars.
+                h_flex()
+                    .flex_none()
+                    .w(avatar_size())
+                    .justify_center()
+                    .child(div().size(px(5.0)).rounded_full().bg(theme.input)),
+            )
             .child(labels::activity(&entry.event))
             .child(labels::hour(entry.at));
         let mut details = match entry.event {
@@ -804,7 +883,15 @@ impl ChannelScreen {
             .gap_1()
             .child(line)
             .when(is_unfolded, |line| {
-                line.child(v_flex().w_full().gap_1().pl_4().children(details))
+                let details = v_flex().w_full().gap_1().children(details);
+                // Aligned with the messages.
+                line.child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(div().flex_none().w(avatar_size()))
+                        .child(div().flex_1().min_w_0().child(details)),
+                )
             })
             .into_any_element()
     }
@@ -829,6 +916,7 @@ impl ChannelScreen {
             Button::new(name)
                 .debug_selector(|| name.into())
                 .label(label)
+                .rounded_full()
                 .disabled(self.thread.read(cx).is_acting())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let action = action.clone();
@@ -839,6 +927,7 @@ impl ChannelScreen {
             Button::new("trust")
                 .debug_selector(|| "trust".into())
                 .label(tr!("trust", site = site.as_str()))
+                .rounded_full()
                 .disabled(self.thread.read(cx).is_acting())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let site = site.clone();
@@ -852,19 +941,36 @@ impl ChannelScreen {
             reason: tr!("denied"),
         };
 
-        Some(
+        Some(appear(
+            // Another one comes in too.
+            ("request", request),
             v_flex()
                 .flex_none()
-                .p_4()
+                .p_5()
                 .gap_3()
-                .border_1()
-                .border_color(cx.theme().warning)
-                .rounded(px(10.0))
-                .bg(colors::colleague_message(cx))
-                .child(title)
+                .rounded(px(24.0))
+                .bg(colors::request(cx))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .child(
+                            Icon::new(IconName::Hand)
+                                .flex_none()
+                                .mt(px(3.0))
+                                .text_color(cx.theme().warning),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title),
+                        ),
+                )
                 .child(
                     div()
-                        .id(("request", request))
+                        .id(("input", request))
                         .max_h(px(220.0))
                         .overflow_y_scroll()
                         .child(raw_text(text.to_owned().into(), cx)),
@@ -875,15 +981,32 @@ impl ChannelScreen {
                         .gap_2()
                         .child(button("approve", tr!("approve"), approve).primary())
                         .children(trust)
-                        .child(button("deny", tr!("deny"), deny)),
+                        .child(button("deny", tr!("deny"), deny).ghost()),
                 ),
-        )
+        ))
     }
 
-    fn composer(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_empty = self.is_empty(cx);
-        let theme = cx.theme();
         let is_focused = self.draft.focus_handle(cx).is_focused(window);
+        let mut follow = |id: &'static str, is_on: bool| {
+            let target = if is_on { 1.0 } else { 0.0 };
+            transition(id, target, Transition::new(FOCUS), window, cx)
+        };
+        let glow: f32 = follow("glow", is_focused);
+        let filled: f32 = follow("filled", !is_empty);
+        let theme = cx.theme();
+        let shadow = |color, y: f32, blur: f32, spread: f32| BoxShadow {
+            color,
+            offset: point(px(0.0), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(spread),
+            inset: false,
+        };
+        let shadows = vec![
+            shadow(gpui::black().opacity(0.12), 4.0, 16.0, 0.0),
+            shadow(theme.ring.opacity(0.22 * glow), 0.0, 0.0, 3.0 * glow),
+        ];
         let suggested = self.suggested(cx).filter(|_| is_focused);
         let suggested = suggested.map(|(typing, names)| {
             let this = cx.weak_entity();
@@ -920,11 +1043,12 @@ impl ChannelScreen {
             .child(
                 v_flex()
                     .gap_1()
-                    .p(px(6.0))
-                    .rounded(px(12.0))
+                    .p(px(8.0))
+                    .rounded(px(24.0))
                     .border_1()
-                    .border_color(if is_focused { theme.ring } else { theme.input })
+                    .border_color(theme.border.interpolate(&theme.ring, glow))
                     .bg(colors::field(cx))
+                    .shadow(shadows)
                     .children(self.attachments(cx))
                     .child(
                         h_flex()
@@ -934,6 +1058,7 @@ impl ChannelScreen {
                                 Button::new("attach")
                                     .debug_selector(|| "attach".into())
                                     .ghost()
+                                    .rounded_full()
                                     .icon(IconName::Paperclip)
                                     .tooltip(tr!("attach"))
                                     .disabled(self.is_attaching)
@@ -956,6 +1081,9 @@ impl ChannelScreen {
                                 Button::new("send")
                                     .debug_selector(|| "send".into())
                                     .primary()
+                                    .rounded_full()
+                                    // Lights up once there is something to send.
+                                    .opacity(0.5 + 0.5 * filled)
                                     .icon(IconName::ArrowUp)
                                     .tooltip(tr!("send"))
                                     .loading(self.is_attaching)
@@ -968,9 +1096,10 @@ impl ChannelScreen {
             )
             .child(
                 div()
-                    .px_2()
+                    .px_4()
                     .text_xs()
                     .text_color(theme.muted_foreground)
+                    .opacity(filled)
                     .child(tr!("write-help")),
             )
     }
@@ -978,6 +1107,7 @@ impl ChannelScreen {
 
 impl Render for ChannelScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let composer = self.composer(window, cx).into_any_element();
         let thread = self.thread.read(cx);
         let older = thread.has_older().then(|| {
             h_flex().flex_none().justify_center().pt_2().child(
@@ -1000,12 +1130,8 @@ impl Render for ChannelScreen {
         let missions = self.missions.read(cx);
         let authors = thread.replying(missions);
         let replying = (!authors.is_empty()).then(|| {
-            let is_general = thread.place() == Place::General;
-            let names = is_general.then(|| {
-                let names = authors.iter().map(|id| missions.colleague_name(*id));
-                names.map(labels::name).collect::<Vec<_>>().join(", ")
-            });
-            replying(names.map(Into::into), cx)
+            let named: Vec<_> = authors.iter().map(|id| author(*id, missions)).collect();
+            replying(&named, thread.place() == Place::General, cx)
         });
 
         let over = cx.theme().drop_target;
@@ -1024,6 +1150,9 @@ impl Render for ChannelScreen {
             .child(
                 v_flex()
                     .flex_none()
+                    .w_full()
+                    .max_w(WIDTH + px(24.0))
+                    .mx_auto()
                     .px_6()
                     .pt_2()
                     .pb_3()
@@ -1037,7 +1166,7 @@ impl Render for ChannelScreen {
                             .and_then(|mission| self.request(mission, cx)),
                     )
                     .children(promises)
-                    .child(self.composer(window, cx)),
+                    .child(composer),
             )
     }
 }
@@ -1051,19 +1180,21 @@ fn mission_link(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (this, hover) = (this.clone(), theme.border);
+    let (this, hover) = (this.clone(), theme.foreground);
     h_flex()
         .id(("mission", index))
         .debug_selector(move || format!("report-{index}"))
+        .max_w_full()
+        .mt_2()
         .px_3()
-        .py_2()
+        .py_1()
         .gap_2()
-        .border_t_1()
-        .border_color(theme.border)
+        .rounded_full()
+        .bg(theme.muted)
         .text_xs()
         .text_color(theme.muted_foreground)
         .cursor_pointer()
-        .hover(move |style| style.bg(hover))
+        .hover(move |style| style.text_color(hover))
         .on_click(move |_, _, cx| {
             // Fails if the channel was closed.
             let _ = this.update(cx, |_, cx| {
@@ -1071,13 +1202,7 @@ fn mission_link(
             });
         })
         .child(Icon::new(IconName::ListTodo).xsmall())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(labels::mission(objective)),
-        )
+        .child(div().min_w_0().truncate().child(labels::mission(objective)))
         .child(Icon::new(IconName::ChevronRight).xsmall())
         .into_any_element()
 }
@@ -1120,18 +1245,23 @@ fn today() -> Date {
 
 fn day_separator(name: String, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let border = theme.border;
-    let line = move || div().flex_1().h(px(1.0)).bg(border);
     h_flex()
         .w_full()
-        .pb_4()
-        .gap_3()
+        .pt_2()
+        .pb_6()
+        .justify_center()
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted_foreground)
-        .child(line())
         .child(name)
-        .child(line())
+}
+
+fn author(id: Uuid, missions: &Missions) -> Author {
+    let mut colleagues = missions.colleagues().iter();
+    Author {
+        name: labels::name(missions.colleague_name(id)).into(),
+        rank: colleagues.position(|colleague| colleague.id == id),
+    }
 }
 
 fn channel_name(place: Place, missions: &Entity<Missions>, cx: &App) -> String {

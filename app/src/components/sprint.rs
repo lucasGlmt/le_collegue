@@ -2,9 +2,11 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Rems, Styled, Transformation, div, percentage, px, relative, rems,
+    Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Rems, RenderOnce, Styled, Transformation, Window, div, percentage,
+    px, relative, rems,
 };
+use gpui_base::motion::{Transition, transition};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use protocol::{Mission, Sprint, StepStatus};
@@ -16,6 +18,8 @@ use crate::state::{is_waiting, is_working};
 const LINE: Rems = rems(1.5);
 
 const TURN: Duration = Duration::from_millis(1000);
+
+const GROWTH: Duration = Duration::from_millis(600);
 
 /// What happens to the active step of a sprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,8 +43,8 @@ impl Pace {
     }
 }
 
-/// The steps of a long task, and where it stands.
-pub fn sprint(sprint: &Sprint, pace: Pace, cx: &App) -> impl IntoElement + use<> {
+/// The steps of a long task, and where it stands. `id` is unique in the screen.
+pub fn sprint(id: ElementId, sprint: &Sprint, pace: Pace, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let (done, count) = (sprint.done(), sprint.steps.len());
     let is_given_up = sprint.current().is_none() && done < count;
@@ -54,21 +58,38 @@ pub fn sprint(sprint: &Sprint, pace: Pace, cx: &App) -> impl IntoElement + use<>
 
     let steps = sprint.steps.iter().enumerate().map(|(index, step)| {
         let is_pending = step.status == StepStatus::Pending;
+        let is_active = step.status == StepStatus::Active;
+        // Leads to the next one.
+        let path = (index + 1 < count).then(|| {
+            let color = match step.status {
+                StepStatus::Done => theme.success.opacity(0.5),
+                _ => theme.border,
+            };
+            div().flex_1().w(px(2.0)).rounded_full().bg(color)
+        });
         h_flex()
-            .gap_2()
-            .items_start()
+            .gap_3()
+            .items_stretch()
             .child(
-                h_flex()
+                v_flex()
                     .flex_none()
-                    // Centered on the first line of the title.
-                    .h(LINE)
-                    .child(mark(step.status, pace, cx)),
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            // Centered on the first line of the title.
+                            .h(LINE)
+                            .child(mark(step.status, pace, cx)),
+                    )
+                    .children(path),
             )
             .child(
                 div()
                     .debug_selector(move || format!("step-{index}"))
                     .flex_1()
                     .min_w_0()
+                    .when(index + 1 < count, |title| title.pb_2())
+                    .when(is_active, |title| title.font_weight(FontWeight::MEDIUM))
                     .when(is_pending, |title| title.text_color(theme.muted_foreground))
                     .child(step.title.clone()),
             )
@@ -76,7 +97,8 @@ pub fn sprint(sprint: &Sprint, pace: Pace, cx: &App) -> impl IntoElement + use<>
     v_flex()
         .debug_selector(|| "sprint".into())
         .line_height(LINE)
-        .w(px(400.0))
+        .w(px(440.0))
+        .py_1()
         .max_w_full()
         .gap_3()
         .child(
@@ -90,16 +112,40 @@ pub fn sprint(sprint: &Sprint, pace: Pace, cx: &App) -> impl IntoElement + use<>
                         .child(format!("{done}/{count}")),
                 ),
         )
-        .child(
-            div()
-                .h(px(4.0))
-                .w_full()
-                .rounded_full()
-                .overflow_hidden()
-                .bg(theme.border)
-                .child(div().h_full().w(relative(progress)).bg(color)),
-        )
-        .child(v_flex().gap_2().children(steps))
+        .child(Progress {
+            id,
+            done: progress,
+            color,
+        })
+        .child(v_flex().children(steps))
+}
+
+/// A bar that grows each time a step is done.
+#[derive(IntoElement)]
+struct Progress {
+    id: ElementId,
+    /// From 0 to 1.
+    done: f32,
+    color: Hsla,
+}
+
+impl RenderOnce for Progress {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let done = transition(self.id, self.done, Transition::new(GROWTH), window, cx);
+        div()
+            .h(px(6.0))
+            .w_full()
+            .rounded_full()
+            .overflow_hidden()
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(done))
+                    .rounded_full()
+                    .bg(self.color),
+            )
+    }
 }
 
 /// Tells where a step stands.

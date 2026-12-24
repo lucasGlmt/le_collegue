@@ -12,6 +12,7 @@ documents = { path = "../documents" }
 dirs = "6.0.0"
 dotenvy = "0.15.7"
 gpui = "0.3.0"
+gpui-base = "1.1.0"
 gpui-component = "1.1.0"
 gpui-kit-assets = "1.1.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }

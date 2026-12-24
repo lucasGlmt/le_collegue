@@ -292,6 +292,7 @@ dependencies = [
  "dotenvy",
  "fluent-syntax",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",

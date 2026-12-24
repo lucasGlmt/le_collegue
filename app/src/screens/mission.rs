@@ -368,13 +368,14 @@ impl Render for MissionScreen {
                 .gap_6()
                 .child(self.header(&details.mission, cx))
                 .children(self.request(&details.mission, cx))
-                .children(
-                    details
-                        .mission
-                        .sprint
-                        .as_ref()
-                        .map(|sprint| steps(sprint, Pace::of(Some(&details.mission)), cx)),
-                )
+                .children(details.mission.sprint.as_ref().map(|sprint| {
+                    steps(
+                        "sprint".into(),
+                        sprint,
+                        Pace::of(Some(&details.mission)),
+                        cx,
+                    )
+                }))
                 // Those of a conversation have their own dialog.
                 .children((!is_conversation && !details.notes.is_empty()).then(|| {
                     v_flex()
