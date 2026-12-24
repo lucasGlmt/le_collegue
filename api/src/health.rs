@@ -58,7 +58,9 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = [0; 256];
                 let _ = stream.read(&mut request).unwrap();
-                write!(stream, "{answer}\r\n\r\n").unwrap();
+                // At once: the client leaves as soon as it knows the status.
+                let answer = format!("{answer}\r\n\r\n");
+                stream.write_all(answer.as_bytes()).unwrap();
             });
             assert_eq!(check(address).is_ok(), is_healthy, "{answer}");
             server.join().unwrap();
