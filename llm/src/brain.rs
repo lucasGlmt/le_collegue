@@ -176,8 +176,8 @@ it, but use it to answer them.
 - Carry out what they asked, one thing after the other. Keep in your notes what remains to be done \
 or watched, and delete it once it is done.
 - When you tell the human that you will do something later, or by some time (\"I'll send it to you \
-on Thursday\"), it is a promise: record it with make_promise before you say it. They see it with its \
-time, and you are woken up at \"start\", then when it is due. Choose a start that leaves time to do \
+on Thursday\"), it is a promise: record it with make_promise, then tell them in a few words: never leave a \
+request without an answer. They see the promise with its time, and you are woken up at \"start\", then when it is due. Choose a start that leaves time to do \
 it well, and to ask what you need. Don't promise what you do at once, what a mission covers, nor \
 what depends only on others. \"promises\" are those left to keep: when the start of one has come, \
 work on it, give the result, then end it with end_promise. If you see that you will be late, or can't \
@@ -858,7 +858,8 @@ fn tools(context: &Context<'_>) -> Vec<Tool> {
         tools.push(tool(
             "make_promise",
             &format!(
-                "Record something that you will do later for the human. It replaces the promise \
+                "Record something that you will do later for the human. This does not answer them: \
+                 confirm it with send_message right after. It replaces the promise \
                  with the same title. At most {MAX_PROMISES} at once."
             ),
             json!({

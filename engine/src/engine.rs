@@ -22,6 +22,8 @@ use crate::{
 
 /// Failures after which a review is given up, so that the agent goes on.
 const MAX_REVIEW_FAILURES: usize = 3;
+/// Shortest sleep before the time of a promise, so that an agent does not run in circles.
+const MIN_PROMISE_SLEEP: Duration = Duration::from_secs(60);
 /// Longest message that a human can write, in characters.
 pub const MAX_MESSAGE: usize = 4_000;
 
@@ -1427,20 +1429,25 @@ impl Engine {
 
     /// Sleeps until the given time, or longer to respect `min_sleep`.
     fn sleep(&mut self, now: SystemTime, until: SystemTime) {
-        let promise = promise::next(self.promises(), now);
-        let until = promise.map_or(until, |promise| until.min(promise));
-        self.sleep_exactly(now, until.max(now + self.limits.min_sleep));
+        let until = until.max(now + self.limits.min_sleep);
+        let promise = self.next_promise(now);
+        self.sleep_exactly(now, promise.map_or(until, |promise| until.min(promise)));
     }
 
     /// Waits for a message, or for the time of a promise.
     fn rest(&mut self, now: SystemTime) {
         self.log(now, Event::Idled);
-        self.state = match promise::next(self.promises(), now) {
-            Some(until) => State::Sleeping {
-                until: until.max(now + self.limits.min_sleep),
-            },
+        self.state = match self.next_promise(now) {
+            Some(until) => State::Sleeping { until },
             None => State::Idle,
         };
+    }
+
+    /// When to wake up for a promise. It may be sooner than the agent can choose by itself:
+    /// the human relies on it.
+    fn next_promise(&self, now: SystemTime) -> Option<SystemTime> {
+        let next = promise::next(self.promises(), now)?;
+        Some(next.max(now + MIN_PROMISE_SLEEP.min(self.limits.min_sleep)))
     }
 
     fn sleep_exactly(&mut self, now: SystemTime, until: SystemTime) {

@@ -1343,6 +1343,17 @@ fn promises_wake_up_the_agent_until_they_end() {
 }
 
 #[test]
+fn a_promise_is_not_late_because_of_the_shortest_sleep() {
+    for rest in [Decision::Wait, Decision::SleepUntil(at(9000))] {
+        let mut engine = conversation([promise("Report", 200, 300), rest]).with_limits(Limits {
+            min_sleep: Duration::from_secs(900),
+            ..Limits::default()
+        });
+        assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(200) });
+    }
+}
+
+#[test]
 fn impossible_promises_are_refused() {
     let unknown = Decision::EndPromise {
         title: "Report".into(),
