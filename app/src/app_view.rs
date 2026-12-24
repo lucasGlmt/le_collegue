@@ -1160,6 +1160,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tools_are_chosen_one_by_one(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "administration");
+        click(cx, "tab-connectors");
+        click(cx, "set-up-4");
+        click(cx, "setting-url");
+        cx.simulate_input("https://example.com/mcp");
+        // Even the first account needs a name.
+        click(cx, "save-plugin");
+        let plugin = || demo.administration().unwrap().plugins.remove(4);
+        assert!(plugin().accounts.is_empty());
+        click(cx, "account-name");
+        cx.simulate_input("GitHub");
+        click(cx, "save-plugin");
+        assert_eq!(plugin().accounts[0].name, "GitHub");
+
+        click(cx, "choose-tools-4");
+        click(cx, "tool-0");
+        click(cx, "tool-1");
+        click(cx, "tool-free-0");
+        click(cx, "save-tools");
+        let access = || -> Vec<_> {
+            let tools = plugin().accounts.remove(0).tools;
+            tools.into_iter().map(|tool| tool.access).collect()
+        };
+        use protocol::ToolAccess::{Always, Ask, Off};
+        assert_eq!(access(), [Always, Ask, Off]);
+        click(cx, "choose-tools-4");
+        click(cx, "tool-0");
+        click(cx, "save-tools");
+        assert_eq!(access(), [Off, Ask, Off]);
+    }
+
+    #[gpui::test]
     fn a_key_on_several_lines_is_pasted_whole(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
         click(cx, "administration");

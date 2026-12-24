@@ -21,6 +21,7 @@ mod site;
 mod state;
 mod storage;
 mod theme;
+mod tools_form;
 
 use std::process::ExitCode;
 use std::sync::Arc;

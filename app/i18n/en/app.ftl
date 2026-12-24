@@ -412,6 +412,14 @@ account-for = Only for: { $names }
 account-for-nobody = No colleague allowed
 account-saved = Account changed.
 setting-optional = { $label } (optional)
+tools = Tools…
+tools-used = { $count ->
+    [0] No tool enabled
+    [one] { $count } tool enabled
+   *[other] { $count } tools enabled
+}
+tools-saved = Tools changed.
+tool-free = Without asking for your approval
 
 sites = Sites always allowed
 sites-none = No sites

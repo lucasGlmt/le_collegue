@@ -5,11 +5,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
-    Account, AccountDetails, Action, Administration, Author, Channel, Colleague, ColleagueSpending,
-    DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage, JournalPage,
-    MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending, MissionStatus,
-    NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Report, SettingKind,
-    Setup, Spent, Sprint, State, Step, StepStatus, Text, Update,
+    Account, AccountDetails, AccountTool, Action, Administration, Author, Channel, Colleague,
+    ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage,
+    JournalPage, MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
+    MissionStatus, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Report,
+    SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, ToolAccess, ToolChoice,
+    Update,
 };
 use uuid::Uuid;
 
@@ -955,6 +956,7 @@ impl Api for Demo {
                 calendar(world.accounts_of("google-calendar")),
                 prometheus(world.accounts_of("prometheus")),
                 mail(world.accounts_of("mail")),
+                mcp(world.accounts_of("mcp")),
             ],
             setup: Setup {
                 provider: "openai".into(),
@@ -998,6 +1000,9 @@ impl Api for Demo {
     fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
         let mut world = self.world();
         world.check_account(id)?;
+        if id == "mcp" {
+            return Err(refused("invalid_account", "invalid account"));
+        }
         check_settings(plugin_of(id), values)?;
         if world.accounts.iter().all(|account| account.id != id) {
             world.accounts.push(Account {
@@ -1005,6 +1010,7 @@ impl Api for Demo {
                 name: String::new(),
                 colleagues: None,
                 status: set_up_status(id),
+                tools: Vec::new(),
             });
         }
         world.publish(Update::Everything);
@@ -1029,6 +1035,10 @@ impl Api for Demo {
             name: name.into(),
             colleagues: None,
             status: set_up_status(plugin),
+            tools: match plugin {
+                "mcp" => tools(),
+                _ => Vec::new(),
+            },
         });
         world.publish(Update::Everything);
         Ok(())
@@ -1055,6 +1065,22 @@ impl Api for Demo {
         Ok(())
     }
 
+    fn choose_tools(&self, id: &str, new: &ToolChoice) -> Result<(), Error> {
+        let mut world = self.world();
+        let account = world.accounts.iter_mut().find(|account| account.id == id);
+        let account =
+            account.ok_or_else(|| refused("unknown_plugin", "there is no such plugin"))?;
+        let is_known = |name: &String| account.tools.iter().any(|tool| tool.name == *name);
+        if !new.tools.keys().all(is_known) {
+            return Err(refused("invalid_settings", "invalid settings"));
+        }
+        for tool in &mut account.tools {
+            tool.access = new.tools.get(&tool.name).copied().unwrap_or_default();
+        }
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
     fn remove_plugin(&self, id: &str) -> Result<(), Error> {
         let mut world = self.world();
         world.check_account(id)?;
@@ -1072,7 +1098,7 @@ impl Api for Demo {
             return Ok(works(plugin));
         }
         check_settings(plugin, values)?;
-        if matches!(plugin, "google-calendar" | "mail")
+        if matches!(plugin, "google-calendar" | "mail" | "mcp")
             || values.values().all(|value| value.contains(':'))
         {
             return Ok(works(plugin));
@@ -1126,9 +1152,63 @@ fn works(id: &str) -> Text {
             "Access to the calendar \"Demo\"",
             "Accès à l'agenda « Démo »",
         ),
+        "mcp" => text("Connected, 3 tools offered", "Connecté, 3 outils proposés"),
         "mail" => text("Connected to the mailbox", "Connecté à la boîte"),
         "prometheus" => text("Prometheus 3.8.1 is responding", "Prometheus 3.8.1 répond"),
         _ => text("@demo_bot is responding.", "@demo_bot répond."),
+    }
+}
+
+/// What an account of MCP offers.
+fn tools() -> Vec<AccountTool> {
+    [
+        ("list_issues", "Lists the issues of a repository."),
+        ("create_issue", "Creates an issue in a repository."),
+        ("send_report", "Sends the weekly report to the team."),
+    ]
+    .map(|(name, description)| AccountTool {
+        name: name.into(),
+        description: description.into(),
+        access: ToolAccess::Off,
+    })
+    .into()
+}
+
+fn mcp(accounts: Vec<Account>) -> Plugin {
+    Plugin {
+        id: "mcp".into(),
+        name: "MCP".into(),
+        description: text(
+            "Your colleagues use the tools of another service, such as n8n or GitHub.",
+            "Vos collègues utilisent les outils d'un autre service, comme n8n ou GitHub.",
+        ),
+        hosts: Vec::new(),
+        settings: vec![
+            PluginSetting {
+                key: "url".into(),
+                label: text("Address of the MCP server", "Adresse du serveur MCP"),
+                help: text(
+                    "For example https://api.githubcopilot.com/mcp/",
+                    "Par exemple https://api.githubcopilot.com/mcp/",
+                ),
+                kind: SettingKind::Text,
+                is_optional: false,
+            },
+            PluginSetting {
+                key: "token".into(),
+                label: text("Token", "Jeton"),
+                help: text(
+                    "Sent to the server as “Bearer”.",
+                    "Envoyé au serveur comme « Bearer ».",
+                ),
+                kind: SettingKind::Secret,
+                is_optional: true,
+            },
+        ],
+        status: first_status(&accounts),
+        has_many: true,
+        has_choice: true,
+        accounts,
     }
 }
 
@@ -1194,6 +1274,7 @@ fn mail(accounts: Vec<Account>) -> Plugin {
         ],
         status: first_status(&accounts),
         has_many: true,
+        has_choice: false,
         accounts,
     }
 }
@@ -1219,6 +1300,7 @@ fn prometheus(accounts: Vec<Account>) -> Plugin {
         }],
         status: first_status(&accounts),
         has_many: true,
+        has_choice: false,
         accounts,
     }
 }
@@ -1256,6 +1338,7 @@ fn calendar(accounts: Vec<Account>) -> Plugin {
         ],
         status: first_status(&accounts),
         has_many: true,
+        has_choice: false,
         accounts,
     }
 }
@@ -1281,6 +1364,7 @@ fn telegram(accounts: Vec<Account>) -> Plugin {
         }],
         status: first_status(&accounts),
         has_many: false,
+        has_choice: false,
         accounts,
     }
 }
@@ -1312,7 +1396,7 @@ fn plugin_of(account: &str) -> &str {
 
 fn check_plugin(id: &str) -> Result<(), Error> {
     match id {
-        "telegram" | "google-calendar" | "prometheus" | "mail" => Ok(()),
+        "telegram" | "google-calendar" | "prometheus" | "mail" | "mcp" => Ok(()),
         _ => Err(refused("unknown_plugin", "there is no such plugin")),
     }
 }
@@ -1321,7 +1405,7 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
     check_plugin(id)?;
     let keys: &[&str] = match id {
         "google-calendar" => &["calendar", "key"],
-        "prometheus" => &["url"],
+        "prometheus" | "mcp" => &["url"],
         "mail" => &["address", "password", "imap", "smtp"],
         _ => &["token"],
     };
@@ -1331,9 +1415,10 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
             .is_some_and(|value| !value.trim().is_empty())
     };
     if !keys.iter().all(is_filled)
-        || values
-            .keys()
-            .any(|key| !keys.contains(&key.as_str()) && !(id == "mail" && key == "user"))
+        || values.keys().any(|key| {
+            !keys.contains(&key.as_str())
+                && !matches!((id, key.as_str()), ("mail", "user") | ("mcp", "token"))
+        })
     {
         return Err(refused("invalid_settings", "invalid settings"));
     }

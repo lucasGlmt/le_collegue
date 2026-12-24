@@ -267,7 +267,8 @@ fn signal(name: &str) -> String {
 
 /// Splits the name of a skill or signal, which may end with its account.
 fn of_account(name: &str) -> (&str, Option<&str>) {
-    match name.split_once("__") {
+    // Other services may use the same characters in their names.
+    match name.rsplit_once("__") {
         Some((name, account)) => (name, Some(account)),
         None => (name, None),
     }

@@ -56,6 +56,40 @@ impl MailTrouble {
 /// Gives a mailbox to colleagues.
 pub struct Mail;
 
+fn tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: LIST.into(),
+            description: "Lists received mails, oldest first, without their text. The input \
+                              is the id of the last mail you know, to list only the newer ones: \
+                              keep it in your notes. An empty input lists the 12 latest mails."
+                .into(),
+            requires_approval: false,
+            input: None,
+        },
+        Tool {
+            name: READ.into(),
+            description: "Reads a mail, which stays unread for the human. The input is its \
+                              id. Long mails are read in parts: the output then ends with the \
+                              character to continue from, to be given alone on a second line of \
+                              the input."
+                .into(),
+            requires_approval: false,
+            input: None,
+        },
+        Tool {
+            name: SEND.into(),
+            description: "Sends a mail. The input is made of headers, one per line, then an \
+                              empty line, then the text, without any formatting. Headers: \"To:\" \
+                              and optionally \"Cc:\", with addresses separated by commas; \
+                              \"Subject:\"; and to answer a mail, \"Reply to mail:\" with its id."
+                .into(),
+            requires_approval: true,
+            input: None,
+        },
+    ]
+}
+
 impl Plugin for Mail {
     fn manifest(&self) -> Manifest {
         let setting = |key: &str, label, help, kind| Setting {
@@ -73,6 +107,7 @@ impl Plugin for Mail {
             hosts: Vec::new(),
             site: None,
             mail: true,
+            has_choice: false,
             settings: vec![
                 setting(
                     "address",
@@ -100,35 +135,8 @@ impl Plugin for Mail {
         Ok(text!("mail-ready", address = address.as_str()))
     }
 
-    fn tools(&self) -> Vec<Tool> {
-        vec![
-            Tool {
-                name: LIST.into(),
-                description: "Lists received mails, oldest first, without their text. The input \
-                              is the id of the last mail you know, to list only the newer ones: \
-                              keep it in your notes. An empty input lists the 12 latest mails."
-                    .into(),
-                requires_approval: false,
-            },
-            Tool {
-                name: READ.into(),
-                description: "Reads a mail, which stays unread for the human. The input is its \
-                              id. Long mails are read in parts: the output then ends with the \
-                              character to continue from, to be given alone on a second line of \
-                              the input."
-                    .into(),
-                requires_approval: false,
-            },
-            Tool {
-                name: SEND.into(),
-                description: "Sends a mail. The input is made of headers, one per line, then an \
-                              empty line, then the text, without any formatting. Headers: \"To:\" \
-                              and optionally \"Cc:\", with addresses separated by commas; \
-                              \"Subject:\"; and to answer a mail, \"Reply to mail:\" with its id."
-                    .into(),
-                requires_approval: true,
-            },
-        ]
+    fn tools(&self, _: &dyn Host) -> Vec<Tool> {
+        tools()
     }
 
     fn signals(&self) -> Vec<Signal> {
@@ -170,7 +178,7 @@ mod tests {
 
     #[test]
     fn only_sending_needs_an_approval() {
-        let tools = Mail.tools();
+        let tools = tools();
         let risky = tools.iter().filter(|tool| tool.requires_approval);
         let risky: Vec<_> = risky.map(|tool| tool.name.as_str()).collect();
         assert_eq!((tools.len(), risky), (3, vec![SEND]));

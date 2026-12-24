@@ -66,3 +66,17 @@ mail-ready = Connecté à { $address }
 mail-error-address = « { $text } » n'est pas une adresse e-mail
 mail-error-server = « { $text } » n'est pas un serveur, indiquez par exemple imap.gmail.com
 mail-error-refused = identifiant ou mot de passe refusé par { $host }
+
+mcp-description = Vos collègues utilisent les outils d'un autre service, comme n8n ou GitHub.
+mcp-url = Adresse du serveur MCP
+mcp-url-help = Par exemple https://api.githubcopilot.com/mcp/
+mcp-token = Jeton
+mcp-token-help = Envoyé au serveur comme « Bearer ».
+mcp-ready = { $count ->
+    [0] Connecté, aucun outil proposé
+    [one] Connecté, { $count } outil proposé
+   *[other] Connecté, { $count } outils proposés
+}
+mcp-error-token = jeton manquant ou refusé
+mcp-error-unknown = aucun serveur MCP ne répond à cette adresse
+mcp-error-other = refus du serveur ({ $reason })

@@ -9,7 +9,7 @@ use protocol::{
     AccountDetails, Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody,
     Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage, Mission,
     NewAccount, NewColleague, NewMessage, NewMission, Note, PluginTest, PluginValues, Project,
-    ReadMark, Text, Update,
+    ReadMark, Text, ToolChoice, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -321,6 +321,14 @@ impl Api for Http {
         let request = self
             .agent
             .put(format!("{}/plugins/{id}/details", self.base))
+            .header("authorization", &self.authorization);
+        check(request.send_json(new)).map(drop)
+    }
+
+    fn choose_tools(&self, id: &str, new: &ToolChoice) -> Result<(), Error> {
+        let request = self
+            .agent
+            .put(format!("{}/plugins/{id}/tools", self.base))
             .header("authorization", &self.authorization);
         check(request.send_json(new)).map(drop)
     }

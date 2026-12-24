@@ -1,6 +1,8 @@
 //! Checks that the real API and the demo behave the same way for clients.
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,7 +12,7 @@ use engine::{BoxError, Brain, Context, Decision, Skill};
 use plugins::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Telegram};
 use protocol::{
     AccountDetails, Action, Author, Channel, Event, MAX_ACCOUNT_NAME, MissionStatus, NewAccount,
-    PluginStatus, State, Text, Update,
+    PluginStatus, State, Text, ToolAccess, ToolChoice, Update,
 };
 use server::Secret;
 use skills::files::Workspace;
@@ -55,6 +57,7 @@ impl AgentFactory for Sleepers {
             Arc::new(plugins::Calendar),
             Arc::new(plugins::Prometheus),
             Arc::new(plugins::Mail),
+            Arc::new(plugins::Mcp),
         ]
     }
 
@@ -458,6 +461,98 @@ fn check_mail(api: &dyn Api) {
 fn mail_behaves_the_same() {
     check_mail(&Demo::empty());
     with_api(|address| check_mail(&Http::new(address, TOKEN).unwrap()));
+}
+
+/// A server of MCP with the same tools as the demo, that answers with events.
+fn mcp_server() -> String {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/mcp", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for client in server.incoming() {
+            let mut client = client.unwrap();
+            let mut reader = BufReader::new(client.try_clone().unwrap());
+            let (mut head, mut size) = (String::new(), 0);
+            while reader.read_line(&mut head).unwrap() > 2 {
+                let line = head.lines().last().unwrap().to_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    size = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            assert!(head.starts_with("POST /mcp HTTP"), "{head}");
+            assert!(head.contains("authorization: Bearer t0ken\r\n"), "{head}");
+            let result = if body.contains("\"initialize\"") {
+                r#"{"protocolVersion":"2025-06-18"}"#
+            } else if body.contains("tools/list") {
+                r#"{"tools":[{"name":"list_issues"},{"name":"create_issue"},{"name":"send_report"}]}"#
+            } else {
+                "{}"
+            };
+            let event = format!("data: {{\"id\":1,\"result\":{result}}}\n\n");
+            let answer = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close";
+            // The client may leave without waiting for the end.
+            let _ = write!(client, "{answer}\r\n\r\n{event}");
+        }
+    });
+    address
+}
+
+fn check_tools(api: &dyn Api) {
+    let plugin = || api.administration().unwrap().plugins.remove(4);
+    let mut values = BTreeMap::from([("url".to_owned(), mcp_server())]);
+    values.insert("token".into(), "t0ken".into());
+    let refused = api.set_up_plugin("mcp", &values);
+    assert_eq!(code(refused), "invalid_account");
+    assert!(plugin().has_choice && plugin().settings[1].is_optional);
+    api.test_plugin("mcp", &values).unwrap();
+    let new = NewAccount {
+        name: "GitHub".into(),
+        values,
+    };
+    api.add_account("mcp", &new).unwrap();
+    let tools = || plugin().accounts.remove(0).tools;
+    let start = Instant::now();
+    while tools().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let all = tools();
+    let names: Vec<_> = all.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["list_issues", "create_issue", "send_report"]);
+    assert!(all.iter().all(|tool| tool.access == ToolAccess::Off));
+
+    let choice = |name: &str, access| ToolChoice {
+        tools: BTreeMap::from([(name.to_owned(), access)]),
+    };
+    let access = || tools().iter().map(|tool| tool.access).collect::<Vec<_>>();
+    let id = "mcp__github";
+    api.choose_tools(id, &choice("create_issue", ToolAccess::Ask))
+        .unwrap();
+    assert_eq!(
+        access(),
+        [ToolAccess::Off, ToolAccess::Ask, ToolAccess::Off]
+    );
+    // Trying again does not forget the choice.
+    api.test_plugin(id, &BTreeMap::new()).unwrap();
+    assert_eq!(access()[1], ToolAccess::Ask);
+    api.choose_tools(id, &choice("list_issues", ToolAccess::Always))
+        .unwrap();
+    assert_eq!(
+        access(),
+        [ToolAccess::Always, ToolAccess::Off, ToolAccess::Off]
+    );
+    let refused = api.choose_tools(id, &choice("other", ToolAccess::Ask));
+    assert_eq!(code(refused), "invalid_settings");
+    let refused = api.choose_tools("mcp", &ToolChoice::default());
+    assert_eq!(code(refused), "unknown_plugin");
+}
+
+#[test]
+fn tools_are_chosen_the_same_way() {
+    check_tools(&Demo::empty());
+    with_api(|address| check_tools(&Http::new(address, TOKEN).unwrap()));
 }
 
 /// Its agents always wait for a message, and never reply.

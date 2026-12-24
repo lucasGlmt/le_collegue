@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use protocol::{
     AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralMessage,
-    HistoryPage, JournalPage, Mission, NewAccount, Note, Project, Text, Update,
+    HistoryPage, JournalPage, Mission, NewAccount, Note, Project, Text, ToolChoice, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -127,6 +127,9 @@ pub trait Api: Send + Sync {
 
     /// Renames an account and chooses who can use it.
     fn change_account(&self, id: &str, new: &AccountDetails) -> Result<(), Error>;
+
+    /// Chooses the tools of an account that colleagues can use, and how.
+    fn choose_tools(&self, id: &str, new: &ToolChoice) -> Result<(), Error>;
 
     /// Stops an account, or the first one of a plugin, and forgets its settings.
     fn remove_plugin(&self, id: &str) -> Result<(), Error>;

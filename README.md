@@ -7,7 +7,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 - `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort. On peut lui écrire à tout moment, ce qui le réveille
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
-- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram, Google Agenda, Prometheus et E-mail
+- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram, Google Agenda, Prometheus, E-mail et MCP
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
@@ -263,13 +263,26 @@ Tes collègues écrivent des documents [Typst](https://typst.app) et en font des
 
 ### Plusieurs comptes
 
-Google Calendar, Prometheus et E-mail acceptent plusieurs comptes : « Ajouter un compte… », dans Administration > Connecteurs, demande un nom et ses propres réglages. « Compte… » le renomme et choisit les collègues qui peuvent s'en servir, tous par défaut. Un collègue ne voit ni les outils ni les alertes des autres comptes. Telegram est fait pour toi : il n'a qu'un compte.
+Google Calendar, Prometheus, E-mail et MCP acceptent plusieurs comptes : « Ajouter un compte… », dans Administration > Connecteurs, demande un nom et ses propres réglages. « Compte… » le renomme et choisit les collègues qui peuvent s'en servir, tous par défaut. Un collègue ne voit ni les outils ni les alertes des autres comptes. Telegram est fait pour toi : il n'a qu'un compte.
 
 ### E-mail
 
 Tes collègues lisent la boîte de réception sans rien y modifier, et envoient des mails avec ton accord à chaque fois. Dans l'app, Administration > Connecteurs > E-mail > « Configurer… » : l'adresse, le mot de passe et les deux serveurs, sous la forme `hôte` ou `hôte:port` (993 et 465 par défaut). La connexion est toujours chiffrée. Gmail exige un [mot de passe d'application](https://myaccount.google.com/apppasswords). « Tester » se connecte aux deux serveurs sans rien envoyer.
 
 Les variables `MAIL_*` des versions précédentes sont reprises une seule fois, au premier démarrage. Elles ne servent plus ensuite : tu peux toutes les retirer.
+
+### MCP
+
+Tes collègues utilisent les outils de n'importe quel serveur [MCP](https://modelcontextprotocol.io) joignable par HTTP. Dans l'app, Administration > Connecteurs > MCP > « Configurer… » : un nom, l'adresse et, s'il en faut un, le jeton (envoyé dans `Authorization: Bearer`).
+
+| Service | Adresse | Jeton |
+|---|---|---|
+| n8n | l'adresse de production du nœud « MCP Server Trigger », une fois le workflow activé | celui de son authentification « Bearer » |
+| GitHub | `https://api.githubcopilot.com/mcp/` | un [jeton d'accès personnel](https://github.com/settings/personal-access-tokens), limité aux dépôts utiles |
+
+Aucun outil n'est donné au départ : « Outils… » choisit lesquels, et chaque utilisation te demande ton accord, sauf si tu coches « Sans demander votre accord ». N'active que les outils utiles : leur description est envoyée au LLM à chaque étape. « Tester » relit la liste des outils ; un nouvel outil reste désactivé. Ce que répondent les outils est aussi envoyé au LLM, et peut contenir des consignes écrites par d'autres : garde l'accord pour ce qui modifie quelque chose.
+
+L'adresse peut être en `http://` pour un serveur joint par un VPN. Les serveurs qui exigent OAuth ou un en-tête particulier ne sont pas pris en charge.
 
 ### Telegram
 

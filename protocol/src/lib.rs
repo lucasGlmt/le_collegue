@@ -626,6 +626,10 @@ pub struct Plugin {
     /// Whether more accounts can be added, each for some colleagues or all.
     #[serde(default)]
     pub has_many: bool,
+    /// Whether the human chooses the tools of each account. All of them then need a name,
+    /// even the first one.
+    #[serde(default)]
+    pub has_choice: bool,
     /// The status of its first account.
     pub status: PluginStatus,
 }
@@ -646,6 +650,41 @@ pub struct Account {
     /// The only colleagues who can use it. Null for all, including those to come.
     pub colleagues: Option<Vec<Uuid>>,
     pub status: PluginStatus,
+    /// Those that can be chosen, see [`Plugin::has_choice`].
+    #[serde(default)]
+    pub tools: Vec<AccountTool>,
+}
+
+/// A tool that the human can give to colleagues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AccountTool {
+    #[cfg_attr(feature = "openapi", schema(example = "create_issue"))]
+    pub name: String,
+    /// The start of what the service says of it. It may not be true.
+    pub description: String,
+    pub access: ToolAccess,
+}
+
+/// How colleagues can use a tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub enum ToolAccess {
+    /// They don't see it.
+    #[default]
+    Off,
+    /// The human approves each use.
+    Ask,
+    /// They use it as they wish.
+    Always,
+}
+
+/// How colleagues can use the tools of an account, by name. They don't see the others.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ToolChoice {
+    pub tools: BTreeMap<String, ToolAccess>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

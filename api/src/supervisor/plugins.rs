@@ -16,10 +16,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ::plugins::{
     Answer, Body, File, Host, Incoming, MailRequest, MailTrouble, Manifest, Messenger, Network,
-    Outgoing, Plugin, Problem, Signal, Tool,
+    Outgoing, Plugin, Problem, Reply, Request, Signal, Tool,
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
-use protocol::{AccountDetails, NewAccount, PluginSetting, PluginStatus, Text, Update};
+use protocol::{
+    AccountDetails, AccountTool, NewAccount, PluginSetting, PluginStatus, Text, ToolAccess, Update,
+};
 use serde_json::Value;
 use skills::mail::{Account as MailAccount, Mail, Trouble};
 use store::{Account, Store};
@@ -74,6 +76,14 @@ fn needs_approval(author: &str) -> Text {
     )
 }
 
+/// Where the tools chosen by the human are kept.
+const CHOICE: &str = "tool-access";
+/// How long names of tools can be for models.
+const MAX_TOOL_NAME: usize = 64;
+/// How many characters of the description of a tool are shown to the human.
+const MAX_SUMMARY: usize = 200;
+
+type Choice = BTreeMap<String, ToolAccess>;
 type Settings = BTreeMap<String, String>;
 
 /// The plugins of the server.
@@ -137,7 +147,8 @@ impl Plugins {
 
     /// Describes all plugins, with their accounts.
     pub(super) fn describe(&self, accounts: &[Account]) -> Vec<protocol::Plugin> {
-        let running = lock(&self.running);
+        // Not locked while the store is read.
+        let running = lock(&self.running).clone();
         let describe_account = |account: &Account| protocol::Account {
             id: account.id.clone(),
             name: account.name.clone(),
@@ -146,6 +157,9 @@ impl Plugins {
                 Some(runner) => lock(&runner.status).clone(),
                 None => PluginStatus::Off,
             },
+            tools: running
+                .get(&account.id)
+                .map_or_else(Vec::new, |runner| runner.choice()),
         };
         let describe = |plugin: &Arc<dyn Plugin>| {
             let manifest = plugin.manifest();
@@ -171,6 +185,7 @@ impl Plugins {
                 status: first.map_or(PluginStatus::Off, |account| account.status.clone()),
                 accounts,
                 has_many: has_many(&**plugin),
+                has_choice: manifest.has_choice,
             }
         };
         self.all.iter().map(describe).collect()
@@ -276,6 +291,9 @@ impl Supervisor {
         // One change at a time.
         let _changing = lock(&self.assigning);
         let (plugin, account) = self.account(id)?;
+        if plugin.manifest().has_choice && account.id == account.plugin {
+            return Err(SupervisorError::InvalidAccount("it needs a name"));
+        }
         self.save_account(plugin, account, values)
     }
 
@@ -354,6 +372,30 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Chooses the tools of an account that colleagues can use, and how. This takes effect
+    /// at once.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownPlugin`] if it is not set up,
+    /// [`SupervisorError::InvalidSettings`] if one of them does not exist or if there is
+    /// nothing to choose, or [`SupervisorError::Store`].
+    pub fn choose_tools(&self, id: &str, new: &Choice) -> Result<(), SupervisorError> {
+        let _changing = lock(&self.assigning);
+        let runner = lock(&self.plugins.running).get(id).cloned();
+        let runner = runner.ok_or_else(|| SupervisorError::UnknownPlugin(id.into()))?;
+        let known = runner.choice();
+        for name in new.keys() {
+            if known.iter().all(|tool| tool.name != *name) {
+                return Err(SupervisorError::InvalidSettings(format!("unknown: {name}")));
+            }
+        }
+        let text = serde_json::to_string(new).expect("names are texts");
+        self.store().save_plugin_state(id, CHOICE, &text)?;
+        self.publish(Update::Everything);
+        Ok(())
+    }
+
     /// Stops an account, or the first one of a plugin, and forgets its settings. Does
     /// nothing if it has none.
     ///
@@ -380,6 +422,7 @@ impl Supervisor {
     pub fn test_plugin(&self, id: &str, values: Settings) -> Result<Text, SupervisorError> {
         let (plugin, account) = self.account(id)?;
         let manifest = plugin.manifest();
+        let has_choice = manifest.has_choice;
         let is_trial = !values.is_empty();
         let values = trimmed(values);
         let settings = if is_trial {
@@ -399,7 +442,12 @@ impl Supervisor {
             keeps: !is_trial,
             is_stopped: Arc::default(),
         };
-        plugin.test(&host).map_err(SupervisorError::Plugin)
+        let tested = plugin.test(&host).map_err(SupervisorError::Plugin)?;
+        if has_choice && !is_trial {
+            // Its tools may have changed.
+            self.publish(Update::Everything);
+        }
+        Ok(tested)
     }
 
     fn stop_plugin(&self, id: &str) {
@@ -551,6 +599,61 @@ impl Runner {
             Some(access) => colleague.is_some_and(|id| access.contains(&id)),
             None => true,
         }
+    }
+
+    /// Its tools with the names that colleagues see, and how they can use them.
+    fn tools(&self) -> Vec<(Tool, String, ToolAccess)> {
+        let has_choice = self.host.manifest.has_choice;
+        // Without the choice of the human, none can be used.
+        let choice: Choice = match has_choice {
+            true => {
+                let kept = self.host.load(CHOICE).ok().flatten();
+                kept.and_then(|kept| serde_json::from_str(&kept).ok())
+                    .unwrap_or_default()
+            }
+            false => Choice::new(),
+        };
+        let mut names = HashSet::new();
+        let mut tools = Vec::new();
+        for tool in self.plugin.tools(&self.host) {
+            let access = match (has_choice, tool.requires_approval) {
+                (true, _) => choice.get(&tool.name).copied().unwrap_or_default(),
+                (false, true) => ToolAccess::Ask,
+                (false, false) => ToolAccess::Always,
+            };
+            // Those of a service may only differ by what models don't accept.
+            let others = (2..).map(|number| format!("{number}_{}", tool.name));
+            let mut candidates = std::iter::once(tool.name.clone())
+                .chain(others)
+                .map(|name| self.host.named(&name));
+            let name = candidates.find(|name| !names.contains(name));
+            let name = name.unwrap_or_default();
+            names.insert(name.clone());
+            tools.push((tool, name, access));
+        }
+        tools
+    }
+
+    /// The tools that the human can choose.
+    fn choice(&self) -> Vec<AccountTool> {
+        if !self.host.manifest.has_choice {
+            return Vec::new();
+        }
+        let summary = |text: &str| {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            match text.char_indices().nth(MAX_SUMMARY) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text,
+            }
+        };
+        let tools = self.tools().into_iter();
+        tools
+            .map(|(tool, _, access)| AccountTool {
+                description: summary(&tool.description),
+                name: tool.name,
+                access,
+            })
+            .collect()
     }
 
     /// Completes the description of a tool or signal with the name of the account.
@@ -1025,17 +1128,29 @@ impl Supervisor {
 impl Supervisor {
     /// The tools of the plugins that a colleague can use for now.
     pub(super) fn plugin_skills(&self, colleague: Uuid) -> Vec<Box<dyn Skill>> {
-        let running = lock(&self.plugins.running);
+        // Not locked while the store is read.
+        let running = lock(&self.plugins.running).clone();
         let mut skills: Vec<Box<dyn Skill>> = Vec::new();
         let mut runners = sorted(&running);
         runners.retain(|runner| runner.is_for(Some(colleague)));
         for runner in runners {
-            for tool in runner.plugin.tools() {
+            for (tool, name, access) in runner.tools() {
+                if access == ToolAccess::Off {
+                    continue;
+                }
+                let description = match &tool.input {
+                    Some(schema) => format!(
+                        "{}\nThe input is a JSON object that follows this schema: {schema}\n",
+                        tool.description
+                    ),
+                    None => tool.description,
+                };
                 skills.push(Box::new(PluginSkill {
-                    name: runner.host.named(&tool.name),
-                    description: runner.about(&tool.description),
+                    name,
+                    description: runner.about(&description),
                     runner: Arc::clone(runner),
-                    tool,
+                    tool: tool.name,
+                    requires_approval: access == ToolAccess::Ask,
                 }));
             }
         }
@@ -1091,7 +1206,8 @@ impl PluginWatch {
 /// A tool of an account.
 struct PluginSkill {
     runner: Arc<Runner>,
-    tool: Tool,
+    tool: String,
+    requires_approval: bool,
     /// What colleagues see of it.
     name: String,
     description: String,
@@ -1107,22 +1223,19 @@ impl Skill for PluginSkill {
     }
 
     fn requires_approval(&self) -> bool {
-        self.tool.requires_approval
+        self.requires_approval
     }
 
     fn check(&self, input: &str) -> Result<(), BoxError> {
         let checked = self
             .runner
             .plugin
-            .check(&self.runner.host, &self.tool.name, input);
+            .check(&self.runner.host, &self.tool, input);
         checked.map_err(|error| error.to_string().into())
     }
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        let done = self
-            .runner
-            .plugin
-            .run(&self.runner.host, &self.tool.name, input);
+        let done = self.runner.plugin.run(&self.runner.host, &self.tool, input);
         done.map_err(|error| error.to_string().into())
     }
 }
@@ -1185,10 +1298,15 @@ impl PluginHost {
         })
     }
 
-    /// The name of a tool or signal for colleagues: accounts must not share any.
+    /// The name of a tool or signal for colleagues: accounts must not share any, and models
+    /// only accept some characters.
     fn named(&self, name: &str) -> String {
         let suffix = self.account.strip_prefix(&self.manifest.id);
-        format!("{name}{}", suffix.unwrap_or_default())
+        let suffix = suffix.unwrap_or_default();
+        let is_accepted = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        let mut name = name.replace(|c| !is_accepted(c), "_");
+        name.truncate(MAX_TOOL_NAME.saturating_sub(suffix.len()));
+        format!("{name}{suffix}")
     }
 }
 
@@ -1212,6 +1330,11 @@ impl Host for PluginHost {
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
         self.network
             .ask(&self.manifest, &self.settings, url, Some(Body::Json(body)))
+    }
+
+    fn exchange(&self, request: &Request<'_>) -> Result<Reply, Problem> {
+        self.network
+            .exchange(&self.manifest, &self.settings, request)
     }
 
     fn file(&self, path: &str) -> Option<Vec<u8>> {

@@ -415,6 +415,14 @@ account-for = Réservé à : { $names }
 account-for-nobody = Aucun collègue autorisé
 account-saved = Compte modifié.
 setting-optional = { $label } (facultatif)
+tools = Outils…
+tools-used = { $count ->
+    [0] Aucun outil activé
+    [one] { $count } outil activé
+   *[other] { $count } outils activés
+}
+tools-saved = Outils modifiés.
+tool-free = Sans demander votre accord
 
 sites = Sites toujours autorisés
 sites-none = Aucun site

@@ -15,6 +15,7 @@ mod calendar;
 mod google;
 mod i18n;
 mod mail;
+mod mcp;
 mod network;
 mod prometheus;
 mod rich;
@@ -22,12 +23,14 @@ mod telegram;
 
 use std::error::Error;
 use std::fmt;
+use std::time::Duration;
 
 use protocol::{PluginStatus, SettingKind, Text};
 use serde_json::Value;
 
 pub use calendar::Calendar;
 pub use mail::{Mail, MailRequest, MailTrouble};
+pub use mcp::Mcp;
 pub use network::{Body, Network};
 pub use prometheus::Prometheus;
 pub use telegram::Telegram;
@@ -72,8 +75,9 @@ pub trait Plugin: Send + Sync {
         None
     }
 
-    /// What it lets colleagues do. This never changes.
-    fn tools(&self) -> Vec<Tool> {
+    /// What it lets colleagues do. This reaches nothing, and only changes with what is
+    /// kept for it.
+    fn tools(&self, _host: &dyn Host) -> Vec<Tool> {
         Vec::new()
     }
 
@@ -123,6 +127,8 @@ pub struct Tool {
     pub description: String,
     /// Whether the human must approve each use.
     pub requires_approval: bool,
+    /// The JSON schema of its input, unless the description says it all.
+    pub input: Option<Value>,
 }
 
 /// Something that a plugin looks for.
@@ -226,6 +232,9 @@ pub struct Manifest {
     /// Whether it uses a mailbox, see [`Host::mail`]. Its settings are then `address`,
     /// `password`, `imap`, `smtp`, and `user` if it is not the address.
     pub mail: bool,
+    /// Whether it is not known in advance what its tools do. Each account then has a name,
+    /// and the human chooses which of its tools can be used, and how.
+    pub has_choice: bool,
     /// What the human has to fill in.
     pub settings: Vec<Setting>,
     /// Sent with all its requests: names, and values where `{key}` stands for a setting.
@@ -290,6 +299,16 @@ pub trait Host {
         file: &File<'_>,
     ) -> Result<Answer, Problem>;
 
+    /// Sends something to one of the sites of the [`Manifest`], for protocols that need more
+    /// than [`post`](Self::post).
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn exchange(&self, _request: &Request<'_>) -> Result<Reply, Problem> {
+        Err(Problem(Text::untranslated("this is not supported")))
+    }
+
     /// The content of a file of the workspace of colleagues, `None` if it can't be read.
     fn file(&self, path: &str) -> Option<Vec<u8>>;
 
@@ -344,6 +363,30 @@ pub struct File<'a> {
     pub kind: &'static str,
     /// What it holds.
     pub content: Vec<u8>,
+}
+
+/// Something precise to send to a site.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    /// As in [`Host::post`]. It can also be the [`Manifest::site`] alone.
+    pub url: &'a str,
+    /// Sent besides those of the [`Manifest`].
+    pub headers: &'a [(&'a str, &'a str)],
+    /// Sent as JSON. Without any, this is a request to delete.
+    pub body: Option<&'a Value>,
+    /// How long to wait for the whole answer.
+    pub timeout: Duration,
+}
+
+/// What a site answers to a [`Request`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    /// The status of HTTP.
+    pub status: u16,
+    /// What JSON-RPC answers, even if it comes as events. Null if there is none.
+    pub body: Value,
+    /// The session of MCP that was opened, if there is one.
+    pub session: Option<String>,
 }
 
 /// What a site answers.

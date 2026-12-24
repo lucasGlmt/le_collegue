@@ -7,7 +7,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
-use protocol::{Account, Administration, Plugin, PluginStatus};
+use protocol::{Account, Administration, Plugin, PluginStatus, ToolAccess};
 
 use super::AdministrationScreen;
 use crate::account_form::AccountForm;
@@ -15,6 +15,7 @@ use crate::components::{confirm, toast, toast_error};
 use crate::i18n::{language, tr};
 use crate::labels;
 use crate::plugin_form::PluginForm;
+use crate::tools_form::ToolsForm;
 
 impl AdministrationScreen {
     pub(super) fn connectors(&self, known: &Administration, cx: &Context<Self>) -> Div {
@@ -32,7 +33,13 @@ impl AdministrationScreen {
         if plugin.accounts.is_empty() {
             let description = plugin.description.get(language().code()).to_owned();
             let color = cx.theme().muted_foreground;
-            let set_up = self.form_button("set-up", index, tr!("plugin-set-up"), plugin, false);
+            let set_up = self.form_button(
+                "set-up",
+                index,
+                tr!("plugin-set-up"),
+                plugin,
+                plugin.has_choice,
+            );
             return block.child(row(
                 plugin.name.clone(),
                 [(description, color)],
@@ -102,6 +109,15 @@ impl AdministrationScreen {
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
         }
+        if !account.tools.is_empty() {
+            let overview = self.overview.clone();
+            let (title, account) = (plugin.name.clone(), account.clone());
+            buttons.push(
+                button("choose-tools", tr!("tools")).on_click(move |_, window, cx| {
+                    ToolsForm::open(overview.clone(), &title, &account, window, cx);
+                }),
+            );
+        }
         if plugin.has_many {
             let (overview, missions) = (self.overview.clone(), self.missions.clone());
             let (title, account) = (plugin.name.clone(), account.clone());
@@ -156,7 +172,14 @@ impl AdministrationScreen {
             };
             (text, theme.muted_foreground)
         });
-        row(title, std::iter::once(status).chain(access), buttons)
+        let used = account.tools.iter();
+        let used = used.filter(|tool| tool.access != ToolAccess::Off).count();
+        let tools = (!account.tools.is_empty()).then(|| match used {
+            0 => (tr!("tools-used", count = 0), theme.warning),
+            _ => (tr!("tools-used", count = used), theme.muted_foreground),
+        });
+        let lines = std::iter::once(status).chain(tools).chain(access);
+        row(title, lines, buttons)
     }
 
     fn test(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{AccountDetails, ErrorBody, NewAccount, PluginTest, PluginValues};
+use protocol::{AccountDetails, ErrorBody, NewAccount, PluginTest, PluginValues, ToolChoice};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -14,12 +14,13 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(test))
         .routes(routes!(add_account))
         .routes(routes!(change_account))
+        .routes(routes!(choose_tools))
 }
 
 /// Fill in the settings of a plugin and start it
 ///
 /// The id is the one of an account, or of a plugin to add its first account.
-/// All values are required. They can't be read afterwards.
+/// Values are required, unless their setting is optional. They can't be read afterwards.
 #[utoipa::path(
     put,
     path = "/{id}",
@@ -124,6 +125,34 @@ async fn change_account(
 ) -> Result<StatusCode, ApiError> {
     blocking(supervisor, move |supervisor| {
         supervisor.change_account(&id, new)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Choose the tools of an account that colleagues can use
+///
+/// They see none until then. This takes effect at once.
+#[utoipa::path(
+    put,
+    path = "/{id}/tools",
+    tag = "administration",
+    operation_id = "choose_tools",
+    params(("id" = String, Path, description = "Id of the account", example = "mcp__github")),
+    request_body = ToolChoice,
+    responses(
+        (status = NO_CONTENT),
+        (status = NOT_FOUND, body = ErrorBody),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "Unknown tool")
+    )
+)]
+async fn choose_tools(
+    State(supervisor): State<Shared>,
+    Path(id): Path<String>,
+    Json(new): Json<ToolChoice>,
+) -> Result<StatusCode, ApiError> {
+    blocking(supervisor, move |supervisor| {
+        supervisor.choose_tools(&id, &new.tools)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

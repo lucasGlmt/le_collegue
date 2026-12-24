@@ -1248,7 +1248,7 @@ impl AgentFactory for Pipe {
                     }
                     Some(Event::HumanSaid { text, channel }) if text == "list tools" => {
                         let names = context.skills.iter().map(|skill| skill.name.as_str());
-                        let names: Vec<_> = names.filter(|n| n.starts_with("write_")).collect();
+                        let names: Vec<_> = names.filter(|n| n.contains("write_")).collect();
                         Decision::Say {
                             text: names.join(", "),
                             channel: *channel,
@@ -1278,7 +1278,7 @@ impl AgentFactory for Pipe {
     }
 
     fn plugins(&self) -> Vec<Arc<dyn plugins::Plugin>> {
-        vec![Arc::new(self.clone()), Arc::new(Diary)]
+        vec![Arc::new(self.clone()), Arc::new(Diary), Arc::new(Toolbox)]
     }
 }
 
@@ -1297,11 +1297,12 @@ impl plugins::Plugin for Diary {
         Ok(Text::untranslated("ready"))
     }
 
-    fn tools(&self) -> Vec<plugins::Tool> {
+    fn tools(&self, _: &dyn plugins::Host) -> Vec<plugins::Tool> {
         vec![plugins::Tool {
             name: "write_diary".into(),
             description: String::new(),
             requires_approval: true,
+            input: None,
         }]
     }
 
@@ -1573,6 +1574,85 @@ fn colleagues_use_the_tools_of_plugins_once_set_up() {
 
     supervisor.remove_plugin("diary").unwrap();
     assert!(!sees_it());
+}
+
+/// Gives tools that nobody knows in advance.
+struct Toolbox;
+
+impl plugins::Plugin for Toolbox {
+    fn manifest(&self) -> plugins::Manifest {
+        plugins::Manifest {
+            id: "box".into(),
+            has_choice: true,
+            ..plugins::Telegram.manifest()
+        }
+    }
+
+    fn test(&self, _: &dyn plugins::Host) -> Result<Text, plugins::Problem> {
+        Ok(Text::untranslated("ready"))
+    }
+
+    fn tools(&self, _: &dyn plugins::Host) -> Vec<plugins::Tool> {
+        let long = format!("write_{}", "x".repeat(100));
+        let names = [
+            "write_a.b",
+            "write_a b",
+            long.as_str(),
+            &format!("{long}y"),
+            "write_unused",
+        ];
+        let tools = names.map(|name| plugins::Tool {
+            name: name.into(),
+            description: String::new(),
+            requires_approval: true,
+            input: None,
+        });
+        tools.into()
+    }
+
+    fn run(&self, _: &dyn plugins::Host, tool: &str, _: &str) -> Result<String, plugins::Problem> {
+        Ok(tool.into())
+    }
+}
+
+#[test]
+fn only_chosen_tools_are_given_with_names_for_models() {
+    let database = Database::new();
+    let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let new = protocol::NewAccount {
+        name: "Work".into(),
+        values: [("token".to_owned(), "1".to_owned())].into(),
+    };
+    supervisor.add_account("box", new).unwrap();
+    let tools = || {
+        let id = ada.conversation.overview.mission.id();
+        let from = wait_for(&supervisor, id, is_idle_or_sleeping)
+            .overview
+            .journal_len;
+        let say = Action::Say {
+            text: "list tools".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        match eventually(|| supervisor.journal(id, from + 1, 1).unwrap().pop()).event {
+            Event::AgentSaid { text, .. } => text,
+            event => panic!("{event:?}"),
+        }
+    };
+    assert_eq!(tools(), "");
+    let long = format!("write_{}", "x".repeat(100));
+    let names = ["write_a.b", "write_a b", long.as_str(), &format!("{long}y")];
+    let choice = names.map(|name| (name.to_owned(), protocol::ToolAccess::Always));
+    supervisor
+        .choose_tools("box__work", &choice.into())
+        .unwrap();
+    let expected = format!(
+        "write_a_b__work, 2_write_a_b__work, write_{}__work, 2_write_{}__work",
+        "x".repeat(52),
+        "x".repeat(50)
+    );
+    assert_eq!(tools(), expected);
 }
 
 #[test]

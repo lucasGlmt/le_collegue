@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
-use protocol::{AccountDetails, Administration, NewAccount, Text};
+use protocol::{AccountDetails, Administration, NewAccount, Text, ToolChoice};
 use uuid::Uuid;
 
 use super::{Live, ask};
@@ -103,6 +103,16 @@ impl Overview {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), Error>> {
         self.change(cx, move |api| api.change_account(&id, &new))
+    }
+
+    /// Chooses the tools of an account that colleagues can use.
+    pub fn choose_tools(
+        &self,
+        id: String,
+        new: ToolChoice,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.choose_tools(&id, &new))
     }
 
     /// Stops an account and forgets its settings.
