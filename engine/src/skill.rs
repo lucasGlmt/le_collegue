@@ -27,6 +27,12 @@ pub trait Skill: Send {
         false
     }
 
+    /// Whether a reviewer must be told what it was used on, as a source of the work: true for
+    /// what reads something, false for what computes.
+    fn is_source(&self) -> bool {
+        self.is_read_only()
+    }
+
     /// Whether the human already approved this precise input, so that nobody is
     /// asked again. Only matters if the skill needs an approval.
     fn is_approved(&self, _input: &str) -> bool {
@@ -70,6 +76,10 @@ impl<S: Skill + ?Sized> Skill for Box<S> {
 
     fn is_read_only(&self) -> bool {
         (**self).is_read_only()
+    }
+
+    fn is_source(&self) -> bool {
+        (**self).is_source()
     }
 
     fn is_approved(&self, input: &str) -> bool {

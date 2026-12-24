@@ -245,6 +245,14 @@ impl Workspace {
         self.shown(path, MAX_PAGES)
     }
 
+    /// The text of a PDF, a Word or an Excel document. `None` for any other file.
+    pub(crate) fn document_text(&self, path: &str) -> Result<Option<String>, BoxError> {
+        match is_document(&self.file(path)?) {
+            true => Ok(Some(self.shown(path, 0)?.text)),
+            false => Ok(None),
+        }
+    }
+
     /// Same as [`document`](Self::document), with at most `max_pages` images.
     fn shown(&self, path: &str, max_pages: usize) -> Result<Document, BoxError> {
         let file = self.file(path)?;

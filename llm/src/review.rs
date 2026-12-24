@@ -21,7 +21,7 @@ nor how: judge only what is in front of you.
 - \"requests\" are the words of the human, oldest first: the latest wins. \"documents\" are what \
 was made for them. \"sources\" are the data that was read to make them, as it was then: it wins over what use_skill reads now.
 - First, check every figure, name and date, and every sentence that claims something, against the \
-sources. Compute again: totals, shares, differences, rankings. \"Grows every month\" is only true \
+sources. Compute again, with the skill run_script if you have it: totals, shares, differences, rankings. \"Grows every month\" is only true \
 if each month is above the previous one: compare them one by one. Trust no figure because it \
 looks right.
 - Then, check that everything the human asked for is there, as they asked.

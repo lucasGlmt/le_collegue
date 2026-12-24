@@ -1294,7 +1294,7 @@ impl Engine {
         };
         let is_reading = |name: &str| {
             let mut skills = std::iter::zip(&self.skills, &self.infos);
-            skills.any(|(skill, info)| info.name == name && skill.is_read_only())
+            skills.any(|(skill, info)| info.name == name && skill.is_source())
         };
         let history = (reviews.history)(project);
         let source = |path: &str| (reviews.source)(project, path);

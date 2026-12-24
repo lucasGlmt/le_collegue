@@ -302,6 +302,7 @@ skill = { $name ->
     [read_mail] Read an email
     [send_mail] Send an email
     [notify_human] Send a notification
+    [run_script] Run a calculation
     [read_web_page] Read a web page
     [read_trusted_page] Read a web page
     [run_mission] Run a mission
@@ -536,6 +537,7 @@ project-used = { $name ->
     [replace_own_file] File changed
     [send_mail] Email sent
     [read_mail] Email read
+    [run_script] Calculation run
     [read_web_page] Web page read
     [read_trusted_page] Web page read
    *[other] { skill }

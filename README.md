@@ -273,6 +273,12 @@ Tes collègues écrivent des documents [Typst](https://typst.app) et en font des
 - Les paquets de Typst Universe (`@preview/…`) ne sont pas pris en charge
 - Un document a une minute pour être produit, et les fichiers sont limités à 20 Mio
 
+### Calculs
+
+Pour compter, un collègue écrit un petit programme JavaScript au lieu de calculer de tête : « combien a-t-on vendu par région dans `ventes.xlsx` ? ». Le programme lit lui-même les fichiers du workspace (CSV, Excel, textes), même trop longs pour être lus en entier par le modèle. Il est gardé dans le journal, et le relecteur peut en écrire aussi pour vérifier les chiffres.
+
+Il s'exécute sans te demander, car il ne peut que lire le workspace et répondre : pas de réseau, pas de commandes, pas d'écriture. Chaque programme a son propre processus, sans les clés du serveur, arrêté après 20 secondes ou au-delà de 256 Mio de mémoire.
+
 ### Plusieurs comptes
 
 Google Calendar, Prometheus, E-mail et MCP acceptent plusieurs comptes : « Ajouter un compte… », dans Administration > Connecteurs, demande un nom et ses propres réglages. « Compte… » le renomme et choisit les collègues qui peuvent s'en servir, tous par défaut. Un collègue ne voit ni les outils ni les alertes des autres comptes. Telegram est fait pour toi : il n'a qu'un compte.

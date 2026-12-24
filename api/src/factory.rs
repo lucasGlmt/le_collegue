@@ -4,6 +4,7 @@ use engine::{BoxError, Brain, Mission, Skill};
 use llm::LlmBrain;
 use plugins::{Calendar, Mail, Mcp, Plugin, Prometheus, Telegram};
 use skills::files::Workspace;
+use skills::script::Scripts;
 use skills::web::Web;
 
 use protocol::{Price, Setup};
@@ -14,13 +15,15 @@ use crate::{AgentFactory, Meter};
 /// The agents run in production: their brain is an LLM, chosen as described by
 /// [`llm::Settings::from_env`].
 ///
-/// They all have access to the same files, in the workspace, and to the web. The rest
+/// They all have access to the same files, in the workspace, to scripts and to the web. The rest
 /// comes from plugins. Add a skill to [`skills`](AgentFactory::skills) to give it to all agents.
 pub struct LlmFactory {
     /// The model, and what it costs.
     pub llm: llm::Settings,
     /// Where agents can read and write files.
     pub workspace: Workspace,
+    /// How agents run scripts.
+    pub scripts: Scripts,
     /// How agents read web pages.
     pub web: Web,
     /// The sites that agents read without asking, to tell the human.
@@ -83,6 +86,7 @@ impl AgentFactory for LlmFactory {
             // It does nothing until it has one.
             None => Vec::new(),
         };
+        skills.push(self.scripts.skill());
         skills.extend(self.web.skills());
         skills
     }

@@ -8,6 +8,7 @@ use std::time::Duration;
 use engine::BoxError;
 use skills::files::Workspace;
 use skills::mail::Account as MailAccount;
+use skills::script::Scripts;
 use skills::web::Web;
 use store::{Account, Store, StoreError};
 use tokio::net::TcpListener;
@@ -37,6 +38,7 @@ pub async fn serve(config: Config) -> Result<(), BoxError> {
     let factory = LlmFactory {
         llm,
         workspace: Workspace::open(&config.workspace)?,
+        scripts: Scripts::new(std::env::current_exe()?, config.workspace.canonicalize()?),
         web: Web::new(&config.web_sites)?,
         web_sites: config.web_sites,
     };

@@ -8,6 +8,7 @@ use calamine::{DataRef, ExcelDateTime, Reader as _, SheetType, Xlsx};
 use engine::BoxError;
 use quick_xml::Reader;
 use quick_xml::events::Event;
+use serde_json::Value;
 
 /// Longest content of a Word or Excel document, in bytes, once decompressed.
 const MAX_XML: u64 = 50 * 1024 * 1024;
@@ -41,13 +42,13 @@ pub(crate) fn pdf(content: &[u8]) -> Result<String, BoxError> {
     Ok(text.trim().to_owned())
 }
 
-/// The text of an Excel document (.xlsx), without its layout: the sheets that are not empty,
-/// with a line for each row, and tabs between the cells.
-///
-/// # Errors
-///
-/// If it is damaged, protected or too big: a part of a table would lead to wrong totals.
-pub(crate) fn xlsx(content: &[u8]) -> Result<String, BoxError> {
+/// Longest table given to a script, in cells, the empty ones included.
+const MAX_CELLS: usize = 2_000_000;
+
+type Workbook<'a> = Xlsx<Cursor<&'a [u8]>>;
+
+/// Opens an Excel document, unless it is too big.
+fn open(content: &[u8]) -> Result<Workbook<'_>, BoxError> {
     // A small file can hide a huge one.
     let mut archive = zip::ZipArchive::new(Cursor::new(content))
         .map_err(|error| format!("this is not an Excel document: {error}"))?;
@@ -63,16 +64,74 @@ pub(crate) fn xlsx(content: &[u8]) -> Result<String, BoxError> {
         return Err("this document is too big to be read".into());
     }
 
-    let mut workbook = Xlsx::new(Cursor::new(content))
-        .map_err(|error| format!("this is not an Excel document: {error}"))?;
-    let sheets: Vec<_> = workbook
-        .sheets_metadata()
-        .iter()
+    let workbook = Xlsx::new(Cursor::new(content));
+    Ok(workbook.map_err(|error| format!("this is not an Excel document: {error}"))?)
+}
+
+/// The sheets that hold cells.
+fn names(workbook: &Workbook<'_>) -> Vec<String> {
+    let sheets = workbook.sheets_metadata().iter();
+    sheets
         .filter(|sheet| sheet.typ == SheetType::WorkSheet)
         .map(|sheet| sheet.name.clone())
-        .collect();
+        .collect()
+}
+
+/// The names of the sheets of an Excel document.
+///
+/// # Errors
+///
+/// If it is damaged, protected or too big.
+pub(crate) fn sheets(content: &[u8]) -> Result<Vec<String>, BoxError> {
+    Ok(names(&open(content)?))
+}
+
+/// The rows of a sheet of an Excel document. Numbers stay numbers, and empty cells are null.
+///
+/// # Errors
+///
+/// If it is damaged, protected or too big.
+pub(crate) fn table(content: &[u8], sheet: &str) -> Result<Vec<Vec<Value>>, BoxError> {
+    let mut workbook = open(content)?;
+    let mut cells = workbook.worksheet_cells_reader(sheet)?;
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    let mut size = 0;
+    while let Some(cell) = cells.next_cell_with_formula()? {
+        let value = match (&cell.value, cell.formula) {
+            (DataRef::Int(number), _) => Value::from(*number),
+            (DataRef::Float(number), _) => Value::from(*number),
+            (DataRef::Bool(value), _) => Value::from(*value),
+            (value, formula) => match (shown(value), formula) {
+                // Some programs do not keep the result.
+                (text, Some(formula)) if text.is_empty() => format!("={formula}").into(),
+                (text, _) if text.is_empty() => continue,
+                (text, _) => text.into(),
+            },
+        };
+        let (row, column) = (cell.pos.0 as usize, cell.pos.1 as usize);
+        let width = rows.get(row).map_or(0, Vec::len);
+        size += (row + 1).saturating_sub(rows.len()) + (column + 1).saturating_sub(width);
+        if size > MAX_CELLS {
+            return Err("this sheet is too big to be read".into());
+        }
+        rows.resize(rows.len().max(row + 1), Vec::new());
+        let row = &mut rows[row];
+        row.resize(row.len().max(column + 1), Value::Null);
+        row[column] = value;
+    }
+    Ok(rows)
+}
+
+/// The text of an Excel document (.xlsx), without its layout: the sheets that are not empty,
+/// with a line for each row, and tabs between the cells.
+///
+/// # Errors
+///
+/// If it is damaged, protected or too big: a part of a table would lead to wrong totals.
+pub(crate) fn xlsx(content: &[u8]) -> Result<String, BoxError> {
+    let mut workbook = open(content)?;
     let mut text = String::new();
-    for name in sheets {
+    for name in names(&workbook) {
         // Cell by cell: a whole sheet would keep in memory all the empty cells between two others.
         let mut cells = workbook.worksheet_cells_reader(&name)?;
         // Where the last one written is.
@@ -297,6 +356,24 @@ mod tests {
             "----\nSHEET Sales\nTea & co\tTwo lines\n800\t\t\t12.5\n\t1600\t=A3*3\n\
              ----\nSHEET Dates\n2025-10-13\t2025-10-13 12:00:00\t06:00:00\t36:00:00"
         );
+    }
+
+    #[test]
+    fn sheets_are_given_to_scripts_with_their_numbers() {
+        let rows = r#"<row r="2"><c r="A2"><v>800</v></c><c r="C2" t="s"><v>0</v></c><c r="D2" s="1"><v>45943</v></c><c r="E2"><f>A2*3</f></c></row>"#;
+        let content = excel(&[("Sales", rows), ("Empty", "")]);
+        assert_eq!(sheets(&content).unwrap(), ["Sales", "Empty"]);
+        assert_eq!(
+            serde_json::to_string(&table(&content, "Sales").unwrap()).unwrap(),
+            r#"[[],[800.0,null,"Tea & co","2025-10-13","=A2*3"]]"#
+        );
+        assert!(table(&content, "Empty").unwrap().is_empty());
+        let far = r#"<row r="1048576"><c r="A1048576"><v>1</v></c></row>"#;
+        assert!(table(&excel(&[("Far", far)]), "Far").is_ok());
+        let wide: String = (1..200)
+            .map(|row| format!(r#"<row r="{row}"><c r="XFD{row}"><v>2</v></c></row>"#))
+            .collect();
+        assert!(table(&excel(&[("Wide", &wide)]), "Wide").is_err());
     }
 
     #[test]
