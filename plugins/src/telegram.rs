@@ -140,9 +140,19 @@ fn bot(host: &dyn Host) -> Result<String, Problem> {
     Ok(bot.username)
 }
 
+/// To show a link, Telegram would read its page: an address made up by a colleague could
+/// give away private data, and nobody approved it.
+fn no_preview() -> Value {
+    json!({ "is_disabled": true })
+}
+
 fn write(host: &dyn Host, chat: i64, text: &Rich, thread: Option<&str>) -> Result<(), Problem> {
     for part in text.parts(MAX_LEN) {
-        let plain = json!({ "chat_id": chat, "text": part.text });
+        let plain = json!({
+            "chat_id": chat,
+            "text": part.text,
+            "link_preview_options": no_preview(),
+        });
         let mut answer = if part.entities.is_empty() {
             ask(host, "sendMessage", &plain)?
         } else {
@@ -550,8 +560,7 @@ impl Messenger for Telegram {
         let mut body = json!({
             "chat_id": chat,
             "text": text,
-            // Telegram would read a page that is not approved yet.
-            "link_preview_options": { "is_disabled": true },
+            "link_preview_options": no_preview(),
         });
         if can_reply {
             let button =
@@ -662,7 +671,10 @@ mod tests {
                         body: json!({ "ok": false, "description": "Bad Request" }),
                     });
                 }
-                "sendMessage" if !body["link_preview_options"].is_null() => {
+                "sendMessage" if body["link_preview_options"]["is_disabled"] != true => {
+                    panic!("Telegram would read the links of {body}");
+                }
+                "sendMessage" if body["text"].as_str().unwrap().contains("\n\n") => {
                     self.asked.borrow_mut().push(body.clone());
                     json!({ "message_id": self.next_message() })
                 }
