@@ -10,13 +10,14 @@ use engine::{BoxError, Brain, Context, Decision, Skill};
 use plugins::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Telegram};
 use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Text, Update};
 use server::Secret;
+use skills::files::Workspace;
 use store::Store;
 use uuid::Uuid;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// Its agents always sleep.
-struct Sleepers;
+struct Sleepers(Workspace);
 
 impl Brain for Sleepers {
     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
@@ -38,10 +39,11 @@ impl AgentFactory for Sleepers {
     }
 
     fn file(&self, path: &str) -> Result<Vec<u8>, BoxError> {
-        match path {
-            "ventes/bilan.pdf" => Ok(b"%PDF-\xff".to_vec()),
-            _ => Err("it does not exist".into()),
-        }
+        self.0.content(path)
+    }
+
+    fn workspace(&self) -> Option<Workspace> {
+        Some(self.0.clone())
     }
 
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
@@ -49,7 +51,7 @@ impl AgentFactory for Sleepers {
     }
 
     fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
-        Ok(Box::new(Self))
+        Ok(Box::new(Self(self.0.clone())))
     }
 
     fn skills(&self, _: &engine::Mission) -> Vec<Box<dyn Skill>> {
@@ -102,7 +104,11 @@ impl Messenger for FakeTelegram {
 fn with_api(test: impl FnOnce(&str)) {
     let directory = std::env::temp_dir().join(format!("client-test-{}", Uuid::new_v4()));
     let store = Store::open(directory.join("api.db")).unwrap();
-    let supervisor = Supervisor::start(store, Sleepers).unwrap();
+    let sales = directory.join("workspace/ventes");
+    std::fs::create_dir_all(&sales).unwrap();
+    std::fs::write(sales.join("bilan.pdf"), b"%PDF-\xff").unwrap();
+    let workspace = Workspace::open(directory.join("workspace")).unwrap();
+    let supervisor = Supervisor::start(store, Sleepers(workspace)).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -145,6 +151,18 @@ fn check(api: &dyn Api) {
     let file = api.file("ventes/bilan.pdf").unwrap();
     assert!(file.starts_with(b"%PDF-"));
     assert_eq!(code(api.file("a & b?.pdf")), "unknown_file");
+
+    let root = api.folder("").unwrap();
+    assert_eq!((root.path.as_str(), root.entries.len()), ("", 1));
+    assert_eq!(
+        (root.entries[0].path.as_str(), root.entries[0].size),
+        ("ventes", None)
+    );
+    let sales = api.folder("ventes").unwrap();
+    assert_eq!(sales.entries[0].path, "ventes/bilan.pdf");
+    assert!(sales.entries[0].size.is_some());
+    assert_eq!(code(api.folder("a & b?")), "unknown_folder");
+    assert_eq!(code(api.project_history(Uuid::nil(), 0)), "unknown_project");
 
     let draft = api.create_mission(ada.id, "Test").unwrap();
     assert_eq!(draft.status, MissionStatus::Draft);

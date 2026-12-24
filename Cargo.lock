@@ -1260,6 +1260,7 @@ dependencies = [
  "serde",
  "serde_json",
  "server",
+ "skills",
  "store",
  "thiserror 2.0.23",
  "tokio",

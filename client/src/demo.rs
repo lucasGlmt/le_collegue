@@ -6,12 +6,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
     Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
-    Entry, Event, GeneralMessage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
-    MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price, Report, SettingKind, Setup,
-    Spent, Sprint, State, Step, StepStatus, Text, Update,
+    Entry, Event, Folder, GeneralMessage, HistoryPage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS,
+    Mission, MissionSpending, MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price,
+    Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, Update,
 };
 use uuid::Uuid;
 
+use crate::demo_files::Files;
 use crate::{Api, Error, Updates, check_domain};
 
 /// How many days of spending are detailed.
@@ -37,6 +38,7 @@ struct World {
     /// The plugins whose settings are filled in, by id.
     plugged: BTreeSet<String>,
     watchers: Vec<Sender<Update>>,
+    files: Files,
 }
 
 #[derive(Debug)]
@@ -113,6 +115,7 @@ impl Demo {
             )
             .id;
         let zoe = world.add_colleague("Zoé", "").id;
+        world.files = Files::new(ada, marcel, zoe);
 
         world.announce("Bonjour à tous ! Qui peut préparer la réunion de jeudi ?");
         world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
@@ -711,15 +714,20 @@ fn refused(code: &str, message: &str) -> Error {
     }
 }
 
-/// The only file of the demonstration.
-const REPORT: &str = "ventes/bilan.pdf";
-
 impl Api for Demo {
     fn file(&self, path: &str) -> Result<Vec<u8>, Error> {
-        match path {
-            REPORT => Ok(include_bytes!("../demo/bilan.pdf").to_vec()),
-            _ => Err(refused("unknown_file", "can't read this file")),
-        }
+        let content = self.world().files.content(path);
+        content.ok_or_else(|| refused("unknown_file", "can't read this file"))
+    }
+
+    fn folder(&self, path: &str) -> Result<Folder, Error> {
+        let folder = self.world().files.folder(path);
+        folder.ok_or_else(|| refused("unknown_folder", "can't read this folder"))
+    }
+
+    fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error> {
+        let history = self.world().files.history(id, from);
+        history.ok_or_else(|| refused("unknown_project", "unknown project"))
     }
 
     fn colleagues(&self) -> Result<Vec<Colleague>, Error> {

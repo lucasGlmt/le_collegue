@@ -48,6 +48,29 @@ pub fn init(cx: &mut App) {
     });
 }
 
+/// Tells kinds of things apart at a glance.
+#[derive(Debug, Clone, Copy)]
+pub enum Tint {
+    Red,
+    Orange,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+}
+
+pub fn tint(tint: Tint) -> Hsla {
+    let color = match tint {
+        Tint::Red => 0xf87171,
+        Tint::Orange => 0xfbab5c,
+        Tint::Green => 0x4ec98a,
+        Tint::Teal => 0x45c8c0,
+        Tint::Blue => 0x7ba2ff,
+        Tint::Purple => 0xb79af7,
+    };
+    rgb(color).into()
+}
+
 /// Behind the messages of the human.
 pub fn human_message() -> Hsla {
     rgb(ACCENT).into()

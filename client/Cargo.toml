@@ -19,5 +19,6 @@ axum = "0.8.9"
 engine = { path = "../engine" }
 plugins = { path = "../plugins" }
 server = { path = "../server" }
+skills = { path = "../skills" }
 store = { path = "../store" }
 tokio = { version = "1.55.0", features = ["net", "rt-multi-thread"] }

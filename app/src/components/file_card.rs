@@ -4,8 +4,9 @@ use gpui::{
     App, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::{ActiveTheme, Icon, h_flex};
-use gpui_kit_assets::IconName;
+use gpui_component::{ActiveTheme, h_flex};
+
+use super::file_icon;
 
 type Open = dyn Fn(&str, &mut Window, &mut App);
 
@@ -37,11 +38,6 @@ pub fn file_card(path: SharedString, cx: &App) -> impl IntoElement + use<> {
                 open(&path, window, cx);
             }
         })
-        .child(
-            Icon::new(IconName::FileText)
-                .size(px(18.0))
-                .flex_none()
-                .text_color(theme.muted_foreground),
-        )
+        .child(file_icon(&name, px(18.0), cx))
         .child(div().min_w_0().truncate().child(name))
 }

@@ -118,6 +118,8 @@ error-refused = { $code ->
     [protected_note] Cette note ne peut pas être modifiée.
     [invalid_note] Note vide ou trop longue.
     [unknown_file] Ce fichier n'existe plus, ou ne peut pas être lu.
+    [unknown_folder] Ce dossier n'existe plus, ou ne peut pas être lu.
+    [unknown_project] Ce projet n'existe plus.
     [invalid_site] Ce site ne peut pas être autorisé.
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
     [invalid_settings] Configuration incomplète ou invalide.
@@ -281,6 +283,7 @@ skill = { $name ->
     [list_files] Parcourir des fichiers
     [read_file] Lire un fichier
     [create_file] Créer un fichier
+    [create_pdf] Créer un PDF
     [replace_file] Modifier un fichier
     [replace_own_file] Modifier un fichier
     [list_mails] Parcourir les e-mails
@@ -417,3 +420,67 @@ setup-mail = Adresse e-mail
 setup-mail-none = Aucune
 setup-version = Version de l'API
 setup-help = Ces réglages se modifient dans le fichier .env du serveur.
+
+## Workspace
+
+workspace = Workspace
+projects = Projets
+folders = Dossiers
+files = Fichiers
+history = Historique
+file-name = Nom
+file-kind = Type
+file-owner = Responsable
+file-changed = Modifié
+file-size = Taille
+changed-at = Modifié : { $when }
+date-format = %d/%m/%Y
+size-bytes = { $size } o
+size-kilobytes = { $size } Ko
+size-megabytes = { $size } Mo
+folder-empty = Aucun fichier
+files-omitted = { $count ->
+    [one] { $count } autre élément non affiché
+   *[other] { $count } autres éléments non affichés
+}
+file-pdf = PDF
+file-spreadsheet = Tableur
+file-document = Document
+file-slides = Présentation
+file-text = Texte
+file-typst = Document Typst
+file-image = Image
+file-audio = Audio
+file-video = Vidéo
+file-archive = Archive
+file-code = Données ou code
+file-font = Police
+file-other = Fichier
+you = Vous
+reviewer = Relecteur
+project-requested = Demande
+project-answered = Réponse : { $question }
+project-joined = A rejoint le projet
+project-planned = Étapes prévues
+project-step-finished = Étape terminée
+project-step-stopped = Étape abandonnée
+project-said = Message
+project-used = { $name ->
+    [list_files] Fichiers parcourus
+    [read_file] Fichier lu
+    [create_file] Fichier créé
+    [create_pdf] PDF créé
+    [replace_file] Fichier modifié
+    [replace_own_file] Fichier modifié
+    [send_mail] E-mail envoyé
+    [read_mail] E-mail lu
+    [read_web_page] Page web lue
+    [read_trusted_page] Page web lue
+   *[other] { skill }
+}
+project-sent-to-review = Relecture demandée
+project-reviewed = { $count ->
+    [0] Aucun problème
+    [one] { $count } problème
+   *[other] { $count } problèmes
+}

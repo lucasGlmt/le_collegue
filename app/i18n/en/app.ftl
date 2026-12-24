@@ -115,6 +115,8 @@ error-refused = { $code ->
     [protected_note] This note cannot be changed.
     [invalid_note] The note is empty or too long.
     [unknown_file] This file no longer exists, or cannot be read.
+    [unknown_folder] This folder no longer exists, or can't be read.
+    [unknown_project] This project no longer exists.
     [invalid_site] This site cannot be allowed.
     [unknown_plugin] This connector does not exist on the server.
     [invalid_settings] Incomplete or invalid configuration.
@@ -278,6 +280,7 @@ skill = { $name ->
     [list_files] Browse files
     [read_file] Read a file
     [create_file] Create a file
+    [create_pdf] Create a PDF
     [replace_file] Change a file
     [replace_own_file] Change a file
     [list_mails] Browse emails
@@ -414,3 +417,67 @@ setup-mail = Email address
 setup-mail-none = None
 setup-version = API version
 setup-help = These settings are changed in the .env file of the server.
+
+## Workspace
+
+workspace = Workspace
+projects = Projects
+folders = Folders
+files = Files
+history = History
+file-name = Name
+file-kind = Type
+file-owner = Owner
+file-changed = Modified
+file-size = Size
+changed-at = Modified: { $when }
+date-format = %Y-%m-%d
+size-bytes = { $size } B
+size-kilobytes = { $size } KB
+size-megabytes = { $size } MB
+folder-empty = No file
+files-omitted = { $count ->
+    [one] { $count } more item not shown
+   *[other] { $count } more items not shown
+}
+file-pdf = PDF
+file-spreadsheet = Spreadsheet
+file-document = Document
+file-slides = Presentation
+file-text = Text
+file-typst = Typst document
+file-image = Image
+file-audio = Audio
+file-video = Video
+file-archive = Archive
+file-code = Data or code
+file-font = Font
+file-other = File
+you = You
+reviewer = Reviewer
+project-requested = Request
+project-answered = Answer: { $question }
+project-joined = Joined the project
+project-planned = Planned steps
+project-step-finished = Step finished
+project-step-stopped = Step given up
+project-said = Message
+project-used = { $name ->
+    [list_files] Files browsed
+    [read_file] File read
+    [create_file] File created
+    [create_pdf] PDF created
+    [replace_file] File changed
+    [replace_own_file] File changed
+    [send_mail] Email sent
+    [read_mail] Email read
+    [read_web_page] Web page read
+    [read_trusted_page] Web page read
+   *[other] { skill }
+}
+project-sent-to-review = Review requested
+project-reviewed = { $count ->
+    [0] No problem
+    [one] { $count } problem
+   *[other] { $count } problems
+}

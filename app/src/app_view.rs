@@ -20,7 +20,9 @@ use crate::colleague_form::{ColleagueForm, Created};
 use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast, toast_error, toast_warning};
 use crate::i18n::{APP_NAME, tr};
 use crate::route::{Navigate, Route};
-use crate::screens::{AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen};
+use crate::screens::{
+    AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
+};
 use crate::state::{FileError, Live, Missions, Place, download};
 
 /// The frame around screens, which also decides which one is shown.
@@ -130,7 +132,7 @@ impl AppView {
         self.channels.retain(|place, _| exists(*place));
         let is_open = match self.route {
             Route::Channel(place) | Route::Conversation { place, .. } => exists(place),
-            Route::Missions | Route::Mission(_) | Route::Administration => true,
+            Route::Missions | Route::Mission(_) | Route::Workspace | Route::Administration => true,
         };
         if !is_open {
             self.navigate(Route::Channel(Place::General), window, cx);
@@ -176,6 +178,10 @@ impl AppView {
             Route::Missions => show(cx.new(|cx| MissionsScreen::new(missions, cx)), window, cx),
             Route::Mission(id) => mission(id, Route::Missions, window, cx),
             Route::Conversation { id, place } => mission(id, Route::Channel(place), window, cx),
+            Route::Workspace => {
+                let screen = cx.new(|cx| WorkspaceScreen::new(api, live, missions, cx));
+                show(screen, window, cx)
+            }
             Route::Administration => {
                 let server = self.server.clone();
                 let screen =
@@ -242,6 +248,14 @@ impl AppView {
             cx,
         );
 
+        let workspace = self.link(
+            "workspace",
+            tr!("workspace"),
+            Some(Icon::new(IconName::HardDrive).into_any_element()),
+            0,
+            Route::Workspace,
+            cx,
+        );
         let administration = self.link(
             "administration",
             tr!("administration"),
@@ -286,6 +300,7 @@ impl AppView {
                         .pt_1()
                         .gap(px(2.0))
                         .child(general)
+                        .child(workspace)
                         .child(missions)
                         .child(self.colleagues_title(cx))
                         .children(colleagues)
@@ -690,6 +705,38 @@ mod tests {
         let _ = std::fs::remove_file(&saved);
         assert_eq!(cx.opened_path(), Some(saved));
         assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
+    }
+
+    #[gpui::test]
+    fn the_workspace_is_browsed(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        click(cx, "workspace");
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Workspace);
+        // Neither a project nor inside one.
+        assert!(cx.debug_bounds("tab-history").is_none());
+
+        click(cx, "project-0");
+        assert!(cx.debug_bounds("timeline").is_none());
+        click(cx, "tab-history");
+        assert!(cx.debug_bounds("timeline").is_some());
+        click(cx, "tab-files");
+        // The deliverables come first.
+        click(cx, "folder-0");
+        assert!(cx.debug_bounds("tab-history").is_none());
+
+        let saved = crate::state::downloads().join("bilan-t4.pdf");
+        cx.executor().allow_parking();
+        click(cx, "file-0");
+        let content = std::fs::read(&saved).unwrap();
+        let _ = std::fs::remove_file(&saved);
+        assert_eq!(cx.opened_path(), Some(saved));
+        assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
+
+        click(cx, "path-1");
+        assert!(cx.debug_bounds("tab-history").is_some());
+        click(cx, "path-0");
+        assert!(cx.debug_bounds("project-1").is_some());
     }
 
     #[gpui::test]

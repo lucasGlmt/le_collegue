@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use protocol::{
-    Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody, GeneralChannel,
-    GeneralMessage, Instructions, JournalPage, Mission, NewColleague, NewMessage, NewMission, Note,
-    PluginTest, PluginValues, ReadMark, Text, Update,
+    Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody, Folder,
+    GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage, Mission, NewColleague,
+    NewMessage, NewMission, Note, PluginTest, PluginValues, ReadMark, Text, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -333,6 +333,19 @@ impl Api for Http {
         let body = response.body_mut().with_config().limit(MAX_FILE_SIZE);
         body.read_to_vec()
             .map_err(|error| Error::Unreachable(error.to_string()))
+    }
+
+    fn folder(&self, path: &str) -> Result<Folder, Error> {
+        let request = self
+            .agent
+            .get(format!("{}/workspace", self.base))
+            .query("path", path)
+            .header("authorization", &self.authorization);
+        read(request.call())
+    }
+
+    fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error> {
+        self.get(&format!("/projects/{id}/history?from={from}"))
     }
 
     fn updates(&self) -> Result<Updates, Error> {

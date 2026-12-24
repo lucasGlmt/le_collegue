@@ -3,6 +3,7 @@
 
 mod administration;
 mod connection;
+mod explorer;
 mod files;
 mod live;
 mod missions;
@@ -18,6 +19,7 @@ use uuid::Uuid;
 
 pub use administration::Overview;
 pub use connection::{Connect, Credentials, connect, forget, load, save};
+pub use explorer::{Explorer, View};
 #[cfg(test)]
 pub use files::downloads;
 pub use files::{FileError, download};
