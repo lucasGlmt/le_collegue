@@ -263,6 +263,10 @@ Tes collègues écrivent des documents [Typst](https://typst.app) et en font des
 - Les paquets de Typst Universe (`@preview/…`) ne sont pas pris en charge
 - Un document a une minute pour être produit, et les fichiers sont limités à 20 Mio
 
+### Plusieurs comptes
+
+Google Calendar et Prometheus acceptent plusieurs comptes : « Ajouter un compte… », dans Administration > Connecteurs, demande un nom et ses propres réglages. « Compte… » le renomme et choisit les collègues qui peuvent s'en servir, tous par défaut. Un collègue ne voit ni les outils ni les alertes des autres comptes. Telegram est fait pour toi : il n'a qu'un compte.
+
 ### Telegram
 
 Le canal Général peut aussi vivre dans une conversation avec un bot Telegram :

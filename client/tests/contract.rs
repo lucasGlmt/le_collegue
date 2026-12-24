@@ -8,7 +8,10 @@ use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
 use plugins::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Telegram};
-use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Text, Update};
+use protocol::{
+    AccountDetails, Action, Author, Channel, Event, MAX_ACCOUNT_NAME, MissionStatus, NewAccount,
+    PluginStatus, State, Text, Update,
+};
 use server::Secret;
 use skills::files::Workspace;
 use store::Store;
@@ -47,7 +50,11 @@ impl AgentFactory for Sleepers {
     }
 
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
-        vec![Arc::new(FakeTelegram)]
+        vec![
+            Arc::new(FakeTelegram),
+            Arc::new(plugins::Calendar),
+            Arc::new(plugins::Prometheus),
+        ]
     }
 
     fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
@@ -358,6 +365,66 @@ fn check_plugins(api: &dyn Api) {
 fn plugins_behave_the_same() {
     check_plugins(&Demo::empty());
     with_api(|address| check_plugins(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_accounts(api: &dyn Api) {
+    let accounts = || api.administration().unwrap().plugins.remove(2).accounts;
+    let values = || BTreeMap::from([("url".to_owned(), "http://127.0.0.1:9".to_owned())]);
+    let new = |name: &str| NewAccount {
+        name: name.into(),
+        values: values(),
+    };
+    let details = |name: &str, colleagues| AccountDetails {
+        name: name.into(),
+        colleagues,
+    };
+    let ada = api.create_colleague("Ada", "").unwrap().id;
+    api.set_up_plugin("prometheus", &values()).unwrap();
+    api.add_account("prometheus", &new(" Home ")).unwrap();
+    for name in ["", "home", &"a".repeat(MAX_ACCOUNT_NAME + 1)] {
+        let refused = api.add_account("prometheus", &new(name));
+        assert_eq!(code(refused), "invalid_account");
+    }
+    let telegram = NewAccount {
+        name: "Work".into(),
+        values: BTreeMap::from([("token".into(), "1:a".into())]),
+    };
+    assert_eq!(
+        code(api.add_account("telegram", &telegram)),
+        "invalid_account"
+    );
+    assert_eq!(code(api.add_account("other", &new("a"))), "unknown_plugin");
+
+    let all = accounts();
+    let id = all[1].id.as_str();
+    assert_eq!((all[0].id.as_str(), id), ("prometheus", "prometheus__home"));
+    assert_eq!((all[0].name.as_str(), all[1].name.as_str()), ("", "Home"));
+    api.change_account(id, &details("House", Some(vec![ada])))
+        .unwrap();
+    assert_eq!(accounts()[1].name, "House");
+    assert_eq!(accounts()[1].colleagues, Some(vec![ada]));
+    let refused = api.change_account(id, &details(" ", None));
+    assert_eq!(code(refused), "invalid_account");
+    let refused = api.change_account(id, &details("House", Some(vec![Uuid::new_v4()])));
+    assert_eq!(code(refused), "unknown_colleague");
+    let refused = api.change_account("prometheus__x", &details("X", None));
+    assert_eq!(code(refused), "unknown_plugin");
+
+    // Its settings change without its name.
+    api.set_up_plugin(id, &values()).unwrap();
+    assert_eq!(accounts()[1].name, "House");
+    api.delete_colleague(ada).unwrap();
+    assert_eq!(accounts()[1].colleagues, Some(Vec::new()));
+    api.remove_plugin("prometheus").unwrap();
+    assert_eq!(accounts().len(), 1);
+    api.remove_plugin(id).unwrap();
+    assert!(accounts().is_empty());
+}
+
+#[test]
+fn accounts_behave_the_same() {
+    check_accounts(&Demo::empty());
+    with_api(|address| check_accounts(&Http::new(address, TOKEN).unwrap()));
 }
 
 /// Its agents always wait for a message, and never reply.

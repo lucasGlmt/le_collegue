@@ -122,6 +122,7 @@ error-refused = { $code ->
     [unknown_project] Ce projet n'existe plus.
     [invalid_site] Ce site ne peut pas être autorisé.
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
+    [invalid_account] Ce nom est déjà utilisé, ou trop long.
     [invalid_settings] Configuration incomplète ou invalide.
     [unknown_price] Plafond impossible : le prix du modèle est inconnu.
     [agent_stopped] Ce collègue est arrêté à la suite d'une erreur. Consultez les journaux du serveur.
@@ -192,6 +193,7 @@ approval = { $skill ->
     [add_event] { $name } demande à ajouter cet événement à votre agenda :
    *[other] { $name } demande à utiliser { $skill } avec ces données :
 }
+approval-account = Compte « { $account } ». { $text }
 approval-change-mission = { $name } propose un nouvel objectif pour « { $mission } » :
 approval-resume-mission = { $name } propose de reprendre cette mission :
 approval-cancel-mission = { $name } propose d'arrêter définitivement cette mission :
@@ -305,6 +307,7 @@ skill = { $name ->
     [list_alerts] Consulter les alertes
    *[other] { $name }
 }
+with-account = { $text } ({ $account })
 event-skill-succeeded = { $skill } : réussi
 event-skill-failed = { $skill } : échec
 event-approval-requested = { $skill } : accord demandé
@@ -399,6 +402,18 @@ plugin-saved = { $name } est configuré.
 plugin-removed = Connecteur retiré.
 plugin-remove-help = Sa configuration sera supprimée du serveur et devra être saisie à nouveau.
 plugin-failed = En panne, nouvel essai automatique : { $reason }
+plugin-off = Compte non configuré. Retirez-le, puis ajoutez-le à nouveau.
+
+# Le nom d'un connecteur, puis celui du compte.
+account-named = { $plugin } · { $name }
+account-add = Ajouter un compte…
+account-change = Compte…
+account-name = Nom du compte
+account-access = Collègues autorisés
+account-for-all = Tous les collègues
+account-for = Réservé à : { $names }
+account-for-nobody = Aucun collègue autorisé
+account-saved = Compte modifié.
 
 sites = Sites toujours autorisés
 sites-none = Aucun site

@@ -620,7 +620,55 @@ pub struct Plugin {
     pub hosts: Vec<String>,
     /// What to fill in to use it. Their values are never given.
     pub settings: Vec<PluginSetting>,
+    /// Those that are filled in, oldest first.
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+    /// Whether more accounts can be added, each for some colleagues or all.
+    #[serde(default)]
+    pub has_many: bool,
+    /// The status of its first account.
     pub status: PluginStatus,
+}
+
+/// Highest number of characters in the name of an [`Account`].
+pub const MAX_ACCOUNT_NAME: usize = 40;
+
+/// A service to which a plugin is linked, with its own values of the settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Account {
+    /// It never changes. That of its plugin, unless this one already had an account.
+    #[cfg_attr(feature = "openapi", schema(example = "google-calendar__work"))]
+    pub id: String,
+    /// Tells it from the others of the plugin. May be empty.
+    #[cfg_attr(feature = "openapi", schema(example = "Work"))]
+    pub name: String,
+    /// The only colleagues who can use it. Null for all, including those to come.
+    pub colleagues: Option<Vec<Uuid>>,
+    pub status: PluginStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct NewAccount {
+    /// Can't be blank, nor the one of another account of the plugin.
+    #[cfg_attr(feature = "openapi", schema(example = "Work"))]
+    pub name: String,
+    /// See [`PluginValues`].
+    pub values: BTreeMap<String, String>,
+}
+
+/// What can be changed in an [`Account`] without filling in its settings again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AccountDetails {
+    /// Can't be the one of another account of the plugin.
+    #[cfg_attr(feature = "openapi", schema(example = "Work"))]
+    pub name: String,
+    /// See [`Account::colleagues`]. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required))]
+    pub colleagues: Option<Vec<Uuid>>,
 }
 
 /// Something to fill in, to be drawn without knowing the plugin.

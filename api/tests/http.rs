@@ -338,11 +338,13 @@ async fn openapi_describes_all_routes() {
             "post /v1/general/read",
             "post /v1/missions",
             "post /v1/missions/{id}/actions",
+            "post /v1/plugins/{id}/accounts",
             "post /v1/plugins/{id}/test",
             "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
             "put /v1/missions/{id}/colleague",
             "put /v1/plugins/{id}",
+            "put /v1/plugins/{id}/details",
             "put /v1/sites/{domain}",
         ]
     );

@@ -138,12 +138,15 @@ pub enum SupervisorError {
     /// This is not the domain of a site.
     #[error("invalid site: {0}")]
     InvalidSite(#[source] BoxError),
-    /// No plugin has this id.
+    /// No plugin has this id, nor any account.
     #[error("unknown plugin {0:?}")]
     UnknownPlugin(String),
     /// The settings of a plugin can't be used.
     #[error("invalid settings, {0}")]
     InvalidSettings(String),
+    /// An account of a plugin can't have this name, or this plugin has only one.
+    #[error("invalid account, {0}")]
+    InvalidAccount(&'static str),
     /// A plugin does not work. This is written for the human.
     #[error("{0}")]
     Plugin(Problem),
@@ -393,6 +396,7 @@ impl Supervisor {
         }
 
         self.store().delete_colleague(id)?;
+        self.plugins.forget_colleague(id);
         self.publish(Update::Everything);
         Ok(())
     }
@@ -695,7 +699,6 @@ impl Supervisor {
         let mut skills = self.factory.skills(mission);
         if let Some(colleague) = mission.colleague_id() {
             skills.extend(self.notify_skill(colleague));
-            skills.extend(self.plugin_skills());
         }
         skills
     }
@@ -714,8 +717,16 @@ impl Supervisor {
         };
         let store = Arc::clone(&self.store);
         let itself = self.itself.clone();
+        let owner = self.itself.clone();
         let mut engine = Engine::restore(snapshot, brain)
-            .with_signals(move || itself.upgrade().map_or_else(Vec::new, |s| s.signals()))
+            .with_signals(move |colleague| {
+                let supervisor = itself.upgrade();
+                supervisor.map_or_else(Vec::new, |s| s.signals(colleague))
+            })
+            .with_tools(move |colleague| {
+                let supervisor = owner.upgrade();
+                supervisor.map_or_else(Vec::new, |s| s.plugin_skills(colleague))
+            })
             .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
         engine = self.with_projects(engine);
         if let Some(colleague) = colleague {

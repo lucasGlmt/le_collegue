@@ -19,9 +19,9 @@ use ::plugins::{
     Signal, Tool,
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
-use protocol::{PluginSetting, PluginStatus, Text, Update};
+use protocol::{AccountDetails, NewAccount, PluginSetting, PluginStatus, Text, Update};
 use serde_json::Value;
-use store::Store;
+use store::{Account, Store};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
@@ -42,6 +42,11 @@ const LAST_MESSAGES: usize = 200;
 const PAGE: usize = 100;
 /// Length of what is recalled of a notification when the human replies to it.
 const MAX_QUOTE: usize = 300;
+/// Starts what tells the tools and signals of an account from those of the others.
+const SEPARATOR: &str = "__";
+/// How many characters of the name of an account are kept in its id: models refuse long
+/// names of tools.
+const MAX_SLUG: usize = 20;
 
 /// Told to the human who wrote from a plugin.
 fn unheard() -> Text {
@@ -71,7 +76,7 @@ type Settings = BTreeMap<String, String>;
 pub(super) struct Plugins {
     all: Vec<Arc<dyn Plugin>>,
     network: Network,
-    /// Those whose settings are filled in, by id.
+    /// The accounts whose settings are filled in, by id.
     running: Mutex<HashMap<String, Arc<Runner>>>,
 }
 
@@ -103,26 +108,46 @@ impl Plugins {
         let running = lock(&self.running);
         let mut watches = Vec::new();
         // Always in the same order.
-        for plugin in &self.all {
-            if let Some(runner) = running.get(&plugin.manifest().id) {
-                watches.extend(plugin.signals().into_iter().map(|signal| PluginWatch {
-                    runner: Arc::clone(runner),
-                    signal,
-                }));
-            }
+        for runner in sorted(&running) {
+            let signals = runner.plugin.signals().into_iter();
+            watches.extend(signals.map(|signal| PluginWatch {
+                info: SignalInfo {
+                    name: runner.host.named(&signal.name),
+                    description: runner.about(&signal.description),
+                },
+                runner: Arc::clone(runner),
+                signal,
+            }));
         }
         watches
     }
 
-    /// Describes all plugins.
-    pub(super) fn describe(&self) -> Vec<protocol::Plugin> {
+    /// No account is for this colleague anymore, if it is for some only.
+    pub(super) fn forget_colleague(&self, colleague: Uuid) {
+        for runner in lock(&self.running).values() {
+            if let Some(access) = &mut lock(&runner.details).access {
+                access.retain(|id| *id != colleague);
+            }
+        }
+    }
+
+    /// Describes all plugins, with their accounts.
+    pub(super) fn describe(&self, accounts: &[Account]) -> Vec<protocol::Plugin> {
         let running = lock(&self.running);
-        let describe = |plugin: &Arc<dyn Plugin>| {
-            let manifest = plugin.manifest();
-            let status = match running.get(&manifest.id) {
+        let describe_account = |account: &Account| protocol::Account {
+            id: account.id.clone(),
+            name: account.name.clone(),
+            colleagues: account.access.clone(),
+            status: match running.get(&account.id) {
                 Some(runner) => lock(&runner.status).clone(),
                 None => PluginStatus::Off,
-            };
+            },
+        };
+        let describe = |plugin: &Arc<dyn Plugin>| {
+            let manifest = plugin.manifest();
+            let own = accounts.iter().filter(|a| a.plugin == manifest.id);
+            let accounts: Vec<_> = own.map(describe_account).collect();
+            let first = accounts.first();
             protocol::Plugin {
                 id: manifest.id,
                 name: manifest.name,
@@ -138,65 +163,209 @@ impl Plugins {
                         kind: setting.kind,
                     })
                     .collect(),
-                status,
+                status: first.map_or(PluginStatus::Off, |account| account.status.clone()),
+                accounts,
+                has_many: has_many(&**plugin),
             }
         };
         self.all.iter().map(describe).collect()
     }
 }
 
+/// Always in the same order.
+fn sorted(running: &HashMap<String, Arc<Runner>>) -> Vec<&Arc<Runner>> {
+    let mut runners: Vec<_> = running.values().collect();
+    runners.sort_by(|a, b| a.host.account.cmp(&b.host.account));
+    runners
+}
+
+/// Messengers are for the human, not for some colleagues.
+fn has_many(plugin: &dyn Plugin) -> bool {
+    plugin.messenger().is_none()
+}
+
+/// An id for a new account of a plugin, readable by models.
+fn new_id(plugin: &str, name: &str, accounts: &[Account]) -> String {
+    let mut slug = String::new();
+    for c in name.to_lowercase().chars() {
+        let c = match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c if c.is_ascii_alphanumeric() => c,
+            _ => '_',
+        };
+        if slug.len() < MAX_SLUG && !(c == '_' && (slug.is_empty() || slug.ends_with('_'))) {
+            slug.push(c);
+        }
+    }
+    let slug = slug.trim_end_matches('_');
+    let slug = if slug.is_empty() { "account" } else { slug };
+    let id = format!("{plugin}{SEPARATOR}{slug}");
+    let is_free = |id: &String| accounts.iter().all(|account| account.id != *id);
+    let others = (2..).map(|number| format!("{id}{number}"));
+    let mut ids = std::iter::once(id.clone()).chain(others);
+    ids.find(is_free).unwrap_or(id)
+}
+
+/// Checks that the name of an account tells it from the other ones of its plugin.
+fn check_name(account: &Account, accounts: &[Account]) -> Result<(), SupervisorError> {
+    if account.name.chars().count() > protocol::MAX_ACCOUNT_NAME {
+        return Err(SupervisorError::InvalidAccount("the name is too long"));
+    }
+    let name = account.name.to_lowercase();
+    let is_taken = accounts.iter().any(|other| {
+        other.plugin == account.plugin
+            && other.id != account.id
+            && other.name.to_lowercase() == name
+    });
+    match is_taken {
+        true => Err(SupervisorError::InvalidAccount("the name is taken")),
+        false => Ok(()),
+    }
+}
+
 impl Supervisor {
+    /// Finds an account, or the first one that a plugin would have.
+    fn account(&self, id: &str) -> Result<(&Arc<dyn Plugin>, Account), SupervisorError> {
+        let known = self.store().accounts()?.into_iter().find(|a| a.id == id);
+        let account = known.unwrap_or_else(|| Account {
+            id: id.into(),
+            plugin: id.into(),
+            name: String::new(),
+            access: None,
+        });
+        let plugin = self.plugins.find(&account.plugin);
+        let plugin = plugin.map_err(|_| SupervisorError::UnknownPlugin(id.into()))?;
+        Ok((plugin, account))
+    }
+
     /// Starts the plugins whose settings are filled in.
     pub(super) fn start_plugins(&self) -> Result<(), SupervisorError> {
-        for plugin in &self.plugins.all {
-            let manifest = plugin.manifest();
-            let settings = self.store().plugin_settings(&manifest.id)?;
+        let accounts = self.store().accounts()?;
+        for account in accounts {
+            // Another version may have had other plugins.
+            let Ok(plugin) = self.plugins.find(&account.plugin) else {
+                continue;
+            };
+            let settings = self.store().account_settings(&account.id)?;
             // A new version may need something more.
-            if check(&manifest, &settings).is_ok() {
-                self.run_plugin(plugin, manifest, settings);
+            if check(&plugin.manifest(), &settings).is_ok() {
+                self.run_plugin(plugin, account, settings);
             }
         }
         Ok(())
     }
 
-    /// Fills in the settings of a plugin and starts it. If it already ran, it
-    /// starts again from nothing.
+    /// Fills in the settings of an account, or those of the first one of a plugin, and
+    /// starts it. If it already ran, it starts again from nothing.
     ///
     /// # Errors
     ///
     /// [`SupervisorError::UnknownPlugin`], [`SupervisorError::InvalidSettings`] or
     /// [`SupervisorError::Store`].
     pub fn set_up_plugin(&self, id: &str, values: Settings) -> Result<(), SupervisorError> {
-        let plugin = self.plugins.find(id)?;
-        let manifest = plugin.manifest();
-        let values = trimmed(values);
-        check(&manifest, &values)?;
-
         // One change at a time.
         let _changing = lock(&self.assigning);
-        self.stop_plugin(id);
-        self.store().save_plugin_settings(id, &values)?;
-        self.run_plugin(plugin, manifest, values);
+        let (plugin, account) = self.account(id)?;
+        self.save_account(plugin, account, values)
+    }
+
+    /// Adds an account to a plugin and starts it. All colleagues can use it.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::InvalidAccount`], or the same as
+    /// [`set_up_plugin`](Self::set_up_plugin).
+    pub fn add_account(&self, plugin: &str, new: NewAccount) -> Result<(), SupervisorError> {
+        let plugin = self.plugins.find(plugin)?;
+        let name = new.name.trim();
+        if name.is_empty() {
+            return Err(SupervisorError::InvalidAccount("the name is blank"));
+        }
+        if !has_many(&**plugin) {
+            return Err(SupervisorError::InvalidAccount("there can be only one"));
+        }
+        let _changing = lock(&self.assigning);
+        let accounts = self.store().accounts()?;
+        let id = plugin.manifest().id;
+        let account = Account {
+            id: new_id(&id, name, &accounts),
+            plugin: id,
+            name: name.into(),
+            access: None,
+        };
+        self.save_account(plugin, account, new.values)
+    }
+
+    fn save_account(
+        &self,
+        plugin: &Arc<dyn Plugin>,
+        account: Account,
+        values: Settings,
+    ) -> Result<(), SupervisorError> {
+        let values = trimmed(values);
+        check(&plugin.manifest(), &values)?;
+        check_name(&account, &self.store().accounts()?)?;
+        self.stop_plugin(&account.id);
+        self.store().save_account(&account, Some(&values))?;
+        self.run_plugin(plugin, account, values);
         self.publish(Update::Everything);
         Ok(())
     }
 
-    /// Stops a plugin and forgets its settings. Does nothing if it has none.
+    /// Renames an account, and chooses who can use it. This takes effect at once.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownPlugin`] if it is not set up,
+    /// [`SupervisorError::UnknownColleague`], [`SupervisorError::InvalidAccount`] or
+    /// [`SupervisorError::Store`].
+    pub fn change_account(&self, id: &str, new: AccountDetails) -> Result<(), SupervisorError> {
+        let _changing = lock(&self.assigning);
+        let accounts = self.store().accounts()?;
+        let known = accounts.iter().find(|account| account.id == id);
+        let known = known.ok_or_else(|| SupervisorError::UnknownPlugin(id.into()))?;
+        if !has_many(&**self.plugins.find(&known.plugin)?) {
+            return Err(SupervisorError::InvalidAccount("there can be only one"));
+        }
+        for colleague in new.colleagues.iter().flatten() {
+            self.find_colleague(*colleague)?;
+        }
+        let account = Account {
+            name: new.name.trim().into(),
+            access: new.colleagues,
+            ..known.clone()
+        };
+        check_name(&account, &accounts)?;
+        self.store().save_account(&account, None)?;
+        if let Some(runner) = lock(&self.plugins.running).get(id) {
+            *lock(&runner.details) = account;
+        }
+        self.publish(Update::Everything);
+        Ok(())
+    }
+
+    /// Stops an account, or the first one of a plugin, and forgets its settings. Does
+    /// nothing if it has none.
     ///
     /// # Errors
     ///
     /// [`SupervisorError::UnknownPlugin`] or [`SupervisorError::Store`].
     pub fn remove_plugin(&self, id: &str) -> Result<(), SupervisorError> {
-        self.plugins.find(id)?;
         // One change at a time.
         let _changing = lock(&self.assigning);
+        self.account(id)?;
         self.stop_plugin(id);
-        self.store().save_plugin_settings(id, &Settings::new())?;
+        self.store().delete_account(id)?;
         self.publish(Update::Everything);
         Ok(())
     }
 
-    /// Checks that a plugin works, and tells what it did: with these settings
+    /// Checks that a plugin, or one of its accounts, works, and tells what it did: with these settings
     /// without keeping them, or with its own ones if there are none.
     ///
     /// # Errors
@@ -204,14 +373,14 @@ impl Supervisor {
     /// [`SupervisorError::Plugin`] with the reason if it does not, or the same as
     /// [`set_up_plugin`](Self::set_up_plugin).
     pub fn test_plugin(&self, id: &str, values: Settings) -> Result<Text, SupervisorError> {
-        let plugin = self.plugins.find(id)?;
+        let (plugin, account) = self.account(id)?;
         let manifest = plugin.manifest();
         let values = trimmed(values);
         let is_trial = !values.is_empty();
         let settings = if is_trial {
             values
         } else {
-            self.store().plugin_settings(id)?
+            self.store().account_settings(id)?
         };
         check(&manifest, &settings)?;
         let host = PluginHost {
@@ -219,6 +388,7 @@ impl Supervisor {
             store: Arc::clone(&self.store),
             network: self.plugins.network.clone(),
             manifest,
+            account: account.id,
             settings,
             // What was kept is about other settings.
             keeps: !is_trial,
@@ -235,16 +405,17 @@ impl Supervisor {
         }
     }
 
-    fn run_plugin(&self, plugin: &Arc<dyn Plugin>, manifest: Manifest, settings: Settings) {
+    fn run_plugin(&self, plugin: &Arc<dyn Plugin>, account: Account, settings: Settings) {
         // Already stopping.
         let Some(updates) = self.subscribe() else {
             return;
         };
-        let id = manifest.id.clone();
+        let id = account.id.clone();
         let is_stopped = Arc::new(AtomicBool::new(false));
         let runner = Arc::new(Runner {
             supervisor: self.itself.clone(),
             plugin: Arc::clone(plugin),
+            details: Mutex::new(account),
             status: Mutex::new(PluginStatus::Starting),
             followed: Mutex::default(),
             is_stopped: Arc::clone(&is_stopped),
@@ -252,7 +423,8 @@ impl Supervisor {
                 supervisor: self.itself.clone(),
                 store: Arc::clone(&self.store),
                 network: self.plugins.network.clone(),
-                manifest,
+                manifest: plugin.manifest(),
+                account: id.clone(),
                 settings,
                 keeps: true,
                 is_stopped,
@@ -308,12 +480,14 @@ fn check(manifest: &Manifest, settings: &Settings) -> Result<(), SupervisorError
     Ok(())
 }
 
-/// A plugin at work. A messenger has three threads: one waits for messages, another
+/// An account of a plugin at work. A messenger has three threads: one waits for messages, another
 /// sends them, and the last one shows that some are coming.
 struct Runner {
     supervisor: Weak<Supervisor>,
     plugin: Arc<dyn Plugin>,
     host: PluginHost,
+    /// Its name and who can use it may change.
+    details: Mutex<Account>,
     status: Mutex<PluginStatus>,
     /// The conversations where the human last wrote with this plugin, by id.
     followed: Mutex<HashMap<Uuid, Followed>>,
@@ -365,6 +539,21 @@ fn reply(thread: &str, text: &str) -> Option<(Uuid, String)> {
 }
 
 impl Runner {
+    fn is_for(&self, colleague: Option<Uuid>) -> bool {
+        match &lock(&self.details).access {
+            Some(access) => colleague.is_some_and(|id| access.contains(&id)),
+            None => true,
+        }
+    }
+
+    /// Completes the description of a tool or signal with the name of the account.
+    fn about(&self, description: &str) -> String {
+        match lock(&self.details).name.as_str() {
+            "" => description.into(),
+            name => format!("{description} This one is for the account {name:?}."),
+        }
+    }
+
     fn is_stopped(&self) -> bool {
         self.is_stopped.load(Ordering::Acquire)
     }
@@ -699,7 +888,7 @@ impl Runner {
     }
 
     fn failed(&self, error: &Problem) {
-        let plugin = &self.host.manifest.id;
+        let plugin = &self.host.account;
         tracing::warn!(plugin, %error, "a plugin failed: trying again later");
         self.set_status(PluginStatus::Failed {
             error: error.0.clone(),
@@ -827,15 +1016,18 @@ impl Supervisor {
 }
 
 impl Supervisor {
-    /// The tools of all plugins. Colleagues only see those that are set up.
-    pub(super) fn plugin_skills(&self) -> Vec<Box<dyn Skill>> {
+    /// The tools of the plugins that a colleague can use for now.
+    pub(super) fn plugin_skills(&self, colleague: Uuid) -> Vec<Box<dyn Skill>> {
+        let running = lock(&self.plugins.running);
         let mut skills: Vec<Box<dyn Skill>> = Vec::new();
-        for plugin in &self.plugins.all {
-            let id = plugin.manifest().id;
-            for tool in plugin.tools() {
+        let mut runners = sorted(&running);
+        runners.retain(|runner| runner.is_for(Some(colleague)));
+        for runner in runners {
+            for tool in runner.plugin.tools() {
                 skills.push(Box::new(PluginSkill {
-                    supervisor: self.itself.clone(),
-                    plugin: id.clone(),
+                    name: runner.host.named(&tool.name),
+                    description: runner.about(&tool.description),
+                    runner: Arc::clone(runner),
                     tool,
                 }));
             }
@@ -848,14 +1040,17 @@ impl Supervisor {
 pub(super) struct PluginWatch {
     runner: Arc<Runner>,
     signal: Signal,
+    /// What colleagues see of it.
+    info: SignalInfo,
 }
 
 impl PluginWatch {
     pub(super) fn info(&self) -> SignalInfo {
-        SignalInfo {
-            name: self.signal.name.clone(),
-            description: self.signal.description.clone(),
-        }
+        self.info.clone()
+    }
+
+    pub(super) fn is_for(&self, colleague: Option<Uuid>) -> bool {
+        self.runner.is_for(colleague)
     }
 
     /// Finds what happened since this position.
@@ -886,33 +1081,22 @@ impl PluginWatch {
     }
 }
 
-/// A tool of a plugin.
+/// A tool of an account.
 struct PluginSkill {
-    supervisor: Weak<Supervisor>,
-    plugin: String,
+    runner: Arc<Runner>,
     tool: Tool,
-}
-
-impl PluginSkill {
-    /// The plugin, if it is set up.
-    fn runner(&self) -> Result<Arc<Runner>, BoxError> {
-        let supervisor = self.supervisor.upgrade().ok_or("the program is stopping")?;
-        let runner = lock(&supervisor.plugins.running).get(&self.plugin).cloned();
-        runner.ok_or_else(|| "this is not set up anymore".into())
-    }
+    /// What colleagues see of it.
+    name: String,
+    description: String,
 }
 
 impl Skill for PluginSkill {
     fn name(&self) -> &str {
-        &self.tool.name
-    }
-
-    fn is_available(&self) -> bool {
-        self.runner().is_ok()
+        &self.name
     }
 
     fn description(&self) -> &str {
-        &self.tool.description
+        &self.description
     }
 
     fn requires_approval(&self) -> bool {
@@ -920,14 +1104,15 @@ impl Skill for PluginSkill {
     }
 
     fn check(&self, input: &str) -> Result<(), BoxError> {
-        let runner = self.runner()?;
-        let checked = runner.plugin.check(&self.tool.name, input);
+        let checked = self.runner.plugin.check(&self.tool.name, input);
         checked.map_err(|error| error.to_string().into())
     }
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        let runner = self.runner()?;
-        let done = runner.plugin.run(&runner.host, &self.tool.name, input);
+        let done = self
+            .runner
+            .plugin
+            .run(&self.runner.host, &self.tool.name, input);
         done.map_err(|error| error.to_string().into())
     }
 }
@@ -966,9 +1151,19 @@ struct PluginHost {
     store: Arc<Mutex<Store>>,
     network: Network,
     manifest: Manifest,
+    /// The id of the account.
+    account: String,
     settings: Settings,
     keeps: bool,
     is_stopped: Arc<AtomicBool>,
+}
+
+impl PluginHost {
+    /// The name of a tool or signal for colleagues: accounts must not share any.
+    fn named(&self, name: &str) -> String {
+        let suffix = self.account.strip_prefix(&self.manifest.id);
+        format!("{name}{}", suffix.unwrap_or_default())
+    }
 }
 
 impl Host for PluginHost {
@@ -1004,7 +1199,7 @@ impl Host for PluginHost {
         if !self.keeps {
             return Ok(None);
         }
-        Ok(lock(&self.store).plugin_state(&self.manifest.id, key)?)
+        Ok(lock(&self.store).plugin_state(&self.account, key)?)
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), Problem> {
@@ -1013,6 +1208,6 @@ impl Host for PluginHost {
             let text = Text::untranslated("this connector is stopped");
             return Err(Problem(text.with("fr", "ce connecteur est arrêté")));
         }
-        Ok(store.save_plugin_state(&self.manifest.id, key, value)?)
+        Ok(store.save_plugin_state(&self.account, key, value)?)
     }
 }

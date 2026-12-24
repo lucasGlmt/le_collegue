@@ -70,7 +70,8 @@ impl Network {
         let token = access
             .map(|(key, scope)| self.tokens.get(&self.agent, key, scope))
             .transpose()?
-            .map(|token| format!("Bearer {token}"));
+            .map(|token| ("authorization".to_owned(), format!("Bearer {token}")));
+        let headers: Vec<_> = headers(manifest, settings).chain(token).collect();
 
         // Only for the site that the human chose.
         let is_plain = url.scheme() == "http";
@@ -79,8 +80,8 @@ impl Network {
             Some(body) => {
                 let request = self.agent.post(url.as_str());
                 let mut request = request.config().https_only(!is_plain).build();
-                if let Some(token) = token {
-                    request = request.header("authorization", token);
+                for (name, value) in headers {
+                    request = request.header(name, value);
                 }
                 match body {
                     Body::Json(body) => request.send_json(body),
@@ -95,8 +96,8 @@ impl Network {
             None => {
                 let request = self.agent.get(url.as_str());
                 let mut request = request.config().https_only(!is_plain).build();
-                if let Some(token) = token {
-                    request = request.header("authorization", token);
+                for (name, value) in headers {
+                    request = request.header(name, value);
                 }
                 request.call()
             }
@@ -193,9 +194,28 @@ fn address(
 }
 
 fn fill(url: &str, settings: &BTreeMap<String, String>) -> String {
-    let mut filled = url.to_owned();
+    replace(url, settings, encoded)
+}
+
+/// The headers of a plugin, filled in.
+fn headers<'a>(
+    manifest: &'a Manifest,
+    settings: &'a BTreeMap<String, String>,
+) -> impl Iterator<Item = (String, String)> + 'a {
+    manifest.headers.iter().map(|(name, value)| {
+        let value = replace(value, settings, str::to_owned);
+        (name.clone(), value)
+    })
+}
+
+fn replace(
+    text: &str,
+    settings: &BTreeMap<String, String>,
+    write: impl Fn(&str) -> String,
+) -> String {
+    let mut filled = text.to_owned();
     for (key, value) in settings {
-        filled = filled.replace(&format!("{{{key}}}"), &encoded(value));
+        filled = filled.replace(&format!("{{{key}}}"), &write(value));
     }
     filled
 }
@@ -314,6 +334,20 @@ mod tests {
             --b\r\ncontent-disposition: form-data; name=\"photo\"; filename=\"a.png\"\r\n\
             content-type: image/png\r\n\r\n\x00\xff\r\n--b--\r\n";
         assert_eq!(form, expected);
+    }
+
+    #[test]
+    fn secrets_are_written_in_headers() {
+        let manifest = crate::Manifest {
+            headers: vec![("authorization".into(), "Bearer {url}".into())],
+            ..Prometheus.manifest()
+        };
+        let settings = [("url".to_owned(), "a/b c".to_owned())].into();
+        let headers: Vec<_> = super::headers(&manifest, &settings).collect();
+        assert_eq!(
+            headers,
+            [("authorization".to_owned(), "Bearer a/b c".to_owned())]
+        );
     }
 
     #[test]

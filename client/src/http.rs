@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use protocol::{
-    Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody, Folder,
-    GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage, Mission, NewColleague,
-    NewMessage, NewMission, Note, PluginTest, PluginValues, Project, ReadMark, Text, Update,
+    AccountDetails, Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody,
+    Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage, Mission,
+    NewAccount, NewColleague, NewMessage, NewMission, Note, PluginTest, PluginValues, Project,
+    ReadMark, Text, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -306,6 +307,22 @@ impl Api for Http {
             .put(format!("{}/plugins/{id}", self.base))
             .header("authorization", &self.authorization);
         check(request.send_json(PluginValues { values })).map(drop)
+    }
+
+    fn add_account(&self, plugin: &str, new: &NewAccount) -> Result<(), Error> {
+        let request = self
+            .agent
+            .post(format!("{}/plugins/{plugin}/accounts", self.base))
+            .header("authorization", &self.authorization);
+        check(request.send_json(new)).map(drop)
+    }
+
+    fn change_account(&self, id: &str, new: &AccountDetails) -> Result<(), Error> {
+        let request = self
+            .agent
+            .put(format!("{}/plugins/{id}/details", self.base))
+            .header("authorization", &self.authorization);
+        check(request.send_json(new)).map(drop)
     }
 
     fn remove_plugin(&self, id: &str) -> Result<(), Error> {

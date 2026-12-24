@@ -5,7 +5,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use api::{Action, AgentFactory, Meter, MissionView, Supervisor, SupervisorError};
+use api::{Action, AgentFactory, ColleagueView, Meter, MissionView, Supervisor, SupervisorError};
 use common::{COST, Database, eventually, send_ask_complete, sleep};
 use engine::review::{Dossier, Finding, ReviewDecision};
 use engine::{
@@ -330,6 +330,10 @@ fn echo(context: &Context<'_>) -> Decision {
         },
         _ => Decision::Wait,
     }
+}
+
+fn is_idle_or_sleeping(state: &State) -> bool {
+    is_idle(state) || is_sleeping(state)
 }
 
 fn is_idle(state: &State) -> bool {
@@ -1242,6 +1246,14 @@ impl AgentFactory for Pipe {
                             input: text.replace("write ", ""),
                         }
                     }
+                    Some(Event::HumanSaid { text, channel }) if text == "list tools" => {
+                        let names = context.skills.iter().map(|skill| skill.name.as_str());
+                        let names: Vec<_> = names.filter(|n| n.starts_with("write_")).collect();
+                        Decision::Say {
+                            text: names.join(", "),
+                            channel: *channel,
+                        }
+                    }
                     Some(Event::HumanSaid { text, channel }) if text == "tools?" => Decision::Say {
                         text: context
                             .skills
@@ -1518,8 +1530,9 @@ fn colleagues_use_the_tools_of_plugins_once_set_up() {
     let id = ada.conversation.overview.mission.id();
     let last = |text: &str| {
         // Nothing else must be written meanwhile.
-        let is_done = |state: &State| is_idle(state) || is_sleeping(state);
-        let from = wait_for(&supervisor, id, is_done).overview.journal_len;
+        let from = wait_for(&supervisor, id, is_idle_or_sleeping)
+            .overview
+            .journal_len;
         let say = Action::Say {
             text: text.into(),
             channel: Channel::Private,
@@ -1560,6 +1573,84 @@ fn colleagues_use_the_tools_of_plugins_once_set_up() {
 
     supervisor.remove_plugin("diary").unwrap();
     assert!(!sees_it());
+}
+
+#[test]
+fn accounts_are_for_some_colleagues() {
+    let database = Database::new();
+    let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
+    let token = || [("token".to_owned(), "1".to_owned())].into();
+    let new = |name: &str| protocol::NewAccount {
+        name: name.into(),
+        values: token(),
+    };
+    let accounts = |supervisor: &Supervisor| {
+        let mut plugins = supervisor.administration().unwrap().plugins;
+        plugins.remove(1).accounts
+    };
+    let [ada, bob] = ["Ada", "Bob"].map(|name| supervisor.create_colleague(name, "").unwrap());
+
+    supervisor.set_up_plugin("diary", token()).unwrap();
+    supervisor
+        .add_account("diary", new(" Équipe n° 2 "))
+        .unwrap();
+    for name in ["équipe N° 2", " ", &"a".repeat(41)] {
+        let refused = supervisor.add_account("diary", new(name));
+        assert!(matches!(refused, Err(SupervisorError::InvalidAccount(_))));
+    }
+    // A messenger is for the human.
+    let refused = supervisor.add_account("telegram", new("Work"));
+    assert!(matches!(refused, Err(SupervisorError::InvalidAccount(_))));
+    let id = "diary__equipe_n_2";
+    let ids: Vec<_> = accounts(&supervisor).into_iter().map(|a| a.id).collect();
+    assert_eq!(ids, ["diary", id]);
+
+    let tools = |supervisor: &Supervisor, colleague: &ColleagueView| {
+        let id = colleague.conversation.overview.mission.id();
+        let from = wait_for(supervisor, id, is_idle_or_sleeping)
+            .overview
+            .journal_len;
+        let say = Action::Say {
+            text: "list tools".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        match eventually(|| supervisor.journal(id, from + 1, 1).unwrap().pop()).event {
+            Event::AgentSaid { text, .. } => text,
+            event => panic!("{event:?}"),
+        }
+    };
+    let both = "write_diary, write_diary__equipe_n_2";
+    assert_eq!(tools(&supervisor, &ada), both);
+    assert_eq!(tools(&supervisor, &bob), both);
+
+    let details = |colleagues| protocol::AccountDetails {
+        name: "Work".into(),
+        colleagues,
+    };
+    let only_ada = || details(Some(vec![ada.colleague.id()]));
+    supervisor.change_account(id, only_ada()).unwrap();
+    assert_eq!(tools(&supervisor, &ada), both);
+    assert_eq!(tools(&supervisor, &bob), "write_diary");
+    let unknown = supervisor.change_account(id, details(Some(vec![Uuid::new_v4()])));
+    assert!(matches!(unknown, Err(SupervisorError::UnknownColleague(_))));
+    let unknown = supervisor.change_account("telegram", details(None));
+    assert!(matches!(unknown, Err(SupervisorError::UnknownPlugin(_))));
+
+    // This outlives the program, and new settings.
+    supervisor.set_up_plugin(id, token()).unwrap();
+    supervisor.stop(Duration::from_secs(5));
+    drop(supervisor);
+    let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
+    assert_eq!(accounts(&supervisor)[1].name, "Work");
+    assert_eq!(tools(&supervisor, &ada), both);
+    assert_eq!(tools(&supervisor, &bob), "write_diary");
+
+    supervisor.delete_colleague(ada.colleague.id()).unwrap();
+    assert_eq!(accounts(&supervisor)[1].colleagues, Some(vec![]));
+    supervisor.change_account(id, details(None)).unwrap();
+    supervisor.remove_plugin("diary").unwrap();
+    assert_eq!(tools(&supervisor, &bob), "write_diary__equipe_n_2");
 }
 
 /// Finds what the test puts in it. Its position counts what was found.

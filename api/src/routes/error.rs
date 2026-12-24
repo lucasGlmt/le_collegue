@@ -95,6 +95,7 @@ impl From<SupervisorError> for ApiError {
             E::InvalidSite(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_site"),
             E::UnknownPlugin(_) => (StatusCode::NOT_FOUND, "unknown_plugin"),
             E::InvalidSettings(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_settings"),
+            E::InvalidAccount(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_account"),
             E::Plugin(_) => (StatusCode::BAD_GATEWAY, "plugin_failed"),
             E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
             E::UnknownPrice => (StatusCode::CONFLICT, "unknown_price"),

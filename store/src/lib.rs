@@ -50,6 +50,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use plugins::Account;
 pub use projects::ProjectOverview;
 pub use spending::{Expense, Spending};
 

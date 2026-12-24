@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Event, Mission, MissionStatus, Note, Plugin, PluginStatus,
+    Action, Administration, Author, Event, Mission, MissionStatus, Note, PluginStatus,
     ProjectAction, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
@@ -92,11 +92,19 @@ pub fn changed(change: &Change, name: Option<&str>) -> String {
     }
 }
 
-/// Whether a plugin works, or its description if it is not used.
-pub fn plugin(plugin: &Plugin) -> String {
+/// Names an account of a plugin.
+pub fn account(plugin: &str, name: &str) -> String {
+    match name {
+        "" => plugin.into(),
+        _ => tr!("account-named", plugin = plugin, name = name),
+    }
+}
+
+/// Whether an account works.
+pub fn plugin_status(status: &PluginStatus) -> String {
     let language = crate::i18n::language().code();
-    match &plugin.status {
-        PluginStatus::Off => plugin.description.get(language).into(),
+    match status {
+        PluginStatus::Off => tr!("plugin-off"),
         PluginStatus::Starting => tr!("connecting"),
         PluginStatus::ToLink { text, .. } | PluginStatus::On { text } => text.get(language).into(),
         PluginStatus::Failed { error } => tr!("plugin-failed", reason = error.get(language)),
@@ -248,11 +256,32 @@ pub fn activity(event: &Event) -> String {
 
 /// Those that are not known here keep their name.
 fn skill(name: &str) -> String {
-    tr!("skill", name = name)
+    let (name, account) = of_account(name);
+    with_account(tr!("skill", name = name), account)
 }
 
 fn signal(name: &str) -> String {
-    tr!("signal", name = name)
+    let (name, account) = of_account(name);
+    with_account(tr!("signal", name = name), account)
+}
+
+/// Splits the name of a skill or signal, which may end with its account.
+fn of_account(name: &str) -> (&str, Option<&str>) {
+    match name.split_once("__") {
+        Some((name, account)) => (name, Some(account)),
+        None => (name, None),
+    }
+}
+
+/// Adds the account to what a skill or signal does.
+fn with_account(text: String, account: Option<&str>) -> String {
+    match account {
+        Some(account) => {
+            let account = account.replace('_', " ");
+            tr!("with-account", text = text, account = account)
+        }
+        None => text,
+    }
 }
 
 /// Names a mission in a few words.
@@ -431,7 +460,15 @@ pub fn approval<'a>(
         ("cancel_mission", Some(objective)) => {
             (tr!("approval-cancel-mission", name = name), objective)
         }
-        _ => (tr!("approval", name = name, skill = skill), input),
+        _ => {
+            let (skill, account) = of_account(skill);
+            let title = tr!("approval", name = name, skill = skill);
+            let title = match account.map(|account| account.replace('_', " ")) {
+                Some(account) => tr!("approval-account", account = account, text = title),
+                None => title,
+            };
+            (title, input)
+        }
     }
 }
 

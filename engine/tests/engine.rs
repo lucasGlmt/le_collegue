@@ -1,6 +1,8 @@
 //! Drives the engine with a scripted brain and a simulated clock.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::review::{Document, Dossier, Finding, ReviewDecision};
@@ -510,7 +512,7 @@ fn followed_signals_wake_up_the_agent() {
         follow(&[]),
         sleep(),
     ])
-    .with_signals(|| {
+    .with_signals(|_| {
         ["mail", "other"]
             .map(|name| SignalInfo {
                 name: name.into(),
@@ -558,7 +560,7 @@ fn signals_do_not_go_beyond_the_budget() {
         },
         complete(),
     ])
-    .with_signals(|| {
+    .with_signals(|_| {
         vec![SignalInfo {
             name: "mail".into(),
             description: String::new(),
@@ -1194,4 +1196,48 @@ fn reviews_that_cannot_be_done_do_not_block_the_author() {
     );
     let many = ["a.pdf"; 6];
     assert_eq!(reviewed(vec![review(&many)], vec![]).len(), 1);
+}
+
+#[test]
+fn tools_come_and_go() {
+    struct Tool(&'static str);
+    impl Skill for Tool {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn description(&self) -> &str {
+            ""
+        }
+
+        fn requires_approval(&self) -> bool {
+            true
+        }
+
+        fn run(&mut self, input: &str) -> Result<String, BoxError> {
+            Ok(input.into())
+        }
+    }
+
+    let is_there = Arc::new(AtomicBool::new(true));
+    let known = Arc::clone(&is_there);
+    let mut engine = engine([use_skill("tool", "a"), use_skill("tool", "b"), complete()])
+        .with_tools(move |_| {
+            let mut tools: Vec<Box<dyn Skill>> = vec![Box::new(Tool("sensitive"))];
+            if known.load(Ordering::Relaxed) {
+                tools.push(Box::new(Tool("tool")));
+            }
+            tools
+        });
+    engine.tick(at(0));
+    engine.approve(at(1)).unwrap();
+    engine.tick(at(1));
+    let last = |engine: &Engine| events(engine).last().cloned().unwrap();
+    assert!(matches!(last(&engine), Event::ApprovalRequested { input, .. } if input == "b"));
+    // The human removes it before approving.
+    is_there.store(false, Ordering::Relaxed);
+    engine.approve(at(2)).unwrap();
+    assert!(matches!(last(&engine), Event::SkillFailed { .. }));
+    engine.tick(at(2));
+    assert_eq!(engine.state(), State::Inactive(MissionStatus::Completed));
 }

@@ -407,6 +407,7 @@ impl Plugin for Calendar {
                     kind: SettingKind::Secret,
                 },
             ],
+            headers: Vec::new(),
             google: Some(Google {
                 key: "key".into(),
                 scope: "https://www.googleapis.com/auth/calendar.events".into(),

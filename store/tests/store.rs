@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::slice;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
@@ -9,7 +10,7 @@ use engine::{
     Snapshot, Sprint, State, project::Action,
 };
 use rusqlite::Connection;
-use store::{Expense, GeneralMessage, Spending, Store, StoreError};
+use store::{Account, Expense, GeneralMessage, Spending, Store, StoreError};
 use uuid::Uuid;
 
 /// A database deleted at the end of the test.
@@ -241,8 +242,10 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v9, expected);
     let v10 = check_fixture(include_str!("fixtures/v10.sql"), new_events.clone());
     assert_eq!(v10, expected);
-    let v11 = check_fixture(include_str!("fixtures/v11.sql"), new_events);
+    let v11 = check_fixture(include_str!("fixtures/v11.sql"), new_events.clone());
     assert_eq!(v11, expected);
+    let v12 = check_fixture(include_str!("fixtures/v12.sql"), new_events);
+    assert_eq!(v12, expected);
 }
 
 #[test]
@@ -562,30 +565,66 @@ fn trusted_sites_are_kept() {
 }
 
 #[test]
-fn plugins_forget_everything_with_other_settings() {
+fn accounts_keep_what_plugins_had() {
     let database = Database::new();
-    database.create(include_str!("fixtures/v10.sql"));
+    database.create(include_str!("fixtures/v12.sql"));
     let mut store = database.open();
     let settings = |token: &str| [("token".to_owned(), token.to_owned())].into();
-    assert_eq!(
-        store.plugin_settings("telegram").unwrap(),
-        settings("12:ab")
-    );
-    let chat = |store: &Store| store.plugin_state("telegram", "chat").unwrap();
-    assert_eq!(chat(&store).as_deref(), Some("7"));
+    let telegram = Account {
+        id: "telegram".into(),
+        plugin: "telegram".into(),
+        name: String::new(),
+        access: None,
+    };
+    assert_eq!(store.accounts().unwrap(), slice::from_ref(&telegram));
+    let token = |store: &Store, id: &str| store.account_settings(id).unwrap();
+    assert_eq!(token(&store, "telegram"), settings("12:ab"));
+    let chat = |store: &Store, id: &str| store.plugin_state(id, "chat").unwrap();
+    assert_eq!(chat(&store, "telegram").as_deref(), Some("7"));
     store.save_plugin_state("telegram", "chat", "8").unwrap();
-    assert_eq!(chat(&store).as_deref(), Some("8"));
+    assert_eq!(chat(&store, "telegram").as_deref(), Some("8"));
 
-    store
-        .save_plugin_settings("telegram", &settings("13:cd"))
-        .unwrap();
-    assert_eq!(
-        store.plugin_settings("telegram").unwrap(),
-        settings("13:cd")
+    // Another one, for some colleagues only.
+    let (ada, bob) = (
+        Colleague::new("Ada").unwrap(),
+        Colleague::new("Bob").unwrap(),
     );
-    assert_eq!(chat(&store), None);
-    store.save_plugin_settings("telegram", &[].into()).unwrap();
-    assert!(store.plugin_settings("telegram").unwrap().is_empty());
+    store.save_colleague(&ada).unwrap();
+    store.save_colleague(&bob).unwrap();
+    let mut work = Account {
+        id: "telegram__work".into(),
+        name: "Work".into(),
+        access: Some(vec![ada.id(), bob.id()]),
+        ..telegram.clone()
+    };
+    store.save_account(&work, Some(&settings("13:cd"))).unwrap();
+    store
+        .save_plugin_state("telegram__work", "chat", "9")
+        .unwrap();
+    store.delete_colleague(bob.id()).unwrap();
+    work.access = Some(vec![ada.id()]);
+    assert_eq!(store.accounts().unwrap(), [telegram.clone(), work.clone()]);
+
+    // Its details change alone.
+    work.name = "Office".into();
+    work.access = None;
+    store.save_account(&work, None).unwrap();
+    assert_eq!(store.accounts().unwrap(), [telegram.clone(), work.clone()]);
+    assert_eq!(token(&store, "telegram__work"), settings("13:cd"));
+    assert_eq!(chat(&store, "telegram__work").as_deref(), Some("9"));
+    store.save_account(&work, Some(&settings("14:ef"))).unwrap();
+    assert_eq!(token(&store, "telegram__work"), settings("14:ef"));
+    assert_eq!(chat(&store, "telegram__work"), None);
+
+    work.access = Some(vec![bob.id()]);
+    work.name = "Lost".into();
+    assert!(store.save_account(&work, None).is_err());
+    assert_eq!(store.accounts().unwrap()[1].name, "Office");
+
+    store.delete_account("telegram__work").unwrap();
+    assert_eq!(store.accounts().unwrap(), [telegram]);
+    assert!(token(&store, "telegram__work").is_empty());
+    assert_eq!(token(&store, "telegram"), settings("12:ab"));
 }
 
 #[test]

@@ -278,6 +278,7 @@ impl Plugin for Telegram {
                 help: text!("telegram-key-help"),
                 kind: SettingKind::Secret,
             }],
+            headers: Vec::new(),
             google: None,
         }
     }

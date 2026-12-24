@@ -482,6 +482,7 @@ impl Plugin for Prometheus {
                 help: text!("prometheus-url-help"),
                 kind: SettingKind::Text,
             }],
+            headers: Vec::new(),
             google: None,
         }
     }

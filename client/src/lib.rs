@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use protocol::{
-    Action, Administration, Colleague, Delivery, Folder, GeneralMessage, HistoryPage, JournalPage,
-    Mission, Note, Project, Text, Update,
+    AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralMessage,
+    HistoryPage, JournalPage, Mission, NewAccount, Note, Project, Text, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -119,10 +119,16 @@ pub trait Api: Send + Sync {
     /// Makes agents ask again before reading a site.
     fn distrust_site(&self, domain: &str) -> Result<(), Error>;
 
-    /// Fills in the settings of a plugin and starts it.
+    /// Fills in the settings of an account, or of the first one of a plugin, and starts it.
     fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error>;
 
-    /// Stops a plugin and forgets its settings.
+    /// Adds an account to a plugin and starts it.
+    fn add_account(&self, plugin: &str, new: &NewAccount) -> Result<(), Error>;
+
+    /// Renames an account and chooses who can use it.
+    fn change_account(&self, id: &str, new: &AccountDetails) -> Result<(), Error>;
+
+    /// Stops an account, or the first one of a plugin, and forgets its settings.
     fn remove_plugin(&self, id: &str) -> Result<(), Error>;
 
     /// Checks that a plugin works and says what it did: with these settings,

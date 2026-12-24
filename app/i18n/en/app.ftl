@@ -119,6 +119,7 @@ error-refused = { $code ->
     [unknown_project] This project no longer exists.
     [invalid_site] This site cannot be allowed.
     [unknown_plugin] This connector does not exist on the server.
+    [invalid_account] This name is already used, or too long.
     [invalid_settings] Incomplete or invalid configuration.
     [unknown_price] No limit can be set: the price of the model is unknown.
     [agent_stopped] This colleague stopped after an error. See the server logs.
@@ -189,6 +190,7 @@ approval = { $skill ->
     [add_event] { $name } asks to add this event to your calendar:
    *[other] { $name } asks to use { $skill } with this data:
 }
+approval-account = Account “{ $account }”. { $text }
 approval-change-mission = { $name } suggests a new objective for "{ $mission }":
 approval-resume-mission = { $name } suggests resuming this mission:
 approval-cancel-mission = { $name } suggests permanently stopping this mission:
@@ -302,6 +304,7 @@ skill = { $name ->
     [list_alerts] Read alerts
    *[other] { $name }
 }
+with-account = { $text } ({ $account })
 event-skill-succeeded = { $skill }: succeeded
 event-skill-failed = { $skill }: failed
 event-approval-requested = { $skill }: approval requested
@@ -396,6 +399,18 @@ plugin-saved = { $name } is configured.
 plugin-removed = Connector removed.
 plugin-remove-help = Its configuration will be deleted from the server and will have to be entered again.
 plugin-failed = Not working, trying again automatically: { $reason }
+plugin-off = Account not configured. Remove it, then add it again.
+
+# The name of a connector, then the one of the account.
+account-named = { $plugin } · { $name }
+account-add = Add an account…
+account-change = Account…
+account-name = Account name
+account-access = Allowed colleagues
+account-for-all = All colleagues
+account-for = Only for: { $names }
+account-for-nobody = No colleague allowed
+account-saved = Account changed.
 
 sites = Sites always allowed
 sites-none = No sites

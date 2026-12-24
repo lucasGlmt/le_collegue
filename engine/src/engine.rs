@@ -146,7 +146,7 @@ pub struct Engine {
     /// Reads what a colleague knows, whatever the mission.
     shared: Box<dyn Fn(Uuid) -> Memory + Send>,
     /// Lists what can be followed.
-    signals: Box<dyn Fn() -> Vec<SignalInfo> + Send>,
+    signals: Box<dyn Fn(Option<Uuid>) -> Vec<SignalInfo> + Send>,
     /// Lists all projects, the latest active first.
     projects: Box<dyn Fn() -> Vec<Project> + Send>,
     /// Reads a project, unless it was deleted.
@@ -159,6 +159,9 @@ pub struct Engine {
     budget: Box<dyn Fn(Uuid, SystemTime) -> Option<SystemTime> + Send>,
     brain: Box<dyn Brain>,
     skills: Vec<Box<dyn Skill>>,
+    /// How many of them are always there. The others come from `tools`.
+    fixed: usize,
+    tools: Box<dyn Fn(Uuid) -> Vec<Box<dyn Skill>> + Send>,
     /// Same order as `skills`. Read once, so that a skill can't change its name
     /// or its need for approval afterwards.
     infos: Vec<SkillInfo>,
@@ -218,7 +221,7 @@ impl Engine {
             colleague: None,
             missions: Box::new(Vec::new),
             shared: Box::new(|_| Memory::default()),
-            signals: Box::new(Vec::new),
+            signals: Box::new(|_| Vec::new()),
             projects: Box::new(Vec::new),
             project: Box::new(|_| None),
             reviews: None,
@@ -226,6 +229,8 @@ impl Engine {
             budget: Box::new(|_, _| None),
             brain: Box::new(brain),
             skills: Vec::new(),
+            fixed: 0,
+            tools: Box::new(|_| Vec::new()),
             infos: Vec::new(),
             limits: Limits::default(),
             journal,
@@ -257,7 +262,34 @@ impl Engine {
 
         self.infos.push(info);
         self.skills.push(Box::new(skill));
+        self.fixed = self.skills.len();
         Ok(self)
+    }
+
+    /// Lets the agent use skills that may come and go: `tools` lists those of its
+    /// colleague, before each decision and each use. Those with the name of another skill
+    /// are left out.
+    pub fn with_tools(
+        mut self,
+        tools: impl Fn(Uuid) -> Vec<Box<dyn Skill>> + Send + 'static,
+    ) -> Self {
+        self.tools = Box::new(tools);
+        self
+    }
+
+    fn find_tools(&mut self) {
+        self.skills.truncate(self.fixed);
+        self.infos.truncate(self.fixed);
+        let Some(colleague) = self.mission.colleague_id() else {
+            return;
+        };
+        for skill in (self.tools)(colleague) {
+            let info = info(&*skill);
+            if self.infos.iter().all(|other| other.name != info.name) {
+                self.infos.push(info);
+                self.skills.push(skill);
+            }
+        }
     }
 
     /// Lets the agent see the other missions of its colleague, listed before each
@@ -279,9 +311,12 @@ impl Engine {
         self
     }
 
-    /// Lets the agent follow what happens outside: `signals` lists what it can, before
-    /// each decision. The caller must then [tell](Self::signal) it when they happen.
-    pub fn with_signals(mut self, signals: impl Fn() -> Vec<SignalInfo> + Send + 'static) -> Self {
+    /// Lets the agent follow what happens outside: `signals` lists what its colleague,
+    /// if any, can follow, before each decision. The caller must then [tell](Self::signal) it when they happen.
+    pub fn with_signals(
+        mut self,
+        signals: impl Fn(Option<Uuid>) -> Vec<SignalInfo> + Send + 'static,
+    ) -> Self {
         self.signals = Box::new(signals);
         self
     }
@@ -389,7 +424,12 @@ impl Engine {
     /// reads it once it can act again.
     pub fn signal(&mut self, now: SystemTime, signal: &str, text: impl Into<String>) {
         let is_followed = self.followed().iter().any(|name| name == signal);
-        if !is_followed || self.mission.status() != MissionStatus::Active {
+        // It may not be allowed to know anymore.
+        let is_known = || {
+            let signals = (self.signals)(self.mission.colleague_id());
+            signals.iter().any(|known| known.name == signal)
+        };
+        if !is_followed || !is_known() || self.mission.status() != MissionStatus::Active {
             return;
         }
         let can_act = match self.state {
@@ -464,6 +504,7 @@ impl Engine {
             }
         }
         self.infos = infos;
+        self.fixed = skills.len();
         self.skills = skills;
         Ok(())
     }
@@ -874,6 +915,7 @@ impl Engine {
 
     /// Asks the brain for one decision and applies it.
     fn step(&mut self, now: SystemTime) {
+        self.find_tools();
         if let Some(start) = self.review() {
             return self.step_review(now, start);
         }
@@ -883,7 +925,7 @@ impl Engine {
             .filter(|(skill, _)| skill.is_available())
             .map(|(_, info)| info.clone())
             .collect();
-        let signals = (self.signals)();
+        let signals = (self.signals)(self.mission.colleague_id());
         let followed = self.followed().to_vec();
         let sprint = self.sprint().cloned();
         let projects = (self.projects)();
@@ -1179,6 +1221,8 @@ impl Engine {
     }
 
     fn run_skill(&mut self, now: SystemTime, skill: String, input: String) {
+        // The human may take long to approve.
+        self.find_tools();
         let result = match self.infos.iter().position(|info| info.name == skill) {
             Some(index) => self.skills[index].run(&input),
             None => Err("unknown skill".into()),

@@ -1092,6 +1092,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_account_is_added_then_given_to_some_colleagues(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let accounts = || demo.administration().unwrap().plugins.remove(2).accounts;
+        let url = "http://10.0.0.1:9090";
+        click(cx, "administration");
+        click(cx, "tab-connectors");
+        click(cx, "set-up-2");
+        assert!(cx.debug_bounds("account-name").is_none());
+        click(cx, "setting-url");
+        cx.simulate_input(url);
+        click(cx, "save-plugin");
+        assert_eq!(accounts().len(), 1);
+
+        click(cx, "add-account-2");
+        click(cx, "setting-url");
+        cx.simulate_input(url);
+        // It needs a name.
+        click(cx, "save-plugin");
+        assert_eq!(accounts().len(), 1);
+        click(cx, "account-name");
+        cx.simulate_input("Home");
+        click(cx, "save-plugin");
+        assert_eq!(accounts()[1].name, "Home");
+        assert_eq!(accounts()[1].colleagues, None);
+
+        click(cx, "change-account-2-1");
+        assert!(cx.debug_bounds("for-colleague-0").is_none());
+        click(cx, "for-all");
+        click(cx, "for-colleague-0");
+        click(cx, "account-name");
+        cx.simulate_input("2");
+        click(cx, "save-account");
+        assert!(cx.debug_bounds("save-account").is_none());
+        let known = demo.colleagues().unwrap();
+        let allowed = accounts()[1].colleagues.clone().unwrap();
+        assert_eq!(accounts()[1].name, "Home2");
+        assert_eq!(allowed.len(), known.len() - 1);
+        assert!(!allowed.contains(&known[0].id));
+
+        click(cx, "remove-2-1");
+        click(cx, "confirm");
+        assert_eq!(accounts().len(), 1);
+    }
+
+    #[gpui::test]
     fn a_key_on_several_lines_is_pasted_whole(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
         click(cx, "administration");

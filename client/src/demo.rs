@@ -5,10 +5,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
-    Entry, Event, Folder, GeneralMessage, HistoryPage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS,
-    Mission, MissionSpending, MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price,
-    Project, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, Update,
+    Account, AccountDetails, Action, Administration, Author, Channel, Colleague, ColleagueSpending,
+    DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage, JournalPage,
+    MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending, MissionStatus,
+    NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Report, SettingKind,
+    Setup, Spent, Sprint, State, Step, StepStatus, Text, Update,
 };
 use uuid::Uuid;
 
@@ -35,8 +36,8 @@ struct World {
     /// The last ones, today being the last.
     days: Vec<Spent>,
     sites: BTreeSet<String>,
-    /// The plugins whose settings are filled in, by id.
-    plugged: BTreeSet<String>,
+    /// Those of all plugins. The id of each one starts with its plugin.
+    accounts: Vec<Account>,
     watchers: Vec<Sender<Update>>,
     files: Files,
 }
@@ -350,6 +351,31 @@ impl World {
         members
             .find(|member| member.id == id)
             .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))
+    }
+
+    fn accounts_of(&self, plugin: &str) -> Vec<Account> {
+        let accounts = self.accounts.iter();
+        let own = accounts.filter(|account| plugin_of(&account.id) == plugin);
+        own.cloned().collect()
+    }
+
+    /// Checks that this is an account, or a plugin.
+    fn check_account(&self, id: &str) -> Result<(), Error> {
+        match self.accounts.iter().any(|account| account.id == id) {
+            true => Ok(()),
+            false => check_plugin(id),
+        }
+    }
+
+    /// Checks that no other account of the plugin has this name.
+    fn check_account_name(&self, plugin: &str, id: Option<&str>, name: &str) -> Result<(), Error> {
+        let accounts = self.accounts_of(plugin);
+        let mut others = accounts.iter().filter(|a| Some(a.id.as_str()) != id);
+        let is_taken = others.any(|other| other.name.to_lowercase() == name.to_lowercase());
+        if is_taken || name.chars().count() > MAX_ACCOUNT_NAME {
+            return Err(refused("invalid_account", "invalid account"));
+        }
+        Ok(())
     }
 
     fn find(&mut self, id: Uuid) -> Result<&mut Simulated, Error> {
@@ -763,6 +789,13 @@ impl Api for Demo {
         let mut world = self.world();
         world.member(id)?;
         world.members.retain(|member| member.id != id);
+        for colleagues in world
+            .accounts
+            .iter_mut()
+            .filter_map(|a| a.colleagues.as_mut())
+        {
+            colleagues.retain(|colleague| *colleague != id);
+        }
         world.general.retain(|message| message.author != Some(id));
         for simulated in &mut world.missions {
             if simulated.mission.colleague_id != Some(id) {
@@ -918,9 +951,9 @@ impl Api for Demo {
             version: env!("CARGO_PKG_VERSION").into(),
             sites: world.sites.iter().cloned().collect(),
             plugins: vec![
-                telegram(world.plugged.contains("telegram")),
-                calendar(world.plugged.contains("google-calendar")),
-                prometheus(world.plugged.contains("prometheus")),
+                telegram(world.accounts_of("telegram")),
+                calendar(world.accounts_of("google-calendar")),
+                prometheus(world.accounts_of("prometheus")),
             ],
             setup: Setup {
                 provider: "openai".into(),
@@ -963,32 +996,86 @@ impl Api for Demo {
     }
 
     fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
-        check_settings(id, values)?;
         let mut world = self.world();
-        world.plugged.insert(id.to_owned());
+        world.check_account(id)?;
+        check_settings(plugin_of(id), values)?;
+        if world.accounts.iter().all(|account| account.id != id) {
+            world.accounts.push(Account {
+                id: id.into(),
+                name: String::new(),
+                colleagues: None,
+                status: set_up_status(id),
+            });
+        }
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn add_account(&self, plugin: &str, new: &NewAccount) -> Result<(), Error> {
+        check_plugin(plugin)?;
+        let name = new.name.trim();
+        let slug = name
+            .to_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let id = format!("{plugin}__{slug}");
+        let mut world = self.world();
+        if name.is_empty() || plugin == "telegram" {
+            return Err(refused("invalid_account", "invalid account"));
+        }
+        check_settings(plugin, &new.values)?;
+        world.check_account_name(plugin, None, name)?;
+        world.accounts.push(Account {
+            id,
+            name: name.into(),
+            colleagues: None,
+            status: set_up_status(plugin),
+        });
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn change_account(&self, id: &str, new: &AccountDetails) -> Result<(), Error> {
+        let mut world = self.world();
+        if world.accounts.iter().all(|account| account.id != id) {
+            return Err(refused("unknown_plugin", "there is no such plugin"));
+        }
+        if id == "telegram" {
+            return Err(refused("invalid_account", "invalid account"));
+        }
+        for colleague in new.colleagues.iter().flatten() {
+            world.member(*colleague)?;
+        }
+        let name = new.name.trim();
+        world.check_account_name(plugin_of(id), Some(id), name)?;
+        if let Some(account) = world.accounts.iter_mut().find(|account| account.id == id) {
+            account.name = name.into();
+            account.colleagues.clone_from(&new.colleagues);
+        }
         world.publish(Update::Everything);
         Ok(())
     }
 
     fn remove_plugin(&self, id: &str) -> Result<(), Error> {
-        check_plugin(id)?;
         let mut world = self.world();
-        world.plugged.remove(id);
+        world.check_account(id)?;
+        world.accounts.retain(|account| account.id != id);
         world.publish(Update::Everything);
         Ok(())
     }
 
     /// Only a value with a colon, as real ones have, is accepted.
     fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error> {
-        check_plugin(id)?;
-        if values.is_empty() && self.world().plugged.contains(id) {
-            return Ok(works(id));
+        let world = self.world();
+        world.check_account(id)?;
+        let plugin = plugin_of(id);
+        if values.is_empty() && world.accounts.iter().any(|account| account.id == id) {
+            return Ok(works(plugin));
         }
-        check_settings(id, values)?;
-        if id == "google-calendar" || values.values().all(|value| value.contains(':')) {
-            return Ok(works(id));
+        check_settings(plugin, values)?;
+        if plugin == "google-calendar" || values.values().all(|value| value.contains(':')) {
+            return Ok(works(plugin));
         }
-        Err(Error::Plugin(match id {
+        Err(Error::Plugin(match plugin {
             "prometheus" => text("invalid address", "adresse invalide"),
             _ => text(
                 "Telegram rejected the bot token",
@@ -1042,7 +1129,7 @@ fn works(id: &str) -> Text {
     }
 }
 
-fn prometheus(is_plugged: bool) -> Plugin {
+fn prometheus(accounts: Vec<Account>) -> Plugin {
     Plugin {
         id: "prometheus".into(),
         name: "Prometheus".into(),
@@ -1060,17 +1147,13 @@ fn prometheus(is_plugged: bool) -> Plugin {
             ),
             kind: SettingKind::Text,
         }],
-        status: if is_plugged {
-            PluginStatus::On {
-                text: works("prometheus"),
-            }
-        } else {
-            PluginStatus::Off
-        },
+        status: first_status(&accounts),
+        has_many: true,
+        accounts,
     }
 }
 
-fn calendar(is_plugged: bool) -> Plugin {
+fn calendar(accounts: Vec<Account>) -> Plugin {
     Plugin {
         id: "google-calendar".into(),
         name: "Google Calendar".into(),
@@ -1099,17 +1182,13 @@ fn calendar(is_plugged: bool) -> Plugin {
                 kind: SettingKind::Secret,
             },
         ],
-        status: if is_plugged {
-            PluginStatus::On {
-                text: works("google-calendar"),
-            }
-        } else {
-            PluginStatus::Off
-        },
+        status: first_status(&accounts),
+        has_many: true,
+        accounts,
     }
 }
 
-fn telegram(is_plugged: bool) -> Plugin {
+fn telegram(accounts: Vec<Account>) -> Plugin {
     Plugin {
         id: "telegram".into(),
         name: "Telegram".into(),
@@ -1127,18 +1206,35 @@ fn telegram(is_plugged: bool) -> Plugin {
             ),
             kind: SettingKind::Secret,
         }],
-        status: if is_plugged {
-            PluginStatus::ToLink {
-                text: text(
-                    "Open @demo_bot and press Start",
-                    "Ouvrez @demo_bot et appuyez sur Démarrer",
-                ),
-                url: "https://t.me/demo_bot?start=demo".into(),
-            }
-        } else {
-            PluginStatus::Off
+        status: first_status(&accounts),
+        has_many: false,
+        accounts,
+    }
+}
+
+fn first_status(accounts: &[Account]) -> PluginStatus {
+    let first = accounts.first();
+    first.map_or(PluginStatus::Off, |account| account.status.clone())
+}
+
+/// The status of an account once its settings are filled in.
+fn set_up_status(plugin: &str) -> PluginStatus {
+    match plugin {
+        "telegram" => PluginStatus::ToLink {
+            text: text(
+                "Open @demo_bot and press Start",
+                "Ouvrez @demo_bot et appuyez sur Démarrer",
+            ),
+            url: "https://t.me/demo_bot?start=demo".into(),
+        },
+        _ => PluginStatus::On {
+            text: works(plugin),
         },
     }
+}
+
+fn plugin_of(account: &str) -> &str {
+    account.split("__").next().unwrap_or_default()
 }
 
 fn check_plugin(id: &str) -> Result<(), Error> {

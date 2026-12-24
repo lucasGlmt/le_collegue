@@ -223,6 +223,8 @@ pub struct Manifest {
     pub site: Option<String>,
     /// What the human has to fill in. All are required.
     pub settings: Vec<Setting>,
+    /// Sent with all its requests: names, and values where `{key}` stands for a setting.
+    pub headers: Vec<(String, String)>,
     /// How its requests are signed for Google, if they are.
     pub google: Option<Google>,
 }
