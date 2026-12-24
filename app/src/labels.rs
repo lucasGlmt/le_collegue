@@ -3,12 +3,12 @@
 use crate::i18n::tr;
 use crate::state::Change;
 use client::Error;
-use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
     Action, Administration, Author, Event, Mission, MissionStatus, Note, Plugin, PluginStatus,
-    Report, Spent, State,
+    ProjectAction, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
 
@@ -34,7 +34,10 @@ pub fn state(mission: &Mission) -> Option<String> {
         return Some(tr!("state-stopped"));
     }
     match &mission.state {
-        State::Ready => Some(tr!("state-thinking")),
+        State::Ready => Some(match mission.sprint.as_ref().and_then(step) {
+            Some(step) => step,
+            None => tr!("state-thinking"),
+        }),
         State::Sleeping { until } => Some(tr!("state-sleeping", time = time(*until))),
         State::AwaitingApproval { .. } => Some(tr!("state-approval")),
         State::AwaitingAnswer { .. } => Some(tr!("state-answer")),
@@ -42,6 +45,21 @@ pub fn state(mission: &Mission) -> Option<String> {
         // Said where its colleague is named.
         State::Unassigned | State::Inactive => None,
     }
+}
+
+/// Which step of a sprint is being done.
+fn step(sprint: &Sprint) -> Option<String> {
+    let current = sprint.current()? + 1;
+    Some(tr!(
+        "sprint-step",
+        step = current,
+        count = sprint.steps.len()
+    ))
+}
+
+/// What a colleague does while it is busy with a sprint.
+pub fn busy(sprint: &Sprint) -> String {
+    tr!("state-busy", step = step(sprint).unwrap_or_default())
 }
 
 /// Who is in charge of a mission, whose name is `None` if it is not known.
@@ -136,6 +154,11 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         } => {
             let mission = mission(objective);
             match report {
+                Report::Sprint { sprint } => {
+                    let sprint = self::sprint(sprint);
+                    let title = tr!("event-mission-sprint", mission = mission, sprint = sprint);
+                    (title, vec![])
+                }
                 Report::Said { text } => (mission, vec![text]),
                 Report::Asked { question } => (mission, vec![question]),
                 Report::NeedsApproval { skill } => {
@@ -163,6 +186,21 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
             tr!("event-note-rejected", title = title.as_str()),
             vec![error],
         ),
+        Event::SprintChanged { sprint } => (self::sprint(sprint), vec![]),
+        Event::ProjectOpened { name, .. } => {
+            let title = tr!("event-project-opened", name = name.as_str());
+            (title, vec![])
+        }
+        Event::ProjectNoted { text } => (tr!("event-project-noted"), vec![text]),
+        Event::ReviewStarted { .. } => (tr!("event-review-started"), vec![]),
+        Event::ReviewerRead { input, output, .. } => {
+            (tr!("event-reviewer-read"), vec![input, output])
+        }
+        Event::Reviewed { findings, .. } => {
+            let title = tr!("event-reviewed", count = findings.len());
+            (title, findings.iter().map(|f| f.problem.as_str()).collect())
+        }
+        Event::ReviewStopped { reason } => (tr!("event-review-stopped"), vec![reason]),
         Event::BrainFailed { error } => (tr!("event-brain-failed"), vec![error]),
         Event::StepLimitReached => (tr!("event-step-limit"), vec![]),
         Event::OutOfBudget { until } => (out_of_budget(*until), vec![]),
@@ -182,6 +220,19 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
         Event::Unassigned => (tr!("event-unassigned"), vec![]),
         Event::Redefined { objective } => (tr!("event-redefined"), vec![objective]),
         Event::Completed { summary } => (tr!("event-completed"), vec![summary]),
+    }
+}
+
+/// Where a sprint stands.
+fn sprint(sprint: &Sprint) -> String {
+    let (done, count) = (sprint.done(), sprint.steps.len());
+    match sprint.current() {
+        Some(current) => {
+            let (step, title) = (current + 1, sprint.steps[current].title.as_str());
+            tr!("event-sprint", step = step, count = count, title = title)
+        }
+        None if done == count => tr!("event-sprint-done"),
+        None => tr!("event-sprint-stopped"),
     }
 }
 
@@ -223,6 +274,7 @@ pub fn report(report: &Report) -> String {
     match report {
         Report::Said { text } => text.clone(),
         Report::Asked { question } => question.clone(),
+        Report::Sprint { sprint } => self::sprint(sprint),
         Report::NeedsApproval { skill } => tr!("report-approval", skill = self::skill(skill)),
         Report::Completed { summary } => tr!("report-completed", summary = summary.as_str()),
         Report::OutOfBudget { until } => tr!("report-budget", time = time(*until)),
@@ -383,6 +435,82 @@ pub fn approval<'a>(
     }
 }
 
+/// When something last changed, in a few characters.
+pub fn when(at: Timestamp) -> String {
+    let (day, today) = (
+        at.to_zoned_datetime(TimeZone::system()).date(),
+        ZonedDateTime::now().date(),
+    );
+    match day.tomorrow() {
+        _ if day == today => hour(at),
+        Ok(next) if next == today => tr!("yesterday"),
+        _ => formatted(at, &tr!("date-format")),
+    }
+}
+
+/// Same as [`when`], as a sentence.
+pub fn changed_at(at: Timestamp) -> String {
+    tr!("changed-at", when = when(at).to_lowercase())
+}
+
+/// The size of a file.
+pub fn size(bytes: u64) -> String {
+    const UNIT: u64 = 1_000;
+    match bytes {
+        0..UNIT => tr!("size-bytes", size = bytes),
+        UNIT..1_000_000 => tr!("size-kilobytes", size = bytes.div_ceil(UNIT)),
+        _ => {
+            let tenths = bytes / 100_000;
+            let size = format!("{}{}{}", tenths / 10, tr!("decimal-separator"), tenths % 10);
+            tr!("size-megabytes", size = size)
+        }
+    }
+}
+
+/// What was done in a project, and about what.
+pub fn project_action(action: &ProjectAction) -> (String, Option<String>) {
+    use ProjectAction as A;
+
+    let some = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+    let list = |lines: &[String]| some(&lines.join("\n"));
+    match action {
+        A::Requested { text } => (tr!("project-requested"), some(text)),
+        A::Answered { question, answer } => (
+            tr!("project-answered", question = question.as_str()),
+            some(answer),
+        ),
+        A::Approved { skill: name, input } => (
+            tr!("event-approval-granted", skill = skill(name)),
+            some(input),
+        ),
+        A::Denied {
+            skill: name,
+            reason,
+        } => (
+            tr!("event-approval-denied", skill = skill(name)),
+            some(reason),
+        ),
+        A::Joined => (tr!("project-joined"), None),
+        A::Planned { steps } => (tr!("project-planned"), list(steps)),
+        A::StepFinished { title } => (tr!("project-step-finished"), some(title)),
+        A::StepStopped { title } => (tr!("project-step-stopped"), some(title)),
+        A::Used { skill: name, input } => (tr!("project-used", name = name.as_str()), some(input)),
+        A::Failed {
+            skill: name, error, ..
+        } => (tr!("event-skill-failed", skill = skill(name)), some(error)),
+        A::Asked { question } => (tr!("event-asked"), some(question)),
+        A::Said { text } => (tr!("project-said"), some(text)),
+        A::Noted { text } => (tr!("event-project-noted"), some(text)),
+        A::SentToReview { files } => (tr!("project-sent-to-review"), list(files)),
+        A::Reviewed { problems } => (
+            tr!("project-reviewed", count = problems.len()),
+            list(problems),
+        ),
+        A::ReviewStopped { reason } => (tr!("event-review-stopped"), some(reason)),
+        A::Completed { summary } => (tr!("event-completed"), some(summary)),
+    }
+}
+
 pub fn hour(at: Timestamp) -> String {
     formatted(at, &tr!("hour-format"))
 }
@@ -503,6 +631,16 @@ mod tests {
         ] {
             assert_eq!(parse_amount(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn sizes_are_short() {
+        in_french();
+        let shown = [0, 999, 1_001, 48_200, 999_999, 3_480_000].map(size);
+        assert_eq!(
+            shown,
+            ["0 o", "999 o", "2 Ko", "49 Ko", "1000 Ko", "3,4 Mo"]
+        );
     }
 
     #[test]

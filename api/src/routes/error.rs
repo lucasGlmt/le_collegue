@@ -70,6 +70,7 @@ impl From<SupervisorError> for ApiError {
 
         let (status, code) = match &error {
             E::UnknownMission(_) => (StatusCode::NOT_FOUND, "unknown_mission"),
+            E::UnknownProject(_) => (StatusCode::NOT_FOUND, "unknown_project"),
             E::UnknownColleague(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_colleague"),
             E::Colleague(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_colleague"),
             E::Mission(MissionError::BlankObjective) => {
@@ -89,6 +90,8 @@ impl From<SupervisorError> for ApiError {
             E::Memory(
                 MemoryError::Blank | MemoryError::TitleTooLong | MemoryError::TextTooLong,
             ) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note"),
+            E::UnknownFile(_) => (StatusCode::NOT_FOUND, "unknown_file"),
+            E::UnknownFolder(_) => (StatusCode::NOT_FOUND, "unknown_folder"),
             E::InvalidSite(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_site"),
             E::UnknownPlugin(_) => (StatusCode::NOT_FOUND, "unknown_plugin"),
             E::InvalidSettings(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_settings"),
@@ -97,7 +100,7 @@ impl From<SupervisorError> for ApiError {
             E::UnknownPrice => (StatusCode::CONFLICT, "unknown_price"),
             E::MissionOver(_) => (StatusCode::CONFLICT, "mission_over"),
             E::AgentStopped => (StatusCode::SERVICE_UNAVAILABLE, "agent_stopped"),
-            E::Store(_) | E::Factory(_) => return Self::internal(error),
+            E::Store(_) | E::Factory(_) | E::Folder(_) => return Self::internal(error),
         };
         let mut answer = Self::new(status, code, &error);
         if let E::Plugin(problem) = error {

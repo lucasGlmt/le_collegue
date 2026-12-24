@@ -78,12 +78,30 @@ fn body(model: &str, request: &Request) -> Value {
         })
         .collect();
 
+    let user = match request.images.is_empty() {
+        true => json!(request.user),
+        false => {
+            let mut content = vec![json!({ "type": "text", "text": request.user })];
+            content.extend(request.images.iter().map(|image| {
+                json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": http::base64(image),
+                    },
+                })
+            }));
+            json!(content)
+        }
+    };
+
     json!({
         "model": model,
         // Includes the model's thinking.
         "max_tokens": 16_000,
         "system": format!("{}\n\n{CALL_A_TOOL}", request.system),
-        "messages": [{ "role": "user", "content": request.user }],
+        "messages": [{ "role": "user", "content": user }],
         "tools": tools,
         "tool_choice": { "type": "auto", "disable_parallel_tool_use": true },
     })

@@ -6,12 +6,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
     Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
-    Entry, Event, GeneralMessage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
-    MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price, Report, SettingKind, Setup,
-    Spent, State, Text, Update,
+    Entry, Event, Folder, GeneralMessage, HistoryPage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS,
+    Mission, MissionSpending, MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price,
+    Project, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, Update,
 };
 use uuid::Uuid;
 
+use crate::demo_files::Files;
 use crate::{Api, Error, Updates, check_domain};
 
 /// How many days of spending are detailed.
@@ -37,6 +38,7 @@ struct World {
     /// The plugins whose settings are filled in, by id.
     plugged: BTreeSet<String>,
     watchers: Vec<Sender<Update>>,
+    files: Files,
 }
 
 #[derive(Debug)]
@@ -62,7 +64,8 @@ impl Member {
                         channel: Channel::Private,
                         ..
                     } | Event::MissionReported { .. }
-                ) && entry.at > self.read
+                ) && !is_sprint(&entry.event)
+                    && entry.at > self.read
             })
             .count()
     }
@@ -112,6 +115,7 @@ impl Demo {
             )
             .id;
         let zoe = world.add_colleague("Zoé", "").id;
+        world.files = Files::new(ada, marcel, zoe);
 
         world.announce("Bonjour à tous ! Qui peut préparer la réunion de jeudi ?");
         world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
@@ -143,7 +147,14 @@ impl Demo {
 
         let conversation = &mut world.members[1].conversation;
         conversation.hear("Tu as fini le bilan des ventes ?", Channel::Private);
-        conversation.say("Presque : il me manque les chiffres de décembre. Tu les as ?");
+        conversation.say(
+            "Presque : il me manque les chiffres de décembre. Tu les as ?\n\n\
+             ```chart\n{\"type\": \"bar\", \"title\": \"Ventes du semestre\", \"unit\": \"€\", \
+             \"labels\": [\"Juil.\", \"Août\", \"Sept.\", \"Oct.\", \"Nov.\", \"Déc.\"], \
+             \"series\": [{\"name\": \"2025\", \"values\": [8200, 5100, 9400, 9900, 11200, 14800]}, \
+             {\"name\": \"2026\", \"values\": [9100, 5600, 10300, 12050, 13400, null]}]}\n```\n\nVoici déjà le bilan provisoire :\n\n\
+             ```file\nventes/bilan.pdf\n```",
+        );
         conversation.idle();
 
         let mission = world.add(ada, "Surveille ma boîte mail et prépare des réponses");
@@ -191,14 +202,6 @@ impl Demo {
         });
         world.members[2].conversation.log(event);
 
-        // She never ends replying.
-        let conversation = &mut world.members[2].conversation;
-        conversation.log(Event::HumanSaid {
-            text: "Et quoi de neuf côté compilateur ?".into(),
-            channel: Channel::Private,
-        });
-        conversation.mission.state = State::Ready;
-
         let mission = world.add(marcel, "Trie les factures du dossier");
         mission.start();
         mission.log(Event::BrainFailed {
@@ -228,12 +231,37 @@ impl Demo {
         mission.sleep();
         mission.assign(None);
 
+        // This sprint never ends.
+        let mission = world.add(
+            zoe,
+            "Rédige le rapport annuel à partir du dossier « Bilans »",
+        );
+        mission.start();
+        let event = mission.sprint(&[
+            ("Lire les bilans du dossier", StepStatus::Done),
+            ("Rédiger le rapport", StepStatus::Done),
+            ("Produire le PDF", StepStatus::Active),
+            ("Vérifier la mise en page", StepStatus::Pending),
+            ("Corriger ce qui doit l'être", StepStatus::Pending),
+        ]);
+        world.members[2].conversation.log(event);
+
+        // Nor her reply.
+        let conversation = &mut world.members[2].conversation;
+        conversation.log(Event::HumanSaid {
+            text: "Et quoi de neuf côté compilateur ?".into(),
+            channel: Channel::Private,
+        });
+        conversation.mission.state = State::Ready;
+
         for (member, cost) in world.members.iter_mut().zip([412_000, 38_000, 96_000]) {
             member.spent = spent(cost);
         }
         world.members[0].cap = Some(2_000_000);
         world.members[2].cap = Some(500_000);
-        let costs = [230_000, 87_000, 371_000, 4_000, 12_000, 0, 55_000, 21_000];
+        let costs = [
+            230_000, 87_000, 371_000, 4_000, 12_000, 0, 55_000, 21_000, 142_000,
+        ];
         for (mission, cost) in world.missions.iter_mut().zip(costs) {
             mission.spent = spent(cost);
         }
@@ -334,6 +362,16 @@ impl World {
     }
 }
 
+fn is_sprint(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::MissionReported {
+            report: Report::Sprint { .. },
+            ..
+        }
+    )
+}
+
 impl Simulated {
     fn new(colleague_id: Uuid, objective: &str) -> Self {
         Self {
@@ -345,6 +383,7 @@ impl Simulated {
                 state: State::Inactive,
                 running: true,
                 journal_len: 0,
+                sprint: None,
             },
             is_conversation: false,
             suspended: None,
@@ -405,6 +444,23 @@ impl Simulated {
             objective: self.mission.objective.clone(),
             report,
         }
+    }
+
+    /// Works on a sprint. Returns what the conversation of its colleague shows.
+    fn sprint(&mut self, steps: &[(&str, StepStatus)]) -> Event {
+        let steps = steps.iter().map(|(title, status)| Step {
+            title: (*title).into(),
+            status: *status,
+        });
+        let sprint = Sprint {
+            number: self.journal.len(),
+            steps: steps.collect(),
+        };
+        self.log(Event::SprintChanged {
+            sprint: sprint.clone(),
+        });
+        self.mission.sprint = Some(sprint.clone());
+        self.reported(Report::Sprint { sprint })
     }
 
     fn idle(&mut self) {
@@ -537,6 +593,7 @@ impl Simulated {
             }
             (Action::Cancel, ..) => {
                 self.set(S::Cancelled, State::Inactive);
+                self.mission.sprint = None;
                 self.mission.running = false;
             }
             (
@@ -658,6 +715,25 @@ fn refused(code: &str, message: &str) -> Error {
 }
 
 impl Api for Demo {
+    fn file(&self, path: &str) -> Result<Vec<u8>, Error> {
+        let content = self.world().files.content(path);
+        content.ok_or_else(|| refused("unknown_file", "can't read this file"))
+    }
+
+    fn folder(&self, path: &str) -> Result<Folder, Error> {
+        let folder = self.world().files.folder(path);
+        folder.ok_or_else(|| refused("unknown_folder", "can't read this folder"))
+    }
+
+    fn projects(&self) -> Result<Vec<Project>, Error> {
+        Ok(self.world().files.projects())
+    }
+
+    fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error> {
+        let history = self.world().files.history(id, from);
+        history.ok_or_else(|| refused("unknown_project", "unknown project"))
+    }
+
     fn colleagues(&self) -> Result<Vec<Colleague>, Error> {
         Ok(self.world().members.iter().map(Member::describe).collect())
     }
@@ -844,6 +920,7 @@ impl Api for Demo {
             plugins: vec![
                 telegram(world.plugged.contains("telegram")),
                 calendar(world.plugged.contains("google-calendar")),
+                prometheus(world.plugged.contains("prometheus")),
             ],
             setup: Setup {
                 provider: "openai".into(),
@@ -911,10 +988,13 @@ impl Api for Demo {
         if id == "google-calendar" || values.values().all(|value| value.contains(':')) {
             return Ok(works(id));
         }
-        Err(Error::Plugin(text(
-            "Telegram rejected the bot token",
-            "clé du bot refusée par Telegram",
-        )))
+        Err(Error::Plugin(match id {
+            "prometheus" => text("invalid address", "adresse invalide"),
+            _ => text(
+                "Telegram rejected the bot token",
+                "clé du bot refusée par Telegram",
+            ),
+        }))
     }
 
     fn updates(&self) -> Result<Updates, Error> {
@@ -957,7 +1037,36 @@ fn works(id: &str) -> Text {
             "Access to the calendar \"Demo\"",
             "Accès à l'agenda « Démo »",
         ),
+        "prometheus" => text("Prometheus 3.8.1 is responding", "Prometheus 3.8.1 répond"),
         _ => text("@demo_bot is responding.", "@demo_bot répond."),
+    }
+}
+
+fn prometheus(is_plugged: bool) -> Plugin {
+    Plugin {
+        id: "prometheus".into(),
+        name: "Prometheus".into(),
+        description: text(
+            "Your colleagues read your metrics and react to alerts.",
+            "Vos collègues consultent vos métriques et réagissent aux alertes.",
+        ),
+        hosts: Vec::new(),
+        settings: vec![PluginSetting {
+            key: "url".into(),
+            label: text("Prometheus address", "Adresse de Prometheus"),
+            help: text(
+                "For example http://10.0.0.1:9090",
+                "Par exemple http://10.0.0.1:9090",
+            ),
+            kind: SettingKind::Text,
+        }],
+        status: if is_plugged {
+            PluginStatus::On {
+                text: works("prometheus"),
+            }
+        } else {
+            PluginStatus::Off
+        },
     }
 }
 
@@ -1034,7 +1143,7 @@ fn telegram(is_plugged: bool) -> Plugin {
 
 fn check_plugin(id: &str) -> Result<(), Error> {
     match id {
-        "telegram" | "google-calendar" => Ok(()),
+        "telegram" | "google-calendar" | "prometheus" => Ok(()),
         _ => Err(refused("unknown_plugin", "there is no such plugin")),
     }
 }
@@ -1043,6 +1152,7 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
     check_plugin(id)?;
     let keys: &[&str] = match id {
         "google-calendar" => &["calendar", "key"],
+        "prometheus" => &["url"],
         _ => &["token"],
     };
     let is_filled = |key: &&str| {

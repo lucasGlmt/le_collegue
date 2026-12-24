@@ -14,7 +14,8 @@ use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
 use crate::components::{
-    confirm, error_alert, journal, notes, raw_text, status_tag, toast, toast_error, top_bar,
+    Pace, confirm, error_alert, journal, notes, raw_text, sprint as steps, status_tag, toast,
+    toast_error, top_bar,
 };
 use crate::i18n::tr;
 use crate::route::{Navigate, Route};
@@ -321,7 +322,7 @@ impl MissionScreen {
                 .border_1()
                 .border_color(cx.theme().warning)
                 .rounded(px(10.0))
-                .bg(colors::colleague_message())
+                .bg(colors::colleague_message(cx))
                 .child(title)
                 .child(raw_text(text.to_owned().into(), cx))
                 .child(
@@ -367,6 +368,13 @@ impl Render for MissionScreen {
                 .gap_6()
                 .child(self.header(&details.mission, cx))
                 .children(self.request(&details.mission, cx))
+                .children(
+                    details
+                        .mission
+                        .sprint
+                        .as_ref()
+                        .map(|sprint| steps(sprint, Pace::of(Some(&details.mission)), cx)),
+                )
                 // Those of a conversation have their own dialog.
                 .children((!is_conversation && !details.notes.is_empty()).then(|| {
                     v_flex()

@@ -117,6 +117,9 @@ error-refused = { $code ->
     [memory_full] Nombre maximal de notes atteint. Supprimez-en une pour continuer.
     [protected_note] Cette note ne peut pas être modifiée.
     [invalid_note] Note vide ou trop longue.
+    [unknown_file] Ce fichier n'existe plus, ou ne peut pas être lu.
+    [unknown_folder] Ce dossier n'existe plus, ou ne peut pas être lu.
+    [unknown_project] Ce projet n'existe plus.
     [invalid_site] Ce site ne peut pas être autorisé.
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
     [invalid_settings] Configuration incomplète ou invalide.
@@ -168,6 +171,8 @@ last-message = Aller au dernier message
 older-messages = Messages plus anciens
 conversation-paused = Conversation en pause. Vos messages seront lus à la reprise, depuis « Journal » dans le menu.
 conversation = Conversation avec { $name }
+file-saved = { $name } enregistré dans Téléchargements
+file-not-saved = Enregistrement impossible : { $reason }
 image = { "[" }image : { $name }]
 unheard = Message non distribué : aucun collègue concerné n'est actif.
 
@@ -263,6 +268,9 @@ status = { $status ->
 }
 state-stopped = Arrêt sur erreur, voir les journaux du serveur
 state-thinking = Réflexion en cours…
+state-busy = Occupé · { $step }
+sprint-step = Étape { $step } sur { $count }
+sprint = Sprint
 state-sleeping = En veille jusqu'au { $time }
 state-approval = En attente de votre accord
 state-answer = En attente de votre réponse
@@ -275,6 +283,7 @@ skill = { $name ->
     [list_files] Parcourir des fichiers
     [read_file] Lire un fichier
     [create_file] Créer un fichier
+    [create_pdf] Créer un PDF
     [replace_file] Modifier un fichier
     [replace_own_file] Modifier un fichier
     [list_mails] Parcourir les e-mails
@@ -291,6 +300,9 @@ skill = { $name ->
     [cancel_mission] Arrêter une mission
     [list_events] Consulter l'agenda
     [add_event] Ajouter un événement à l'agenda
+    [list_metrics] Chercher une métrique
+    [query_metrics] Consulter les métriques
+    [list_alerts] Consulter les alertes
    *[other] { $name }
 }
 event-skill-succeeded = { $skill } : réussi
@@ -309,6 +321,10 @@ event-mission-budget = { $mission } : { $budget }
 event-note-saved = Note enregistrée : { $title }
 event-note-deleted = Note supprimée : { $title }
 event-note-rejected = Note refusée : { $title }
+event-sprint = Sprint, étape { $step } sur { $count } : { $title }
+event-sprint-done = Sprint terminé
+event-sprint-stopped = Sprint interrompu
+event-mission-sprint = { $mission } : { $sprint }
 event-brain-failed = Échec du modèle
 event-step-limit = Trop d'actions consécutives : pause forcée
 event-slept = En veille jusqu'au { $time }
@@ -320,8 +336,20 @@ signal = { $name ->
     [new_mail] nouveau mail
     [event_soon] rendez-vous proche
     [calendar_changed] agenda modifié
+    [alert_firing] nouvelle alerte
+    [alert_resolved] alerte terminée
    *[other] { $name }
 }
+event-project-opened = Projet : { $name }
+event-project-noted = Note sur le projet
+event-review-started = Relecture en cours
+event-reviewer-read = Lu par le relecteur
+event-reviewed = { $count ->
+    [0] Relu : aucun problème
+    [one] Relu : { $count } problème
+   *[other] Relu : { $count } problèmes
+}
+event-review-stopped = Relecture non faite
 event-assigned = Confiée à { $name }
 event-unassigned = Retirée à son collègue
 event-redefined = Nouvel objectif
@@ -392,3 +420,87 @@ setup-mail = Adresse e-mail
 setup-mail-none = Aucune
 setup-version = Version de l'API
 setup-help = Ces réglages se modifient dans le fichier .env du serveur.
+
+## Workspace
+
+workspace = Workspace
+projects = Projets
+folders = Dossiers
+files = Fichiers
+history = Historique
+file-name = Nom
+file-kind = Type
+file-owner = Responsable
+file-changed = Modifié
+file-size = Taille
+changed-at = Modifié : { $when }
+date-format = %d/%m/%Y
+size-bytes = { $size } o
+size-kilobytes = { $size } Ko
+size-megabytes = { $size } Mo
+folder-empty = Aucun fichier
+files-omitted = { $count ->
+    [one] { $count } autre élément non affiché
+   *[other] { $count } autres éléments non affichés
+}
+file-pdf = PDF
+file-spreadsheet = Tableur
+file-document = Document
+file-slides = Présentation
+file-text = Texte
+file-typst = Document Typst
+file-image = Image
+file-audio = Audio
+file-video = Vidéo
+file-archive = Archive
+file-code = Données ou code
+file-font = Police
+file-other = Fichier
+you = Vous
+reviewer = Relecteur
+project-requested = Demande
+project-answered = Réponse : { $question }
+project-joined = A rejoint le projet
+project-planned = Étapes prévues
+project-step-finished = Étape terminée
+project-step-stopped = Étape abandonnée
+project-said = Message
+project-used = { $name ->
+    [list_files] Fichiers parcourus
+    [read_file] Fichier lu
+    [create_file] Fichier créé
+    [create_pdf] PDF créé
+    [replace_file] Fichier modifié
+    [replace_own_file] Fichier modifié
+    [send_mail] E-mail envoyé
+    [read_mail] E-mail lu
+    [read_web_page] Page web lue
+    [read_trusted_page] Page web lue
+   *[other] { skill }
+}
+project-sent-to-review = Relecture demandée
+project-reviewed = { $count ->
+    [0] Aucun problème
+    [one] { $count } problème
+   *[other] { $count } problèmes
+}
+
+## Apparence
+
+tab-appearance = Apparence
+theme = Thème
+theme-classic-dark = Classique sombre
+theme-classic-white = Classique clair
+theme-catppuccin-latte = Catppuccin Latte
+theme-catppuccin-frappe = Catppuccin Frappé
+theme-catppuccin-macchiato = Catppuccin Macchiato
+theme-catppuccin-mocha = Catppuccin Mocha
+font = Police
+font-system = Police du système
+font-missing = { $name } n'est pas installée.
+font-smaller = Réduire le texte
+font-larger = Agrandir le texte
+search = Rechercher
+accent = Couleur d'accent
+reset = Rétablir
+appearance-unsaved = L'apparence n'a pas pu être enregistrée. Elle devra être choisie au prochain lancement.

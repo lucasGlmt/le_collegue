@@ -66,6 +66,17 @@ pub(crate) fn api_key(variable: &'static str) -> Result<String, LlmError> {
     }
 }
 
+/// Encodes a PNG image as an URL that holds it.
+pub(crate) fn data_url(image: &[u8]) -> String {
+    format!("data:image/png;base64,{}", base64(image))
+}
+
+pub(crate) fn base64(bytes: &[u8]) -> String {
+    use base64::Engine;
+
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 pub(crate) fn invalid(error: serde_json::Error) -> LlmError {
     LlmError::InvalidResponse(error.to_string())
 }

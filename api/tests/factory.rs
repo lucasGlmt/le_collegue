@@ -44,6 +44,7 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
             ("list_files", false),
             ("read_file", false),
             ("create_file", false),
+            ("create_pdf", false),
             ("replace_own_file", false),
             ("replace_file", true),
             ("read_web_page", true),

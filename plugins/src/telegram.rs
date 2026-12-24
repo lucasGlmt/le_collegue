@@ -7,6 +7,7 @@
 
 use std::cmp::Ordering;
 
+use chart::{Chart, Part};
 use protocol::{PluginStatus, SettingKind, Text};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,12 +15,17 @@ use uuid::Uuid;
 
 use crate::i18n::{problem, text};
 use crate::rich::Rich;
-use crate::{Answer, Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Setting};
+use crate::{
+    Answer, File, Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Setting,
+};
 
 /// How long Telegram waits for messages before answering, in seconds.
 const WAIT: u64 = 25;
 /// Size of the longest message, in UTF-16 units.
 const MAX_LEN: usize = 4096;
+
+/// Size of the longest text under an image, in UTF-16 units.
+const MAX_CAPTION: usize = 1024;
 
 /// How many of the last messages can be replied to in private.
 const THREADS: i64 = 500;
@@ -124,14 +130,81 @@ fn write(host: &dyn Host, chat: i64, text: &Rich, thread: Option<&str>) -> Resul
         if answer.status == 400 && !part.entities.is_empty() {
             answer = ask(host, "sendMessage", &plain)?;
         }
-        let sent = read(answer)?;
-        if let Some(thread) = thread {
-            let sent: Replied = serde_json::from_value(sent)?;
-            let id = sent.message_id;
-            host.save(&thread_key(id), &format!("{id} {thread}"))?;
-        }
+        remember(host, read(answer)?, thread)?;
     }
     Ok(())
+}
+
+/// Remembers what a message that was sent is about.
+fn remember(host: &dyn Host, sent: Value, thread: Option<&str>) -> Result<(), Problem> {
+    if let Some(thread) = thread {
+        let sent: Replied = serde_json::from_value(sent)?;
+        let id = sent.message_id;
+        host.save(&thread_key(id), &format!("{id} {thread}"))?;
+    }
+    Ok(())
+}
+
+/// Sends a chart as an image. Returns whether Telegram accepted it.
+fn draw(
+    host: &dyn Host,
+    chat: i64,
+    chart: &Chart,
+    caption: &str,
+    thread: Option<&str>,
+) -> Result<bool, Problem> {
+    let Ok(content) = chart.png() else {
+        return Ok(false);
+    };
+    let file = File {
+        field: "photo",
+        name: "chart.png",
+        kind: "image/png",
+        content,
+    };
+    upload(host, chat, "sendPhoto", &file, caption, thread)
+}
+
+/// Sends a file of colleagues. Returns whether Telegram accepted it.
+fn hand_over(
+    host: &dyn Host,
+    chat: i64,
+    path: &str,
+    caption: &str,
+    thread: Option<&str>,
+) -> Result<bool, Problem> {
+    let Some(content) = host.file(path) else {
+        return Ok(false);
+    };
+    let file = File {
+        field: "document",
+        name: chart::file_name(path),
+        kind: "application/octet-stream",
+        content,
+    };
+    upload(host, chat, "sendDocument", &file, caption, thread)
+}
+
+fn upload(
+    host: &dyn Host,
+    chat: i64,
+    method: &str,
+    file: &File<'_>,
+    caption: &str,
+    thread: Option<&str>,
+) -> Result<bool, Problem> {
+    let chat = chat.to_string();
+    let caption = Rich::plain(caption).parts(MAX_CAPTION);
+    let caption = caption.first().map_or("", |part| part.text.as_str());
+    let fields = [("chat_id", chat.as_str()), ("caption", caption)];
+    let url = format!("https://api.telegram.org/bot{{token}}/{method}");
+    let answer = host.upload(&url, &fields, file)?;
+    // Refused, or too big.
+    if matches!(answer.status, 400 | 413) {
+        return Ok(false);
+    }
+    remember(host, read(answer)?, thread)?;
+    Ok(true)
 }
 
 /// Where the thread of a message is kept. New ones replace the old ones, one by one so
@@ -198,6 +271,7 @@ impl Plugin for Telegram {
             name: "Telegram".into(),
             description: text!("telegram-description"),
             hosts: vec!["api.telegram.org".into()],
+            site: None,
             settings: vec![Setting {
                 key: "token".into(),
                 label: text!("telegram-key"),
@@ -319,14 +393,50 @@ impl Messenger for Telegram {
             thread,
         } = *message;
         let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
-        let rich = Rich::markdown(text);
-        let text = rich.text.as_str();
-        let whole = match thread {
-            Some(_) => text!("telegram-from-private", author = author, text = text),
-            None => text!("telegram-from", author = author, text = text),
+        let language = language(host)?;
+        let signed = |text: &str| {
+            let whole = match thread {
+                Some(_) => text!("telegram-from-private", author = author, text = text),
+                None => text!("telegram-from", author = author, text = text),
+            };
+            whole.get(&language).to_owned()
         };
-        let rich = rich.within(whole.get(&language(host)?));
-        write(host, chat, &rich, thread)
+        // Its author is only told at the start.
+        for (index, part) in chart::split(text).into_iter().enumerate() {
+            let is_first = index == 0;
+            let text = match part {
+                Part::Text(text) => text.trim_matches('\n'),
+                Part::Chart(chart, source) => {
+                    let caption = is_first.then(|| signed(chart.title.trim()));
+                    let caption = caption.unwrap_or_default();
+                    if draw(host, chat, &chart, &caption, thread)? {
+                        continue;
+                    }
+                    // Its values are better than nothing.
+                    source
+                }
+                Part::File(path) => {
+                    let caption = is_first.then(|| signed(chart::file_name(path)));
+                    let caption = caption.unwrap_or_default();
+                    if hand_over(host, chat, path, &caption, thread)? {
+                        continue;
+                    }
+                    let name = chart::file_name(path);
+                    let text = text!("telegram-file-not-sent", name = name);
+                    let text = text.get(&language).to_owned();
+                    let text = if is_first { signed(&text) } else { text };
+                    write(host, chat, &Rich::plain(&text), thread)?;
+                    continue;
+                }
+            };
+            let mut rich = Rich::markdown(text);
+            if is_first {
+                let whole = signed(&rich.text);
+                rich = rich.within(&whole);
+            }
+            write(host, chat, &rich, thread)?;
+        }
+        Ok(())
     }
 
     fn tell(&self, host: &dyn Host, text: &Text, thread: Option<&str>) -> Result<(), Problem> {
@@ -360,6 +470,7 @@ mod tests {
         entities: RefCell<Vec<Value>>,
         refuses: bool,
         refuses_style: bool,
+        refuses_images: bool,
     }
 
     impl Host for Fake {
@@ -411,6 +522,44 @@ mod tests {
             Ok(Answer {
                 status: 200,
                 body: json!({ "ok": true, "result": result }),
+            })
+        }
+
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            (path == "ventes/t1.pdf").then(|| b"%PDF-".to_vec())
+        }
+
+        fn upload(
+            &self,
+            url: &str,
+            fields: &[(&str, &str)],
+            file: &File<'_>,
+        ) -> Result<Answer, Problem> {
+            if file.field == "document" {
+                assert_eq!(url, "https://api.telegram.org/bot{token}/sendDocument");
+                let text = format!("[{}] {}", file.name, fields[1].1);
+                self.sent.borrow_mut().push((7, text));
+                return Ok(Answer {
+                    status: 200,
+                    body: json!({ "ok": true, "result": { "message_id": self.next_message() } }),
+                });
+            }
+            assert_eq!(url, "https://api.telegram.org/bot{token}/sendPhoto");
+            assert!(file.field == "photo" && file.content.starts_with(b"\x89PNG"));
+            if self.refuses_images {
+                return Ok(Answer {
+                    status: 400,
+                    body: json!({ "ok": false, "description": "Bad Request" }),
+                });
+            }
+            let [("chat_id", chat), ("caption", caption)] = fields else {
+                panic!("{fields:?}");
+            };
+            let sent = (chat.parse().unwrap(), format!("[image] {caption}"));
+            self.sent.borrow_mut().push(sent);
+            Ok(Answer {
+                status: 200,
+                body: json!({ "ok": true, "result": { "message_id": self.next_message() } }),
             })
         }
 
@@ -583,6 +732,68 @@ mod tests {
         let error = Telegram.test(&host).unwrap_err();
         assert_eq!(error.to_string(), "Telegram rejected the bot token");
         assert_eq!(error.0.get("fr"), "clé du bot refusée par Telegram");
+    }
+
+    #[test]
+    fn charts_are_sent_as_images() {
+        const CHART: &str = "```chart\n{\"type\":\"bar\",\"title\":\"Visites\",\"labels\":[\"a\"],\
+                             \"series\":[{\"values\":[1]}]}\n```";
+        let send = |host: &Fake, text: &str, thread| {
+            host.save(CHAT, "7").unwrap();
+            let message = Outgoing {
+                author: "Ada",
+                text,
+                thread,
+            };
+            Telegram.send(host, &message).unwrap();
+            let sent = host.sent.take();
+            sent.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+        };
+        let host = Fake::default();
+        let text = format!("Voici :\n\n{CHART}\n\nCalme.");
+        assert_eq!(
+            send(&host, &text, None),
+            ["Ada: Voici :", "[image] ", "Calme."]
+        );
+        assert_eq!(
+            send(&host, CHART, Some("secret")),
+            ["[image] Ada, in private: Visites"]
+        );
+        // It can be replied to in private.
+        let last = host.last_message.get();
+        assert!(matches!(thread(&host, last), Ok(Thread::Private(t)) if t == "secret"));
+
+        let host = Fake {
+            refuses_images: true,
+            ..Fake::default()
+        };
+        let sent = send(&host, CHART, None);
+        assert!(sent.len() == 1 && sent[0].contains("Visites"), "{sent:?}");
+    }
+
+    #[test]
+    fn files_are_sent_as_documents() {
+        let host = Fake::default();
+        host.save(CHAT, "7").unwrap();
+        let send = |text| {
+            Telegram
+                .send(&host, &from_ada(text, Some("secret")))
+                .unwrap();
+            let sent = host.sent.take();
+            sent.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            send("Voici :\n```file\nventes/t1.pdf\n```"),
+            ["Ada, in private: Voici :", "[t1.pdf] "]
+        );
+        assert_eq!(
+            send("```file\nventes/t1.pdf\n```"),
+            ["[t1.pdf] Ada, in private: t1.pdf"]
+        );
+        let last = host.last_message.get();
+        assert!(matches!(thread(&host, last), Ok(Thread::Private(t)) if t == "secret"));
+        let sent = send("```file\nautre.pdf\n```");
+        assert!(sent.len() == 1 && sent[0].contains("autre.pdf"), "{sent:?}");
     }
 
     #[test]

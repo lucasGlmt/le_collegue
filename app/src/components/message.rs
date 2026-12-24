@@ -18,11 +18,18 @@ pub struct Message<'a> {
     pub author: Option<SharedString>,
     /// `None` while it is being sent.
     pub at: Option<Timestamp>,
-    pub text: &'a str,
+    pub content: Content<'a>,
     /// Whether it follows another one of the same author, who is not named again.
     pub is_next: bool,
     /// Under the text.
     pub footer: Option<AnyElement>,
+}
+
+/// What a message holds.
+pub enum Content<'a> {
+    /// Markdown.
+    Text(&'a str),
+    Element(AnyElement),
 }
 
 pub fn message(message: Message, cx: &App) -> impl IntoElement + use<> {
@@ -51,11 +58,11 @@ pub fn message(message: Message, cx: &App) -> impl IntoElement + use<> {
         .border_1()
         .map(|bubble| match is_human {
             true => bubble
-                .bg(colors::human_message())
-                .border_color(colors::human_message())
-                .text_color(gpui::white()),
+                .bg(theme.primary)
+                .border_color(theme.primary)
+                .text_color(theme.primary_foreground),
             false => bubble
-                .bg(colors::colleague_message())
+                .bg(colors::colleague_message(cx))
                 .border_color(theme.border),
         })
         .when(message.at.is_none(), |bubble| bubble.opacity(0.6))
@@ -64,7 +71,12 @@ pub fn message(message: Message, cx: &App) -> impl IntoElement + use<> {
                 .px_3()
                 .py_2()
                 .line_height(relative(1.5))
-                .child(rich_text(message.id, message.text)),
+                .child(match message.content {
+                    Content::Text(text) => {
+                        rich_text(message.id, text, is_human, cx).into_any_element()
+                    }
+                    Content::Element(element) => element,
+                }),
         )
         .children(message.footer);
 

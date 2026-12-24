@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["api", "app", "client", "engine", "llm", "plugins", "protocol", "server", "skills", "store"]
+members = ["api", "app", "chart", "client", "engine", "llm", "plugins", "protocol", "server", "skills", "store", "typeset"]
 
 [workspace.package]
 license = "Apache-2.0"

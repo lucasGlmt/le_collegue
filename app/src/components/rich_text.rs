@@ -1,12 +1,19 @@
 use std::sync::Arc;
 
-use gpui::{ElementId, ImageSource, IntoElement, SharedString, StyleRefinement, Styled, Window};
+use chart::Chart;
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, ElementId, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StyleRefinement, Styled, Window, div, img, px,
+};
+use gpui_component::h_flex;
 use gpui_component::text::markdown_ast::Node;
 use gpui_component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView, TextViewStyle,
 };
 use gpui_component::tooltip::Tooltip;
 
+use super::file_card;
 use crate::i18n::tr;
 use crate::theme as colors;
 
@@ -14,16 +21,28 @@ use crate::theme as colors;
 ///
 /// An agent may repeat what it read on a web page, so nothing is loaded from the
 /// network to show it: the address of an image could give away private data.
-pub fn rich_text(id: ElementId, text: &str) -> impl IntoElement + use<> {
-    let code = StyleRefinement::default().bg(colors::code());
+///
+/// With `is_on_accent`, all its colors follow the one of the text around.
+pub fn rich_text(
+    id: ElementId,
+    text: &str,
+    is_on_accent: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let code = StyleRefinement::default().bg(colors::code(cx));
     TextView::markdown(id, keep_lines(text))
-        .style(TextViewStyle::default().code_block(code.clone()))
-        .inline_code_style(code)
+        // Any style here would bring back the colors of the theme.
+        .when(!is_on_accent, |view| {
+            view.style(TextViewStyle::default().code_block(code.clone()))
+                .inline_code_style(code)
+        })
         .selectable(true)
         .markdown_extensions(
             MarkdownExtensions::default()
                 .raw_html(false)
-                .plugin(ImageNames),
+                .plugin(ImageNames)
+                .plugin(Charts)
+                .plugin(Files),
         )
         // Those that the plugin would miss.
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
@@ -56,6 +75,73 @@ impl MarkdownPlugin for ImageNames {
             name => tr!("image", name = name),
         };
         Some(MarkdownNode::new("image-name", ()).text(text))
+    }
+}
+
+/// Draws charts instead of showing their data.
+struct Charts;
+
+impl MarkdownPlugin for Charts {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &'static str {
+        "chart"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Code(code) = node else {
+            return None;
+        };
+        if code.lang.as_deref() != Some("chart") {
+            return None;
+        }
+        let chart = Chart::parse(&code.value).ok()?;
+        let image = Image::from_bytes(ImageFormat::Png, chart.png().ok()?);
+        Some(MarkdownNode::new("chart", Arc::new(image)).text(chart.title))
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let image = node.data::<Arc<Image>>().cloned();
+        // The image alone would take its own height once loaded.
+        let frame = div()
+            .debug_selector(|| "chart".into())
+            .relative()
+            .w_full()
+            .aspect_ratio(chart::WIDTH / chart::HEIGHT)
+            .children(image.map(|image| img(image).absolute().inset_0().size_full()));
+        div().w(px(chart::WIDTH)).max_w_full().child(frame)
+    }
+}
+
+/// Shows files to open instead of their path.
+struct Files;
+
+impl MarkdownPlugin for Files {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &'static str {
+        "file"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Code(code) = node else {
+            return None;
+        };
+        if code.lang.as_deref() != Some("file") {
+            return None;
+        }
+        let path = SharedString::from(chart::file(&code.value).ok()?.to_owned());
+        Some(MarkdownNode::new("file", path.clone()).text(path))
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let path = node.data::<SharedString>().cloned();
+        // As wide as its content.
+        h_flex().children(path.map(|path| file_card(path, cx)))
     }
 }
 
@@ -132,7 +218,7 @@ mod tests {
 
     #[gpui::test]
     fn showing_a_message_loads_nothing(cx: &mut TestAppContext) {
-        let show = |_: &App| rich_text("message".into(), IMAGES).into_any_element();
+        let show = |cx: &App| rich_text("message".into(), IMAGES, false, cx).into_any_element();
         assert_eq!(requests(show, cx), 0);
     }
 

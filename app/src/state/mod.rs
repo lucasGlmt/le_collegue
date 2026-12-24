@@ -3,23 +3,31 @@
 
 mod administration;
 mod connection;
+mod explorer;
+mod files;
 mod live;
 mod missions;
 mod open_mission;
+mod projects;
 mod thread;
 
 use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{App, AppContext, Task};
-use protocol::{Action, Mission, MissionStatus};
+use protocol::{Action, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 pub use administration::Overview;
 pub use connection::{Connect, Credentials, connect, forget, load, save};
+pub use explorer::{Explorer, View};
+#[cfg(test)]
+pub use files::downloads;
+pub use files::{FileError, download};
 pub use live::Live;
 pub use missions::Missions;
 pub use open_mission::{Change, Changed, OpenMission};
+pub use projects::Projects;
 pub use thread::{Line, Notice, Place, Thread, Unsent, is_waiting};
 
 /// Emitted once an API accepts the credentials typed by the human.
@@ -34,6 +42,11 @@ pub fn is_over(mission: &Mission) -> bool {
         mission.status,
         MissionStatus::Completed | MissionStatus::Cancelled
     )
+}
+
+/// Whether the agent is thinking or acting.
+pub fn is_working(mission: &Mission) -> bool {
+    mission.running && mission.state == State::Ready
 }
 
 fn ask<T: Send + 'static>(

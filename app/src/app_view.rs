@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AnyView, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
@@ -15,11 +17,14 @@ use gpui_kit_assets::IconName;
 use protocol::Colleague;
 
 use crate::colleague_form::{ColleagueForm, Created};
-use crate::components::{TOP_BAR_HEIGHT, presence};
+use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast, toast_error, toast_warning};
 use crate::i18n::{APP_NAME, tr};
 use crate::route::{Navigate, Route};
-use crate::screens::{AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen};
-use crate::state::{Live, Missions, Place};
+use crate::screens::{
+    AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
+};
+use crate::state::{FileError, Live, Missions, Place, download};
+use crate::theme::scaled;
 
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
@@ -34,6 +39,39 @@ pub struct AppView {
     _navigation: Subscription,
     /// Those already opened, to keep what is being written there.
     channels: HashMap<Place, Entity<ChannelScreen>>,
+}
+
+/// Saves a file given by a colleague, then shows it.
+fn open_file(api: &Arc<dyn Api>, path: &str, window: &mut Window, cx: &mut App) {
+    let saving = download(api, path, cx);
+    window
+        .spawn(cx, async move |cx| {
+            let saved = saving.await;
+            cx.update(|window, cx| match saved {
+                Ok(path) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    toast(tr!("file-saved", name = name.as_ref()), window, cx);
+                    show_file(&path, cx);
+                }
+                Err(FileError::Api(error)) => toast_error(&error, window, cx),
+                Err(FileError::Disk(error)) => {
+                    let reason = error.to_string();
+                    toast_warning(tr!("file-not-saved", reason = reason), window, cx);
+                }
+            })
+        })
+        .detach();
+}
+
+/// Only opens what can't run anything: a colleague may have been deceived.
+fn show_file(path: &Path, cx: &App) {
+    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+    match extension.to_str() {
+        Some("pdf" | "png" | "jpg" | "jpeg" | "txt" | "md" | "typ") => {
+            cx.open_with_system(path);
+        }
+        _ => cx.reveal_path(path),
+    }
 }
 
 /// Emitted when the human wants to use another API.
@@ -52,6 +90,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let files = Arc::clone(&api);
+        cx.set_global(FileOpener(Rc::new(move |path, window, cx| {
+            open_file(&files, path, window, cx);
+        })));
         let missions = cx.new(|cx| Missions::new(Arc::clone(&api), &live, cx));
         cx.observe_in(&missions, window, |this, _, window, cx| {
             this.forget_deleted(window, cx);
@@ -91,7 +133,7 @@ impl AppView {
         self.channels.retain(|place, _| exists(*place));
         let is_open = match self.route {
             Route::Channel(place) | Route::Conversation { place, .. } => exists(place),
-            Route::Missions | Route::Mission(_) | Route::Administration => true,
+            Route::Missions | Route::Mission(_) | Route::Workspace | Route::Administration => true,
         };
         if !is_open {
             self.navigate(Route::Channel(Place::General), window, cx);
@@ -137,10 +179,14 @@ impl AppView {
             Route::Missions => show(cx.new(|cx| MissionsScreen::new(missions, cx)), window, cx),
             Route::Mission(id) => mission(id, Route::Missions, window, cx),
             Route::Conversation { id, place } => mission(id, Route::Channel(place), window, cx),
+            Route::Workspace => {
+                let screen = cx.new(|cx| WorkspaceScreen::new(api, live, missions, cx));
+                show(screen, window, cx)
+            }
             Route::Administration => {
                 let server = self.server.clone();
                 let screen =
-                    cx.new(|cx| AdministrationScreen::new(api, live, missions, server, cx));
+                    cx.new(|cx| AdministrationScreen::new(api, live, missions, server, window, cx));
                 cx.subscribe(&screen, |_, _, _: &SignOut, cx| cx.emit(SignOut))
                     .detach();
                 cx.subscribe_in(
@@ -183,10 +229,11 @@ impl AppView {
             .enumerate()
             .map(|(index, colleague)| {
                 let name = format!("channel-{index}");
+                let is_busy = missions.busy(colleague.id).is_some();
                 self.link(
                     &name,
                     colleague.name.clone(),
-                    Some(presence(&colleague.conversation, cx).into_any_element()),
+                    Some(presence(&colleague.conversation, is_busy, cx).into_any_element()),
                     colleague.unread,
                     Route::Channel(private(colleague)),
                     cx,
@@ -202,6 +249,14 @@ impl AppView {
             cx,
         );
 
+        let workspace = self.link(
+            "workspace",
+            tr!("workspace"),
+            Some(Icon::new(IconName::HardDrive).into_any_element()),
+            0,
+            Route::Workspace,
+            cx,
+        );
         let administration = self.link(
             "administration",
             tr!("administration"),
@@ -246,6 +301,7 @@ impl AppView {
                         .pt_1()
                         .gap(px(2.0))
                         .child(general)
+                        .child(workspace)
                         .child(missions)
                         .child(self.colleagues_title(cx))
                         .children(colleagues)
@@ -313,7 +369,7 @@ impl AppView {
             .id(gpui::SharedString::from(name.to_owned()))
             .debug_selector(move || selector)
             .w_full()
-            .h(px(34.0))
+            .h(scaled(34.0))
             .flex_none()
             .px_2()
             .gap_2()
@@ -458,6 +514,109 @@ mod tests {
         let messages = demo.general().unwrap();
         assert_eq!(messages[before].text, "@Zoé, tu es là ?");
         assert_eq!(messages.len(), before + 2);
+    }
+
+    #[gpui::test]
+    fn the_appearance_changes_at_once(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        cx.update(|_, cx| crate::theme::init(false, cx));
+        let theme = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let theme = cx.theme();
+                (theme.is_dark(), theme.primary, theme.font_size)
+            })
+        };
+        let first = theme(cx);
+        click(cx, "administration");
+        click(cx, "tab-appearance");
+        click(cx, "theme-classic_white");
+        assert!(first.0 && !theme(cx).0);
+        click(cx, "font-larger");
+        assert_eq!(theme(cx).2, first.2 + gpui::px(1.0));
+        click(cx, "accent-1");
+        assert_ne!(theme(cx).1, first.1);
+        // The field shows the color, and changes it once it is a whole one.
+        click(cx, "accent-code");
+        cx.simulate_keystrokes("end backspace");
+        cx.simulate_input("0");
+        cx.run_until_parked();
+        let accent = cx.update(|_, cx| crate::theme::appearance(cx).accent());
+        assert_eq!(accent, Some(0x7c_3a_e0));
+
+        // The first font of the list, then one that this computer lacks.
+        click(cx, "fonts");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let font = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let chosen = crate::theme::appearance(cx).font().map(str::to_owned);
+                (chosen, cx.theme().font_family.to_string())
+            })
+        };
+        assert_eq!(font(cx), (Some("Inter".into()), "Inter".into()));
+        cx.update(|_, cx| crate::theme::change(|it| it.set_font(Some("Absente")), cx))
+            .unwrap();
+        let (chosen, shown) = font(cx);
+        assert_eq!(chosen.as_deref(), Some("Absente"));
+        assert_ne!(shown, "Absente");
+
+        click(cx, "reset-appearance");
+        assert_eq!(theme(cx), first);
+    }
+
+    #[gpui::test]
+    fn names_are_suggested_in_messages(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+
+        let is_open = |cx: &mut VisualTestContext| cx.debug_bounds("suggestion-0").is_some();
+        let before = demo.general().unwrap().len();
+
+        cx.simulate_input("@");
+        cx.run_until_parked();
+        // Ada, Marcel, Zoé.
+        cx.simulate_keystrokes("up up enter");
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        cx.simulate_input("vois /bil");
+        cx.run_until_parked();
+        assert!(is_open(cx));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(demo.general().unwrap().len(), before);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = demo.general().unwrap();
+        assert_eq!(sent[before].text, "@Marcel vois /Bilan des ventes T4");
+
+        // By a click, or not at all.
+        cx.simulate_input("/");
+        cx.run_until_parked();
+        click(cx, "suggestion-1");
+        cx.simulate_input("ou @");
+        cx.run_until_parked();
+        assert!(is_open(cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        let before = demo.general().unwrap().len();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            demo.general().unwrap()[before].text,
+            "/Refonte de la carte ou @"
+        );
+    }
+
+    #[gpui::test]
+    fn only_projects_are_suggested_in_private(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        cx.simulate_input("@");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("suggestion-0").is_none());
+        cx.simulate_input(" /");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("suggestion-1").is_some());
     }
 
     #[gpui::test]
@@ -622,6 +781,77 @@ mod tests {
         cx.run_until_parked();
         let leon = demo.colleagues().unwrap()[3].clone();
         assert_eq!(leon.conversation.journal_len, 3);
+    }
+
+    #[gpui::test]
+    fn charts_are_drawn_in_messages(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        click(cx, "channel-2");
+        assert!(cx.debug_bounds("chart").is_none());
+        click(cx, "channel-1");
+        let chart = cx.debug_bounds("chart").unwrap().size;
+        let ratio = chart.width / chart.height;
+        assert!(
+            (ratio - chart::WIDTH / chart::HEIGHT).abs() < 0.02,
+            "{chart:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn files_given_by_colleagues_are_saved(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        let saved = crate::state::downloads().join("bilan.pdf");
+        assert!(!saved.exists());
+        cx.executor().allow_parking();
+        click(cx, "file");
+        let content = std::fs::read(&saved).unwrap();
+        let _ = std::fs::remove_file(&saved);
+        assert_eq!(cx.opened_path(), Some(saved));
+        assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
+    }
+
+    #[gpui::test]
+    fn the_workspace_is_browsed(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        click(cx, "workspace");
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Workspace);
+        // Neither a project nor inside one.
+        assert!(cx.debug_bounds("tab-history").is_none());
+
+        click(cx, "project-0");
+        assert!(cx.debug_bounds("timeline").is_none());
+        click(cx, "tab-history");
+        assert!(cx.debug_bounds("timeline").is_some());
+        click(cx, "tab-files");
+        // The deliverables come first.
+        click(cx, "folder-0");
+        assert!(cx.debug_bounds("tab-history").is_none());
+
+        let saved = crate::state::downloads().join("bilan-t4.pdf");
+        cx.executor().allow_parking();
+        click(cx, "file-0");
+        let content = std::fs::read(&saved).unwrap();
+        let _ = std::fs::remove_file(&saved);
+        assert_eq!(cx.opened_path(), Some(saved));
+        assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
+
+        click(cx, "path-1");
+        assert!(cx.debug_bounds("tab-history").is_some());
+        click(cx, "path-0");
+        assert!(cx.debug_bounds("project-1").is_some());
+    }
+
+    #[gpui::test]
+    fn a_sprint_shows_that_a_colleague_is_busy(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        assert!(cx.debug_bounds("busy").is_some());
+        click(cx, "channel-1");
+        assert!(cx.debug_bounds("sprint").is_none());
+        click(cx, "channel-2");
+        assert!(cx.debug_bounds("sprint").is_some());
+        assert!(cx.debug_bounds("step-4").is_some());
     }
 
     #[gpui::test]

@@ -3,10 +3,12 @@
 mod action;
 mod missions;
 mod plugins;
+mod projects;
 mod signals;
 mod sites;
 mod spending;
 mod worker;
+mod workspace;
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -19,6 +21,7 @@ use engine::{
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State, Watch,
 };
 use protocol::{Setup, Update};
+use skills::files::Workspace;
 use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -72,6 +75,20 @@ pub trait AgentFactory: Send + Sync {
         Vec::new()
     }
 
+    /// The content of a file of the workspace of agents, for the human.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read.
+    fn file(&self, _path: &str) -> Result<Vec<u8>, BoxError> {
+        Err("there is no workspace".into())
+    }
+
+    /// Where agents work, to keep there the folders of projects.
+    fn workspace(&self) -> Option<Workspace> {
+        None
+    }
+
     /// Describes how agents are set up, to the human. Without a price, what they
     /// spend can't be limited.
     fn setup(&self) -> Setup {
@@ -88,6 +105,9 @@ pub enum SupervisorError {
     /// No mission has this id.
     #[error("mission {0} does not exist")]
     UnknownMission(Uuid),
+    /// No project has this id.
+    #[error("project {0} does not exist")]
+    UnknownProject(Uuid),
     /// The colleague is invalid.
     #[error(transparent)]
     Colleague(#[from] ColleagueError),
@@ -106,6 +126,15 @@ pub enum SupervisorError {
     /// A limit would have no effect.
     #[error("spending can't be limited: the price of the model is not known")]
     UnknownPrice,
+    /// This file does not exist, or can't be read.
+    #[error("can't read this file: {0}")]
+    UnknownFile(#[source] BoxError),
+    /// This folder does not exist, or can't be read.
+    #[error("can't read this folder: {0}")]
+    UnknownFolder(#[source] BoxError),
+    /// The folder of a project can't be deleted.
+    #[error("can't delete the files of the project: {0}")]
+    Folder(#[source] BoxError),
     /// This is not the domain of a site.
     #[error("invalid site: {0}")]
     InvalidSite(#[source] BoxError),
@@ -173,7 +202,7 @@ pub struct Supervisor {
     /// Given to the skills that act on missions.
     itself: Weak<Self>,
     store: Arc<Mutex<Store>>,
-    factory: Box<dyn AgentFactory>,
+    factory: Arc<dyn AgentFactory>,
     workers: Arc<Mutex<HashMap<Uuid, Worker>>>,
     plugins: Plugins,
     /// Held while missions are given to colleagues or these deleted, so that no
@@ -202,7 +231,7 @@ impl Supervisor {
             itself: itself.clone(),
             store: Arc::new(Mutex::new(store)),
             plugins: Plugins::new(factory.plugins()),
-            factory: Box::new(factory),
+            factory: Arc::new(factory),
             workers: Arc::default(),
             assigning: Mutex::default(),
             watching: Mutex::default(),
@@ -249,6 +278,17 @@ impl Supervisor {
         lock(&self.updates)
             .as_ref()
             .map(broadcast::Sender::subscribe)
+    }
+
+    /// The content of a file that agents made or were given.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownFile`].
+    pub fn file(&self, path: &str) -> Result<Vec<u8>, SupervisorError> {
+        self.factory
+            .file(path)
+            .map_err(SupervisorError::UnknownFile)
     }
 
     fn publish(&self, update: Update) {
@@ -677,6 +717,7 @@ impl Supervisor {
         let mut engine = Engine::restore(snapshot, brain)
             .with_signals(move || itself.upgrade().map_or_else(Vec::new, |s| s.signals()))
             .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
+        engine = self.with_projects(engine);
         if let Some(colleague) = colleague {
             engine.introduce(colleague);
         }
@@ -718,11 +759,16 @@ impl Supervisor {
         let workers = Arc::downgrade(&self.workers);
         let updates = lock(&self.updates).clone();
         let mut known = engine.journal().len();
+        let mut project = engine.project();
+        let workspace = self.factory.workspace();
         let worker = Worker::spawn(engine, move |engine| {
             lock(&store).save(&engine.snapshot())?;
 
             let new = &engine.journal()[known..];
             known = engine.journal().len();
+            if let (Some(workspace), Some(project)) = (&workspace, engine.project()) {
+                projects::fill_folder(&store, workspace, project, new);
+            }
             let mission = engine.mission();
             if !mission.is_conversation() {
                 let reports: Vec<_> = new
@@ -736,6 +782,14 @@ impl Supervisor {
             if let Some(updates) = &updates {
                 // They fail when nobody listens.
                 let _ = updates.send(Update::Mission { id });
+                // The one it leaves may have changed too.
+                let previous = std::mem::replace(&mut project, engine.project());
+                let left = previous.filter(|previous| project != Some(*previous));
+                if !new.is_empty() {
+                    for id in left.into_iter().chain(project) {
+                        let _ = updates.send(Update::Project { id });
+                    }
+                }
                 if new.iter().any(is_general) {
                     let _ = updates.send(Update::General);
                 }

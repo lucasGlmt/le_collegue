@@ -281,6 +281,10 @@ impl Skill for ReadWebPage {
         true
     }
 
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         let first = parse(split_start(input)?.0)?;
         // An approval is for where the page leads too, trust is not.

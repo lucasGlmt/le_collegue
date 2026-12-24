@@ -114,6 +114,9 @@ error-refused = { $code ->
     [memory_full] Maximum number of notes reached. Delete one to continue.
     [protected_note] This note cannot be changed.
     [invalid_note] The note is empty or too long.
+    [unknown_file] This file no longer exists, or cannot be read.
+    [unknown_folder] This folder no longer exists, or can't be read.
+    [unknown_project] This project no longer exists.
     [invalid_site] This site cannot be allowed.
     [unknown_plugin] This connector does not exist on the server.
     [invalid_settings] Incomplete or invalid configuration.
@@ -165,6 +168,8 @@ last-message = Go to the latest message
 older-messages = Older messages
 conversation-paused = Conversation paused. Your messages will be read once it is resumed, from "Journal" in the menu.
 conversation = Conversation with { $name }
+file-saved = { $name } saved in Downloads
+file-not-saved = This file could not be saved: { $reason }
 image = { "[" }image: { $name }]
 unheard = Message not delivered: no matching colleague is active.
 
@@ -260,6 +265,9 @@ status = { $status ->
 }
 state-stopped = Stopped by an error, see the server logs
 state-thinking = Thinking…
+state-busy = Busy · { $step }
+sprint-step = Step { $step } of { $count }
+sprint = Sprint
 state-sleeping = Asleep until { $time }
 state-approval = Waiting for your approval
 state-answer = Waiting for your answer
@@ -272,6 +280,7 @@ skill = { $name ->
     [list_files] Browse files
     [read_file] Read a file
     [create_file] Create a file
+    [create_pdf] Create a PDF
     [replace_file] Change a file
     [replace_own_file] Change a file
     [list_mails] Browse emails
@@ -288,6 +297,9 @@ skill = { $name ->
     [cancel_mission] Stop a mission
     [list_events] Check the calendar
     [add_event] Add an event to the calendar
+    [list_metrics] Look for a metric
+    [query_metrics] Read metrics
+    [list_alerts] Read alerts
    *[other] { $name }
 }
 event-skill-succeeded = { $skill }: succeeded
@@ -306,6 +318,10 @@ event-mission-budget = { $mission }: { $budget }
 event-note-saved = Note saved: { $title }
 event-note-deleted = Note deleted: { $title }
 event-note-rejected = Note rejected: { $title }
+event-sprint = Sprint, step { $step } of { $count }: { $title }
+event-sprint-done = Sprint done
+event-sprint-stopped = Sprint given up
+event-mission-sprint = { $mission }: { $sprint }
 event-brain-failed = Model failure
 event-step-limit = Too many actions in a row: forced pause
 event-slept = Asleep until { $time }
@@ -317,8 +333,20 @@ signal = { $name ->
     [new_mail] new mail
     [event_soon] event coming up
     [calendar_changed] calendar changed
+    [alert_firing] new alert
+    [alert_resolved] alert over
    *[other] { $name }
 }
+event-project-opened = Project: { $name }
+event-project-noted = Note on the project
+event-review-started = Review in progress
+event-reviewer-read = Read by the reviewer
+event-reviewed = { $count ->
+    [0] Reviewed: no problem
+    [one] Reviewed: { $count } problem
+   *[other] Reviewed: { $count } problems
+}
+event-review-stopped = Review not done
 event-assigned = Assigned to { $name }
 event-unassigned = Left without a colleague
 event-redefined = New objective
@@ -389,3 +417,87 @@ setup-mail = Email address
 setup-mail-none = None
 setup-version = API version
 setup-help = These settings are changed in the .env file of the server.
+
+## Workspace
+
+workspace = Workspace
+projects = Projects
+folders = Folders
+files = Files
+history = History
+file-name = Name
+file-kind = Type
+file-owner = Owner
+file-changed = Modified
+file-size = Size
+changed-at = Modified: { $when }
+date-format = %Y-%m-%d
+size-bytes = { $size } B
+size-kilobytes = { $size } KB
+size-megabytes = { $size } MB
+folder-empty = No file
+files-omitted = { $count ->
+    [one] { $count } more item not shown
+   *[other] { $count } more items not shown
+}
+file-pdf = PDF
+file-spreadsheet = Spreadsheet
+file-document = Document
+file-slides = Presentation
+file-text = Text
+file-typst = Typst document
+file-image = Image
+file-audio = Audio
+file-video = Video
+file-archive = Archive
+file-code = Data or code
+file-font = Font
+file-other = File
+you = You
+reviewer = Reviewer
+project-requested = Request
+project-answered = Answer: { $question }
+project-joined = Joined the project
+project-planned = Planned steps
+project-step-finished = Step finished
+project-step-stopped = Step given up
+project-said = Message
+project-used = { $name ->
+    [list_files] Files browsed
+    [read_file] File read
+    [create_file] File created
+    [create_pdf] PDF created
+    [replace_file] File changed
+    [replace_own_file] File changed
+    [send_mail] Email sent
+    [read_mail] Email read
+    [read_web_page] Web page read
+    [read_trusted_page] Web page read
+   *[other] { skill }
+}
+project-sent-to-review = Review requested
+project-reviewed = { $count ->
+    [0] No problem
+    [one] { $count } problem
+   *[other] { $count } problems
+}
+
+## Appearance
+
+tab-appearance = Appearance
+theme = Theme
+theme-classic-dark = Classic dark
+theme-classic-white = Classic light
+theme-catppuccin-latte = Catppuccin Latte
+theme-catppuccin-frappe = Catppuccin Frappé
+theme-catppuccin-macchiato = Catppuccin Macchiato
+theme-catppuccin-mocha = Catppuccin Mocha
+font = Font
+font-system = System font
+font-missing = { $name } is not installed.
+font-smaller = Smaller text
+font-larger = Larger text
+search = Search
+accent = Accent color
+reset = Reset
+appearance-unsaved = The appearance could not be saved. You will have to choose it again next time.

@@ -7,7 +7,7 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
 
 - `engine` : la lib. Un `Engine` se réveille, demande quoi faire à un `Brain`, exécute des `Skill`, note tout dans un journal, puis se rendort. On peut lui écrire à tout moment, ce qui le réveille
 - `llm` : les cerveaux basés sur un LLM. `LlmBrain` fonctionne avec tout fournisseur qui implémente `Llm` ; `Mistral` (par défaut), `OpenAi` et `Anthropic` sont disponibles
-- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram et Google Agenda
+- `plugins` : l'interface des plugins, qui décrivent leurs réglages et n'ont accès qu'à ce qu'on leur donne, et les connecteurs Telegram, Google Agenda et Prometheus
 - `skills` : ce que les agents savent faire, travailler sur les fichiers d'un dossier et lire des pages web
 - `store` : la sauvegarde des collègues, des missions et du journal dans une base SQLite, mise à jour automatiquement à l'ouverture
 - `api` : l'API. Un `Supervisor` fait tourner un agent par mission, et des routes HTTP permettent de les administrer
@@ -18,6 +18,8 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
   - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse.
 - `server` : ce dont l'API a besoin pour être servie sans risque : jeton, adresse d'écoute, noms de domaine acceptés
 - `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients
+- `typeset` : les PDF, produits à partir de documents [Typst](https://typst.app) sans rien atteindre d'autre que les fichiers du dossier de travail
+- `chart` : ce que les messages contiennent d'autre que du texte, les fichiers et les graphiques. Ces derniers sont dessinés de la même façon dans l'app et sur Telegram, avec la police [Inter](chart/fonts/Inter-LICENSE)
 - `client` : de quoi appeler l'API en Rust, et une fausse API (`Demo`) aux données inventées
 - `app` : l'app de bureau, en gpui
 
@@ -141,7 +143,9 @@ Le bouton « + » ajoute un collègue, avec son nom, son rôle et ses consignes.
 
 Un collègue connaît ses missions. Demande-lui dans son canal d'en exécuter une ou de répondre à sa question : il la réveille tout de suite. Ce que ses missions t'écrivent, te demandent ou terminent arrive dans ce même canal, avec un lien vers la mission. Seuls les accords se donnent sur la mission elle-même.
 
-« Administration », en bas à gauche, montre ce qui concerne tout le monde, en quatre onglets : les dépenses et les plafonds, les connecteurs, les sites toujours autorisés, et les réglages (la langue et le serveur).
+Un travail en plusieurs étapes devient un sprint. Le collègue annonce son plan dans un message qui se met à jour : ce qui est fait, ce qui est en cours et ce qui reste. Il est alors « Occupé », mais lit toujours ce que tu lui écris, entre deux actions : tu peux le corriger ou l'arrêter. Après 100 actions d'affilée, le sprint est interrompu et il te demande s'il doit continuer.
+
+« Administration », en bas à gauche, montre ce qui concerne tout le monde, en cinq onglets : les dépenses et les plafonds, les connecteurs, les sites toujours autorisés, l'apparence, et les réglages (la langue et le serveur).
 
 Dans `app/src` :
 
@@ -149,7 +153,7 @@ Dans `app/src` :
 - `components` : les morceaux d'écrans. Ils affichent ce qu'on leur donne, sans connaître ni l'API ni l'état
 - `state` : les données affichées. C'est le seul endroit qui appelle l'API, en arrière-plan
 - `shell.rs` : l'écran de démarrage, qui mène au formulaire de connexion ou à l'app
-- `theme.rs` : les couleurs, et `labels.rs` : comment les données sont dites
+- `theme` : les thèmes et l'apparence choisie, et `labels.rs` : comment les données sont dites
 - `i18n.rs` et `i18n/<langue>/app.ftl` : les textes, voir ci-dessous
 
 ### Textes et traductions
@@ -163,6 +167,26 @@ Aucun texte visible n'est écrit dans le code. Tous sont dans `app/i18n/<langue>
 Le code ne compile pas si un texte n'existe pas ou s'il lui manque une valeur. Les tests échouent si une langue est incomplète, si un texte ne sert plus, ou si un texte est resté dans le code.
 
 L'app suit la langue du système, sauf si une autre est choisie dans Administration. Les plugins ont leurs propres textes, dans `plugins/i18n` : le serveur les envoie dans toutes les langues et l'app choisit. Sur Telegram, le bot suit la langue de Telegram.
+
+### Apparence
+
+Le thème, la police, sa taille et la couleur d'accent se choisissent dans Administration et s'appliquent aussitôt. Ils sont propres à chaque ordinateur, dans `appearance.json`, à côté de la langue (sur macOS, `~/Library/Application Support/le-collegue`) :
+
+```json
+{
+  "version": 1,
+  "theme": "catppuccin_mocha",
+  "font": { "family": "Inter", "size": 15 },
+  "colors": { "accent": "#7c3aed" }
+}
+```
+
+Toutes les clés sont facultatives. Une valeur invalide est ignorée sans perdre les autres, et une clé inconnue est conservée. Si la police n'est pas installée, celle du système la remplace.
+
+- **Ajouter une clé** : lis-la dans `app/src/theme/appearance.rs`, avec sa valeur par défaut, puis applique-la dans `apply` (`app/src/theme/mod.rs`)
+- **Ajouter un thème** : ajoute-le à `ThemeId` dans `app/src/theme/themes.rs`. Les tests vérifient que ses textes sont assez contrastés
+
+Les thèmes Catppuccin viennent de [gpui-component](https://github.com/longbridge/gpui-component/tree/main/themes) (Apache 2.0).
 
 Pour ajouter un écran : un fichier dans `screens`, une variante dans `route.rs` et une ligne dans la fonction `open` de `app_view.rs`. Les boutons, champs et listes viennent de [gpui-component](https://gpui-kit.com).
 
@@ -195,9 +219,49 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 
 L'API ne chiffre rien elle-même : elle n'accepte donc que des adresses locales. Pour y accéder d'ailleurs, voir Conteneur.
 
-Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES` et ceux que tu autorises depuis l'app (« Toujours autoriser… » sur une demande, à retirer dans Administration). Une page que tu as acceptée n'est pas redemandée au même agent, tant que le serveur tourne. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
+Les agents peuvent lister, lire et créer des fichiers dans ce dossier, et en tirer des PDF (voir Documents). En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES` et ceux que tu autorises depuis l'app (« Toujours autoriser… » sur une demande, à retirer dans Administration). Une page que tu as acceptée n'est pas redemandée au même agent, tant que le serveur tourne. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.
+
+### Projets
+
+Un travail qui aboutit à un document, ou que plusieurs collègues se partagent, appartient à un projet. Le collègue l'ouvre lui-même, ou reprend celui qui existe déjà. Un projet a un historique : qui a fait quoi, et quand. Il est déduit des actions réelles, donc un collègue ne peut pas l'embellir : seules ses notes (`noted`) sont son avis.
+
+- Tous les collègues qui travaillent sur le projet voient cet historique, avec tes demandes mot pour mot.
+- Dans une conversation, le projet se referme dès que le collègue attend ton message : la suite n'y entre que s'il le rouvre.
+- Pour désigner un projet sans ambiguïté, écris `/` suivi de son nom : « continue /Bilan des ventes ». Le projet s'ouvre aussitôt pour les collègues à qui tu parles. Si tu en cites plusieurs, le collègue choisit. L'app suggère les noms après `/`, et ceux des collègues après `@` dans « Général ».
+- L'historique reste quand un collègue est supprimé. Supprimer un projet efface son historique, et son dossier seulement si tu le demandes.
+
+Chaque projet a aussi un dossier dans le dossier de travail, par exemple `projets/ventes-t1-3f2a9c01/` :
+
+| Emplacement | Contenu |
+|---|---|
+| `projet.md` | Tes demandes, les sources lues et les livrables. Écrit par le serveur |
+| `sources/` | Une copie des fichiers lus, tels qu'ils étaient à la dernière lecture. Écrit par le serveur |
+| `travail/` | Les brouillons, dont les documents Typst |
+| `livrables/` | Ce qui est pour toi, dont les PDF |
+
+Les collègues ne peuvent pas modifier `projet.md` ni `sources/` : le relecteur compare donc le document aux données qui ont vraiment servi. Les pages web lues sont citées, pas copiées. Un projet plus ancien reçoit son dossier à sa prochaine utilisation.
+
+`GET /v1/projects` les liste avec leur dossier, `GET /v1/projects/{id}/history` lit un historique et `DELETE /v1/projects/{id}` supprime un projet, avec son dossier si `?files=true`.
+
+### Workspace
+
+`GET /v1/workspace?path=ventes` liste un dossier du workspace : fichiers, sous-dossiers, taille, date et collègue responsable. Sans `path`, c'est la racine, avec tous les projets. L'app l'affiche dans « Workspace », sous « Général » ; un projet y a deux onglets, ses fichiers et son historique.
+
+### Relecture
+
+Avant de rendre un document, un collègue le fait relire par quelqu'un qui ne l'a pas fait. Le relecteur reçoit tes demandes, le document (texte et images des six premières pages) et les données qui ont servi. Il ne voit ni les messages, ni les notes, ni le brouillon de l'auteur. Il ne peut que lire, jamais modifier.
+
+L'auteur corrige ce qui est faux, puis demande une seconde relecture. Il n'y en a jamais plus de deux de suite : ce qui reste douteux t'est signalé. Le journal garde ce que le relecteur a comparé. Une relecture demande de un à sept appels au modèle, plus chers à cause des images. Si le modèle ne sait pas lire d'images, seul le texte est relu.
+
+### Documents
+
+Tes collègues écrivent des documents [Typst](https://typst.app) et en font des PDF : « prépare le bilan du trimestre en PDF à partir de `modeles/rapport.typ` ». Le PDF arrive dans la conversation. Un clic l'enregistre dans Téléchargements et l'ouvre. Sur Telegram, il est envoyé comme un document.
+
+- Tout se passe dans `WORKSPACE_DIR`, partagé par tous les collègues : mets-y tes modèles, tes images, et tes polices dans un dossier `fonts`
+- Les paquets de Typst Universe (`@preview/…`) ne sont pas pris en charge
+- Un document a une minute pour être produit, et les fichiers sont limités à 20 Mio
 
 ### Telegram
 
@@ -211,7 +275,7 @@ Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répon
 
 Pour écrire à un seul collègue, réponds à l'un de ses messages marqués « en privé », avec le geste « Répondre » de Telegram. Ta réponse arrive dans votre conversation privée, et la suite t'est envoyée sur Telegram jusqu'à ce que tu écrives depuis l'app. Un message écrit sans répondre va dans Général, donc à tous.
 
-Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
+Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Les graphiques y sont envoyés en images, et les fichiers en documents. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
 
 ### Google Agenda
 
@@ -224,6 +288,15 @@ Tes collègues peuvent consulter ton agenda (« je suis libre quand jeudi ? ») 
 
 Supprime ensuite le fichier : il donne accès à l'agenda. La clé est enregistrée dans la base du serveur. Le titre, le lieu et l'heure des événements consultés sont envoyés au fournisseur du modèle. Les collègues n'invitent personne, et ne modifient ni ne suppriment rien. Les heures sont celles du serveur (`TZ`).
 
+### Prometheus
+
+Tes collègues peuvent chercher une métrique, l'interroger en PromQL et consulter les alertes, sans rien pouvoir modifier. Dans l'app, Administration > Connecteurs > Prometheus > « Configurer… » : son adresse, telle que le serveur du Collègue la voit, comme `http://10.0.0.1:9090`. Si les deux tournent dans des conteneurs du même réseau Docker, c'est `http://prometheus:9090`. Les mots de passe ne sont pas pris en charge.
+
+- « Chaque matin à 9 h, résume l'utilisation de mon logiciel, avec un graphique »
+- « Quand une alerte se déclenche, cherche la cause et préviens-moi »
+
+Les seuils restent dans Prometheus : sans [règles d'alerte](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/), aucun réveil. Alertmanager n'est pas nécessaire. Les métriques consultées sont envoyées au fournisseur du modèle.
+
 ### Réveils
 
 Un agent choisit quand il se réveille. Il peut aussi suivre des signaux : le serveur regarde chaque minute s'il y a du nouveau, sans rien demander au LLM, et ne réveille que les agents concernés. Il suffit de le demander à un collègue : « préviens-moi quand Paul m'écrit », « prépare-moi un point avant chaque rendez-vous ».
@@ -233,6 +306,8 @@ Un agent choisit quand il se réveille. Il peut aussi suivre des signaux : le se
 | `new_mail` | un mail arrive dans la boîte de réception, si un compte mail est configuré |
 | `event_soon` | un événement de l'agenda commence dans moins de 30 minutes |
 | `calendar_changed` | un événement des 3 prochains mois est ajouté, modifié ou supprimé par quelqu'un d'autre qu'un collègue |
+| `alert_firing` | une alerte de Prometheus se déclenche |
+| `alert_resolved` | une alerte de Prometheus a cessé depuis 5 minutes |
 
 Ce qui arrive pendant que le serveur est arrêté est signalé à son redémarrage. Chaque signal suivi coûte au moins une demande au LLM : un agent qui suit les mails se réveille à chaque arrivée, même pour une publicité.
 

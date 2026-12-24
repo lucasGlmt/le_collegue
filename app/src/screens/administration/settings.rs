@@ -1,6 +1,6 @@
 //! The language of the app, and how the server is set up.
 
-use gpui::{Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
+use gpui::{Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, div};
 use gpui_component::button::Button;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use protocol::Administration;
@@ -10,6 +10,7 @@ use crate::app_view::LanguageChanged;
 use crate::components::toast_warning;
 use crate::i18n::{self, Language, tr};
 use crate::labels;
+use crate::theme::scaled;
 
 impl AdministrationScreen {
     pub(super) fn settings(known: &Administration, cx: &Context<Self>) -> Div {
@@ -50,7 +51,7 @@ impl AdministrationScreen {
                 .gap_4()
                 .child(
                     div()
-                        .w(px(180.0))
+                        .w(scaled(180.0))
                         .flex_none()
                         .text_color(theme.muted_foreground)
                         .child(name),

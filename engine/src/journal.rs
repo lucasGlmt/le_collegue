@@ -5,6 +5,9 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::review::Finding;
+use crate::{Project, Sprint};
+
 /// A dated [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -40,6 +43,8 @@ pub enum Report {
     Completed { summary: String },
     /// Its colleague spent too much, and does nothing until then.
     OutOfBudget { until: SystemTime },
+    /// Its sprint started, progressed or ended. This is how it is now.
+    Sprint { sprint: Sprint },
 }
 
 /// Something that happened during a mission.
@@ -100,6 +105,28 @@ pub enum Event {
     NoteDeleted { title: String },
     /// The agent was not allowed to change a note.
     NoteRejected { title: String, error: String },
+    /// A sprint started, progressed or ended. This is how it is now.
+    SprintChanged { sprint: Sprint },
+    /// The agent works on this project from now on.
+    ProjectOpened { project: Project },
+    /// The agent explained something to those who work on its project.
+    ProjectNoted { text: String },
+    /// The agent asked for a review of these files. The reviewer works until it is
+    /// done, then the agent goes on.
+    ReviewStarted { files: Vec<String> },
+    /// The reviewer read something by itself. The output tells why if it failed.
+    ReviewerRead {
+        skill: String,
+        input: String,
+        output: String,
+    },
+    /// The reviewer told what it compared, and the problems it found.
+    Reviewed {
+        checks: Vec<String>,
+        findings: Vec<Finding>,
+    },
+    /// The review could not start or be finished.
+    ReviewStopped { reason: String },
     /// The brain failed to decide.
     BrainFailed { error: String },
     /// The agent used all its steps for this wake-up.

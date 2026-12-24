@@ -9,6 +9,9 @@
 //! - a [`Watch`] looks for what it can react to;
 //! - an [`Engine`] ties them together: it wakes up, asks the brain, runs skills,
 //!   logs everything in a journal and goes back to sleep;
+//! - a [`Sprint`] shows the steps of a long task to the human;
+//! - a [`Project`] gathers what several agents do, and tells who did what;
+//! - a [review] gives a second look at what an agent made;
 //! - a [`Memory`] holds the notes it always keeps in mind;
 //! - a [`Snapshot`] saves an engine, to resume it after a restart.
 //!
@@ -42,8 +45,11 @@ mod engine;
 pub mod journal;
 pub mod memory;
 pub mod mission;
+pub mod project;
+pub mod review;
 pub mod skill;
 pub mod snapshot;
+pub mod sprint;
 pub mod watch;
 
 pub use brain::{Brain, Context, Decision, MissionBrief};
@@ -52,8 +58,10 @@ pub use engine::{Engine, EngineError, Limits, MAX_MESSAGE, State, check_message}
 pub use journal::{Channel, Entry, Event, Report};
 pub use memory::{Author, Memory, MemoryError, Note};
 pub use mission::{Mission, MissionError, MissionStatus};
+pub use project::{Activity, Member, OpenProject, Project, ProjectError};
 pub use skill::{Skill, SkillInfo};
 pub use snapshot::Snapshot;
+pub use sprint::{Sprint, SprintError, Step, StepStatus};
 pub use watch::{News, SignalInfo, Watch};
 
 /// Any error, as returned by skills and brains.

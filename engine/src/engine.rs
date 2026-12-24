@@ -7,12 +7,19 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::BoxError;
+use crate::review::{
+    Document, Dossier, MAX_FILES, MAX_FINDINGS, MAX_READINGS, MAX_REVIEWS, Material, Reading,
+    ReviewDecision, ReviewError,
+};
 use crate::{
-    Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory, MemoryError,
-    Mission, MissionBrief, MissionError, MissionStatus, Report, SignalInfo, Skill, SkillInfo,
-    Snapshot,
+    Activity, Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory,
+    MemoryError, Mission, MissionBrief, MissionError, MissionStatus, OpenProject, Project,
+    ProjectError, Report, SignalInfo, Skill, SkillInfo, Snapshot, Sprint, SprintError, project,
 };
 
+/// Failures after which a review is given up, so that the agent goes on.
+const MAX_REVIEW_FAILURES: usize = 3;
 /// Longest message that a human can write, in characters.
 pub const MAX_MESSAGE: usize = 4_000;
 
@@ -45,6 +52,9 @@ pub struct Limits {
     /// Maximum number of decisions per call to [`Engine::tick`]. Once reached,
     /// the agent is put to sleep for [`min_sleep`](Self::min_sleep).
     pub max_steps: u32,
+    /// Same as [`max_steps`](Self::max_steps) while a [`Sprint`] runs. It is then
+    /// stopped too.
+    pub max_sprint_steps: u32,
     /// Shortest sleep allowed.
     pub min_sleep: Duration,
     /// Delay before retrying after a brain failure.
@@ -52,10 +62,11 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// 10 steps per wake-up, and at least one minute of sleep or before retrying.
+    /// 10 steps per wake-up, 100 with a sprint, and at least one minute of sleep or before retrying.
     fn default() -> Self {
         Self {
             max_steps: 10,
+            max_sprint_steps: 100,
             min_sleep: Duration::from_secs(60),
             retry_delay: Duration::from_secs(60),
         }
@@ -136,6 +147,14 @@ pub struct Engine {
     shared: Box<dyn Fn(Uuid) -> Memory + Send>,
     /// Lists what can be followed.
     signals: Box<dyn Fn() -> Vec<SignalInfo> + Send>,
+    /// Lists all projects, the latest active first.
+    projects: Box<dyn Fn() -> Vec<Project> + Send>,
+    /// Reads a project, unless it was deleted.
+    project: Box<dyn Fn(Uuid) -> Option<OpenProject> + Send>,
+    /// What reviewers need, if there can be any.
+    reviews: Option<Reviews>,
+    /// What the current reviewer looks at. Read again after a restart.
+    material: Option<Material>,
     /// Tells until when a colleague can't spend anything more, if so.
     budget: Box<dyn Fn(Uuid, SystemTime) -> Option<SystemTime> + Send>,
     brain: Box<dyn Brain>,
@@ -150,6 +169,19 @@ pub struct Engine {
     /// `state()`.
     state: State,
 }
+
+/// Reads the whole history of a project, and shows a file.
+struct Reviews {
+    history: Box<dyn Fn(Uuid) -> Vec<Activity> + Send>,
+    document: Box<Show>,
+    source: Box<ShowSource>,
+}
+
+/// Shows a file read for a project, as it was then.
+type ShowSource = dyn Fn(Uuid, &str) -> Result<Document, BoxError> + Send;
+
+/// Shows a file.
+type Show = dyn Fn(&str) -> Result<Document, BoxError> + Send;
 
 impl Engine {
     /// Creates an engine without any skill, with the default [`Limits`].
@@ -187,6 +219,10 @@ impl Engine {
             missions: Box::new(Vec::new),
             shared: Box::new(|_| Memory::default()),
             signals: Box::new(Vec::new),
+            projects: Box::new(Vec::new),
+            project: Box::new(|_| None),
+            reviews: None,
+            material: None,
             budget: Box::new(|_, _| None),
             brain: Box::new(brain),
             skills: Vec::new(),
@@ -250,6 +286,80 @@ impl Engine {
         self
     }
 
+    /// Lets the agent work on projects with others: `projects` lists them, the latest
+    /// active first, and `project` reads one with its history, before each decision.
+    ///
+    /// The caller must save what agents do in them: see [`project::trace`].
+    pub fn with_projects(
+        mut self,
+        projects: impl Fn() -> Vec<Project> + Send + 'static,
+        project: impl Fn(Uuid) -> Option<OpenProject> + Send + 'static,
+    ) -> Self {
+        self.projects = Box::new(projects);
+        self.project = Box::new(project);
+        self
+    }
+
+    /// Lets the agent have its files [reviewed](crate::review) when it works on a
+    /// project: `history` reads all that was done in it, `document` shows a file, and
+    /// `source` one that was read for this project.
+    pub fn with_reviews(
+        mut self,
+        history: impl Fn(Uuid) -> Vec<Activity> + Send + 'static,
+        document: impl Fn(&str) -> Result<Document, BoxError> + Send + 'static,
+        source: impl Fn(Uuid, &str) -> Result<Document, BoxError> + Send + 'static,
+    ) -> Self {
+        self.reviews = Some(Reviews {
+            history: Box::new(history),
+            document: Box::new(document),
+            source: Box::new(source),
+        });
+        self
+    }
+
+    /// Position in the journal of the start of the review that is running, if any.
+    fn review(&self) -> Option<usize> {
+        let mut entries = self.journal.iter().enumerate().rev();
+        entries
+            .find_map(|(position, entry)| match entry.event {
+                Event::ReviewStarted { .. } => Some(Some(position)),
+                Event::Reviewed { .. }
+                | Event::ReviewStopped { .. }
+                | Event::Assigned { .. }
+                | Event::Unassigned
+                | Event::Redefined { .. } => Some(None),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    /// How many reviews can still be asked for, since the human spoke or the agent
+    /// rested.
+    fn reviews_left(&self) -> usize {
+        let events = self.journal.iter().rev().map(|entry| &entry.event);
+        let done = events
+            .take_while(|event| {
+                !matches!(
+                    event,
+                    Event::HumanSaid { .. }
+                        | Event::HumanAnswered { .. }
+                        | Event::Requested { .. }
+                        | Event::Redefined { .. }
+                        | Event::Slept { .. }
+                        | Event::Idled
+                )
+            })
+            .filter(|event| matches!(event, Event::Reviewed { .. }))
+            .count();
+        MAX_REVIEWS.saturating_sub(done)
+    }
+
+    /// The id of the project that the agent works on, if any. It may have been
+    /// deleted since.
+    pub fn project(&self) -> Option<Uuid> {
+        project::current(&self.mission, &self.journal)
+    }
+
     /// The names of the signals that the agent follows.
     pub fn followed(&self) -> &[String] {
         let mut events = self.journal.iter().rev().map(|entry| &entry.event);
@@ -259,6 +369,16 @@ impl Engine {
                 _ => None,
             })
             .unwrap_or_default()
+    }
+
+    /// The sprint that is running, if any.
+    pub fn sprint(&self) -> Option<&Sprint> {
+        let mut events = self.journal.iter().rev().map(|entry| &entry.event);
+        let last = events.find_map(|event| match event {
+            Event::SprintChanged { sprint } => Some(sprint),
+            _ => None,
+        });
+        last.filter(|sprint| sprint.is_running())
     }
 
     /// Tells the agent that something happened. If it follows this signal, it reads it
@@ -396,7 +516,16 @@ impl Engine {
             state => return Ok(state),
         }
 
-        for _ in 0..self.limits.max_steps {
+        // Those of a sprint are not counted with the others: it may start late, and
+        // something is left to do after it.
+        let (mut steps, mut sprint_steps) = (0, 0);
+        while steps < self.limits.max_steps && sprint_steps < self.limits.max_sprint_steps {
+            match self.sprint() {
+                // It ends by itself soon enough.
+                _ if self.review().is_some() => {}
+                Some(_) => sprint_steps += 1,
+                None => steps += 1,
+            }
             let colleague = self.mission.colleague_id();
             let until = colleague.and_then(|id| (self.budget)(id, now));
             if let Some(until) = until.filter(|until| *until > now) {
@@ -413,6 +542,8 @@ impl Engine {
         }
 
         self.log(now, Event::StepLimitReached);
+        // Without any, there is nothing to stop.
+        let _ = self.change_sprint(now, Sprint::stop);
         self.sleep(now, now);
         after_step(self)?;
         Ok(self.state())
@@ -543,15 +674,35 @@ impl Engine {
         );
     }
 
+    /// Opens the project that the human refers to, so that the agent can't mistake it for
+    /// another. It chooses by itself if there are several.
+    fn open_referred(&mut self, now: SystemTime, text: &str) {
+        if !text.contains('/') {
+            return;
+        }
+        let projects = (self.projects)();
+        if let [project] = project::referred(text, &projects)[..]
+            && self.project() != Some(project.id)
+        {
+            let project = project.clone();
+            self.log(now, Event::ProjectOpened { project });
+        }
+    }
+
     /// Logs a message, and wakes up the agent to read it.
     fn hear(&mut self, now: SystemTime, message: Event) -> Result<(), EngineError> {
         let status = self.mission.status();
         if status.is_terminal() {
             return Err(EngineError::MissionOver(status));
         }
+        let text = match &message {
+            Event::HumanSaid { text, .. } | Event::Requested { text } => text.clone(),
+            _ => String::new(),
+        };
         self.log(now, message);
         if !matches!(self.state, State::AwaitingApproval { .. }) {
             self.state = State::Ready;
+            self.open_referred(now, &text);
         }
         Ok(())
     }
@@ -723,6 +874,9 @@ impl Engine {
 
     /// Asks the brain for one decision and applies it.
     fn step(&mut self, now: SystemTime) {
+        if let Some(start) = self.review() {
+            return self.step_review(now, start);
+        }
         let missions = (self.missions)();
         let shared = self.mission.colleague_id().map(&self.shared);
         let skills: Vec<_> = std::iter::zip(&self.skills, &self.infos)
@@ -731,6 +885,13 @@ impl Engine {
             .collect();
         let signals = (self.signals)();
         let followed = self.followed().to_vec();
+        let sprint = self.sprint().cloned();
+        let projects = (self.projects)();
+        let project = self.project().and_then(|id| (self.project)(id));
+        let reviews_left = match (&project, &self.reviews) {
+            (Some(_), Some(_)) => self.reviews_left(),
+            _ => 0,
+        };
         let decision = self.brain.decide(&Context {
             now,
             colleague: self.colleague.as_ref(),
@@ -742,6 +903,10 @@ impl Engine {
             skills: &skills,
             signals: &signals,
             followed: &followed,
+            sprint: sprint.as_ref(),
+            projects: &projects,
+            project: project.as_ref(),
+            reviews_left,
             min_sleep: self.limits.min_sleep,
         });
         let known: Vec<_> = signals.into_iter().map(|signal| signal.name).collect();
@@ -813,12 +978,204 @@ impl Engine {
                 };
                 self.log(now, event);
             }
+            Ok(Decision::PlanSprint { steps }) => {
+                let planned = match self.sprint() {
+                    Some(_) => self.change_sprint(now, |sprint| sprint.replan(&steps)),
+                    None => Sprint::new(self.journal.len(), &steps)
+                        .map(|sprint| self.log(now, Event::SprintChanged { sprint })),
+                };
+                if let Err(error) = planned {
+                    self.brain_failed(now, &error);
+                }
+            }
+            Ok(Decision::FinishStep) => {
+                if let Err(error) = self.change_sprint(now, Sprint::finish_step) {
+                    self.brain_failed(now, &error);
+                }
+            }
+            Ok(Decision::StopSprint) => {
+                if let Err(error) = self.change_sprint(now, Sprint::stop) {
+                    self.brain_failed(now, &error);
+                }
+            }
+            Ok(Decision::OpenProject { name }) => {
+                let known = projects.into_iter().find(|project| project.is_named(&name));
+                match known.map_or_else(|| Project::new(&name), Ok) {
+                    Ok(project) => self.log(now, Event::ProjectOpened { project }),
+                    Err(error) => self.brain_failed(now, &error),
+                }
+            }
+            Ok(Decision::NoteProject { text }) => {
+                let checked = match text.trim() {
+                    "" => Err(ProjectError::BlankNote),
+                    _ if project.is_none() => Err(ProjectError::NotOpen),
+                    text => Ok(text.to_owned()),
+                };
+                match checked {
+                    Ok(text) => self.log(now, Event::ProjectNoted { text }),
+                    Err(error) => self.brain_failed(now, &error),
+                }
+            }
+            Ok(Decision::RequestReview { files }) => {
+                let mut files: Vec<_> = files.iter().map(|path| path.trim().to_owned()).collect();
+                files.retain(|path| !path.is_empty());
+                let checked = match () {
+                    () if files.is_empty() || files.len() > MAX_FILES => {
+                        Err(ReviewError::InvalidFiles)
+                    }
+                    () if project.is_none() || self.reviews.is_none() => {
+                        Err(ReviewError::NoProject)
+                    }
+                    () if reviews_left == 0 => Err(ReviewError::TooMany),
+                    () => Ok(()),
+                };
+                if let Err(error) = checked {
+                    return self.brain_failed(now, &error);
+                }
+                match self.gather(&files) {
+                    Ok(material) => {
+                        self.material = Some(material);
+                        self.log(now, Event::ReviewStarted { files });
+                    }
+                    Err(reason) => self.log(now, Event::ReviewStopped { reason }),
+                }
+            }
             Ok(Decision::Complete { summary }) => match self.mission.complete() {
-                Ok(()) => self.log(now, Event::Completed { summary }),
+                Ok(()) => {
+                    // The end of the mission is the one of its last step, but not of
+                    // those that were not started.
+                    let _ = self.change_sprint(now, |sprint| {
+                        match sprint.current() == Some(sprint.steps().len() - 1) {
+                            true => sprint.finish_step(),
+                            false => sprint.stop(),
+                        }
+                    });
+                    self.log(now, Event::Completed { summary });
+                }
                 Err(error) => self.brain_failed(now, &error),
             },
             Err(error) => self.brain_failed(now, &*error),
         }
+    }
+
+    /// Reads what a reviewer needs.
+    fn gather(&self, files: &[String]) -> Result<Material, String> {
+        let (Some(reviews), Some(project)) = (&self.reviews, self.project()) else {
+            return Err("nothing can be reviewed here".into());
+        };
+        let is_reading = |name: &str| {
+            let mut skills = std::iter::zip(&self.skills, &self.infos);
+            skills.any(|(skill, info)| info.name == name && skill.is_read_only())
+        };
+        let history = (reviews.history)(project);
+        let source = |path: &str| (reviews.source)(project, path);
+        Material::gather(files, &history, is_reading, &reviews.document, source)
+    }
+
+    /// Asks a reviewer for one decision about the files of the entry `start` and
+    /// applies it.
+    fn step_review(&mut self, now: SystemTime, start: usize) {
+        let material = match (self.material.take(), &self.journal[start].event) {
+            (Some(material), _) => Ok(material),
+            // The program was restarted meanwhile.
+            (None, Event::ReviewStarted { files }) => self.gather(files),
+            (None, _) => Err("it has not started".into()),
+        };
+        let material = match material {
+            Ok(material) => material,
+            Err(reason) => return self.log(now, Event::ReviewStopped { reason }),
+        };
+
+        let since = self.journal[start..].iter().map(|entry| &entry.event);
+        let failures = since
+            .clone()
+            .filter(|e| matches!(e, Event::BrainFailed { .. }));
+        let failures = failures.count();
+        let readings: Vec<_> = since
+            .filter_map(|event| match event {
+                Event::ReviewerRead {
+                    skill,
+                    input,
+                    output,
+                } => Some(Reading {
+                    skill: skill.clone(),
+                    input: input.clone(),
+                    output: output.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        let can_read = readings.len() < MAX_READINGS;
+        let skills: Vec<_> = std::iter::zip(&self.skills, &self.infos)
+            .filter(|(skill, _)| can_read && skill.is_read_only() && skill.is_available())
+            .map(|(_, info)| info.clone())
+            .collect();
+
+        let decision = self.brain.review(&Dossier {
+            now,
+            requests: &material.requests,
+            documents: &material.documents,
+            sources: &material.sources,
+            readings: &readings,
+            skills: &skills,
+        });
+        let event = match decision {
+            Ok(ReviewDecision::Conclude {
+                checks,
+                mut findings,
+            }) => {
+                findings.truncate(MAX_FINDINGS);
+                return self.log(now, Event::Reviewed { checks, findings });
+            }
+            Ok(ReviewDecision::Read { .. }) if !can_read => Event::ReviewStopped {
+                reason: "the reviewer read too much without concluding".into(),
+            },
+            Ok(ReviewDecision::Read { skill, input }) => {
+                let output = match skills.iter().any(|info| info.name == skill) {
+                    true => self.read_only(&skill, &input),
+                    false => Err("unknown skill".into()),
+                };
+                Event::ReviewerRead {
+                    skill,
+                    input,
+                    output: output.unwrap_or_else(|error| format!("error: {error}")),
+                }
+            }
+            Err(error) if failures + 1 >= MAX_REVIEW_FAILURES => Event::ReviewStopped {
+                reason: error.to_string(),
+            },
+            Err(error) => {
+                self.material = Some(material);
+                return self.brain_failed(now, &*error);
+            }
+        };
+        if matches!(event, Event::ReviewerRead { .. }) {
+            self.material = Some(material);
+        }
+        self.log(now, event);
+    }
+
+    /// Runs a skill for a reviewer, which can't ask the human for anything.
+    fn read_only(&mut self, name: &str, input: &str) -> Result<String, BoxError> {
+        let index = self.infos.iter().position(|info| info.name == name);
+        let index = index.ok_or("unknown skill")?;
+        let skill = &mut self.skills[index];
+        if self.infos[index].requires_approval && !skill.is_approved(input) {
+            return Err("the human would have to approve it: do without it".into());
+        }
+        skill.run(input)
+    }
+
+    /// Logs what becomes of the running sprint.
+    fn change_sprint(
+        &mut self,
+        now: SystemTime,
+        change: impl FnOnce(&mut Sprint) -> Result<(), SprintError>,
+    ) -> Result<(), SprintError> {
+        let mut sprint = self.sprint().cloned().ok_or(SprintError::NotRunning)?;
+        change(&mut sprint)?;
+        self.log(now, Event::SprintChanged { sprint });
+        Ok(())
     }
 
     fn run_skill(&mut self, now: SystemTime, skill: String, input: String) {

@@ -21,6 +21,12 @@ pub trait Skill: Send {
     /// paying...
     fn requires_approval(&self) -> bool;
 
+    /// Whether it only looks at something, and changes nothing anywhere: a
+    /// [reviewer](crate::review) can use it too.
+    fn is_read_only(&self) -> bool {
+        false
+    }
+
     /// Whether the human already approved this precise input, so that nobody is
     /// asked again. Only matters if the skill needs an approval.
     fn is_approved(&self, _input: &str) -> bool {
@@ -60,6 +66,10 @@ impl<S: Skill + ?Sized> Skill for Box<S> {
 
     fn requires_approval(&self) -> bool {
         (**self).requires_approval()
+    }
+
+    fn is_read_only(&self) -> bool {
+        (**self).is_read_only()
     }
 
     fn is_approved(&self, input: &str) -> bool {

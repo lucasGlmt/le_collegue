@@ -9,7 +9,7 @@ pub fn raw_text(text: SharedString, cx: &App) -> impl IntoElement + use<> {
         .w_full()
         .p_2()
         .rounded_md()
-        .bg(colors::code())
+        .bg(colors::code(cx))
         .font_family(cx.theme().mono_font_family.clone())
         .text_sm()
         .child(text)

@@ -1,4 +1,4 @@
-//! Stores colleagues, missions, their journal and their notes in a SQLite database.
+//! Stores colleagues, missions, their journal, their notes and projects in a SQLite database.
 //!
 //! ```no_run
 //! use engine::Engine;
@@ -35,6 +35,7 @@
 
 mod migrations;
 mod plugins;
+mod projects;
 mod sites;
 mod spending;
 
@@ -43,12 +44,13 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
-use engine::{Colleague, Entry, Memory, Mission, MissionStatus, Note, Snapshot, State};
+use engine::{Colleague, Entry, Memory, Mission, MissionStatus, Note, Snapshot, Sprint, State};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use projects::ProjectOverview;
 pub use spending::{Expense, Spending};
 
 /// Errors returned by a [`Store`].
@@ -95,6 +97,8 @@ pub struct MissionOverview {
     /// Position in the journal of the approval or the answer that the agent waits
     /// for, see [`Engine::pending_request`](engine::Engine::pending_request).
     pub pending_request: Option<usize>,
+    /// The sprint that is running, see [`Engine::sprint`](engine::Engine::sprint).
+    pub sprint: Option<Sprint>,
 }
 
 /// A message read by the human and all colleagues, see [`Store::general`].
@@ -293,6 +297,8 @@ impl Store {
             )?;
         }
 
+        projects::save(&transaction, mission, snapshot.journal(), stored)?;
+
         if notes(&transaction, &id)? != *snapshot.memory() {
             transaction.execute("DELETE FROM notes WHERE mission_id = ?1", [&id])?;
             for (title, note) in snapshot.memory().iter() {
@@ -455,6 +461,7 @@ impl Store {
                  SELECT colleague_id, at
                  FROM journal JOIN missions ON missions.id = mission_id
                  WHERE kind = 'mission_reported' AND colleague_id IS NOT NULL
+                     AND json_extract(event, '$.mission_reported.report.sprint') IS NULL
              ) JOIN colleagues ON colleagues.id = colleague_id
              WHERE at > read_until
              GROUP BY colleague_id
@@ -540,7 +547,10 @@ const SELECT_MISSION: &str = "SELECT id, colleague_id, objective, status, state,
         SELECT position FROM journal
         WHERE mission_id = missions.id AND kind IN ('approval_requested', 'human_asked')
         ORDER BY position DESC LIMIT 1
-    ) END FROM missions";
+    ) END,
+    (SELECT json_extract(event, '$.sprint_changed.sprint') FROM journal
+        WHERE mission_id = missions.id AND kind = 'sprint_changed'
+        ORDER BY position DESC LIMIT 1) FROM missions";
 
 fn journal(
     connection: &Connection,
@@ -590,7 +600,12 @@ fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
         State::AwaitingApproval { .. } | State::AwaitingAnswer { .. } => row.get(7)?,
         _ => None,
     };
+    let sprint = match row.get::<_, Option<String>>(8)? {
+        Some(sprint) if !mission.status().is_terminal() => serde_json::from_str(&sprint)?,
+        _ => None,
+    };
     Ok(MissionOverview {
+        sprint: sprint.filter(Sprint::is_running),
         mission,
         state,
         journal_len,

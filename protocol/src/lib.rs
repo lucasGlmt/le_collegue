@@ -88,6 +88,54 @@ pub struct Mission {
     pub running: bool,
     /// Number of entries in its journal.
     pub journal_len: usize,
+    /// The sprint that is running. Null if there is none.
+    #[serde(default)]
+    pub sprint: Option<Sprint>,
+}
+
+/// A long task cut into steps, done one after the other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Sprint {
+    /// Tells it from the other sprints of the mission.
+    pub number: usize,
+    /// In order.
+    pub steps: Vec<Step>,
+}
+
+impl Sprint {
+    /// Position of the step being done. `None` once the sprint is over.
+    pub fn current(&self) -> Option<usize> {
+        let mut steps = self.steps.iter();
+        steps.position(|step| step.status == StepStatus::Active)
+    }
+
+    /// How many steps are done.
+    pub fn done(&self) -> usize {
+        let steps = self.steps.iter();
+        steps.filter(|step| step.status == StepStatus::Done).count()
+    }
+}
+
+/// A part of a sprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Step {
+    #[cfg_attr(feature = "openapi", schema(example = "Write the report"))]
+    pub title: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    /// Being done, or about to be once the agent acts again.
+    Active,
+    Done,
+    /// Given up before its end. The next ones stay pending.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +320,11 @@ pub enum Report {
         #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
         until: Timestamp,
     },
+    /// Its sprint started, progressed or ended. This is how it is now. It does not
+    /// count as unread.
+    Sprint {
+        sprint: Sprint,
+    },
 }
 
 /// Something that happened during a mission.
@@ -344,6 +397,41 @@ pub enum Event {
         title: String,
         error: String,
     },
+    /// A sprint started, progressed or ended. This is how it is now.
+    SprintChanged {
+        sprint: Sprint,
+    },
+    /// The agent works on this project from now on.
+    ProjectOpened {
+        project: Uuid,
+        name: String,
+    },
+    /// The agent explained something to those who work on its project.
+    ProjectNoted {
+        text: String,
+    },
+    /// The agent asked for a review of these files, and waits for it.
+    ReviewStarted {
+        files: Vec<String>,
+    },
+    /// The reviewer read something by itself.
+    ReviewerRead {
+        skill: String,
+        input: String,
+        /// Why it failed, if so.
+        output: String,
+    },
+    /// The review is done.
+    Reviewed {
+        /// What was compared, and with what.
+        checks: Vec<String>,
+        /// Empty if all is right.
+        findings: Vec<Finding>,
+    },
+    /// The review could not start or be finished.
+    ReviewStopped {
+        reason: String,
+    },
     /// The LLM failed to decide. The agent retries later.
     BrainFailed {
         error: String,
@@ -387,6 +475,17 @@ pub enum Event {
     Completed {
         summary: String,
     },
+}
+
+/// A problem that a reviewer found in a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Finding {
+    /// The words concerned, or a place.
+    pub quote: String,
+    pub problem: String,
+    /// What proves it.
+    pub evidence: String,
 }
 
 /// Where a message is written.
@@ -517,7 +616,7 @@ pub struct Plugin {
     pub id: String,
     pub name: String,
     pub description: Text,
-    /// The only sites that it can reach.
+    /// The only sites that it can reach, besides one that a setting may hold.
     pub hosts: Vec<String>,
     /// What to fill in to use it. Their values are never given.
     pub settings: Vec<PluginSetting>,
@@ -659,6 +758,167 @@ pub struct Cap {
     pub monthly: Option<u64>,
 }
 
+/// What several colleagues do together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Project {
+    pub id: Uuid,
+    pub name: String,
+    /// Where its files are in the workspace, once there are some. Null if there is no
+    /// workspace.
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub created_at: Timestamp,
+    /// When something was last done in it.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub updated_at: Timestamp,
+    /// Number of activities in its history.
+    pub history_len: usize,
+}
+
+/// A folder of the workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Folder {
+    /// Empty for the workspace itself.
+    pub path: String,
+    /// The one that this folder belongs to.
+    pub project: Option<Project>,
+    /// All of them if this is the workspace itself, the latest active first.
+    pub projects: Vec<Project>,
+    /// Folders first, by name. In the workspace itself, the folder that holds those of
+    /// projects is only there if it holds something else.
+    pub entries: Vec<FolderEntry>,
+    /// How many entries are left out.
+    pub omitted: usize,
+}
+
+/// A file or a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    /// In bytes. Null for a folder.
+    pub size: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub modified_at: Timestamp,
+    /// Who created this file, even if it was deleted since. Null if no colleague did.
+    pub colleague_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct HistoryPage {
+    pub activities: Vec<Activity>,
+    /// `from` of the next page. Null if this is the last one.
+    pub next: Option<usize>,
+}
+
+/// What someone did in a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Activity {
+    pub position: usize,
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub at: Timestamp,
+    /// Id of the mission or the conversation whose journal has the details. The
+    /// conversation may have been deleted since, with its colleague.
+    pub mission: Uuid,
+    /// Null for the human.
+    pub author: Option<Member>,
+    pub action: ProjectAction,
+}
+
+/// A colleague who took part in a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Member {
+    /// It may have been deleted since.
+    pub id: Uuid,
+    /// Its name at that time.
+    pub name: String,
+}
+
+/// The texts of colleagues and the inputs of skills are cut. Those of the human are not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ProjectAction {
+    /// The human asked for something.
+    Requested {
+        text: String,
+    },
+    /// The human answered a question.
+    Answered {
+        question: String,
+        answer: String,
+    },
+    /// The human allowed a skill to run.
+    Approved {
+        skill: String,
+        input: String,
+    },
+    /// The human refused a skill.
+    Denied {
+        skill: String,
+        reason: String,
+    },
+    /// The colleague started to take part in the project.
+    Joined,
+    /// It cut its work into steps, or changed those that are left.
+    Planned {
+        steps: Vec<String>,
+    },
+    StepFinished {
+        title: String,
+    },
+    /// It gave up its plan at this step.
+    StepStopped {
+        title: String,
+    },
+    /// It ran a skill.
+    Used {
+        skill: String,
+        input: String,
+    },
+    /// It ran a skill, which failed.
+    Failed {
+        skill: String,
+        input: String,
+        error: String,
+    },
+    /// It asked a question to the human.
+    Asked {
+        question: String,
+    },
+    /// It wrote to the human.
+    Said {
+        text: String,
+    },
+    /// It explained something, such as a choice. This is only its opinion.
+    Noted {
+        text: String,
+    },
+    /// It had these files reviewed.
+    SentToReview {
+        files: Vec<String>,
+    },
+    /// The reviewer, not the colleague, found these problems. Empty if there are none.
+    Reviewed {
+        problems: Vec<String>,
+    },
+    /// The review could not be done.
+    ReviewStopped {
+        reason: String,
+    },
+    /// It ended its mission.
+    Completed {
+        summary: String,
+    },
+}
+
 /// Something changed: what is known about it must be read again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -671,6 +931,8 @@ pub enum Update {
     Mission { id: Uuid },
     /// There is a new message in the general channel.
     General,
+    /// The history of a project.
+    Project { id: Uuid },
 }
 
 /// Whether a message names someone, as in `@Ada`, whatever the case.

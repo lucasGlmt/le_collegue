@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+chart = { path = "../chart" }
 aws-lc-rs = "1.20.0"
 base64 = "0.22.1"
 i18n-embed = { version = "0.16.0", features = ["fluent-system", "rust-embed"] }

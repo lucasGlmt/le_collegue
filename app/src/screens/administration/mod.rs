@@ -1,3 +1,4 @@
+mod appearance;
 mod connectors;
 mod settings;
 mod sites;
@@ -16,11 +17,14 @@ use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use protocol::Administration;
 
+use appearance::AppearanceTab;
+
 use crate::app_view::{LanguageChanged, SignOut};
 use crate::components::{confirm, error_alert, toast, toast_error, top_bar};
 use crate::i18n::tr;
 use crate::route::Navigate;
 use crate::state::{Live, Missions, Overview};
+use crate::theme::scaled;
 
 /// The parts of the screen, each in its tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,14 +32,16 @@ enum Section {
     Spending,
     Connectors,
     Sites,
+    Appearance,
     Settings,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Spending,
         Self::Connectors,
         Self::Sites,
+        Self::Appearance,
         Self::Settings,
     ];
 
@@ -45,6 +51,7 @@ impl Section {
             Self::Spending => "tab-spending",
             Self::Connectors => "tab-connectors",
             Self::Sites => "tab-sites",
+            Self::Appearance => "tab-appearance",
             Self::Settings => "tab-settings",
         }
     }
@@ -54,6 +61,7 @@ impl Section {
             Self::Spending => tr!("tab-spending"),
             Self::Connectors => tr!("tab-connectors"),
             Self::Sites => tr!("tab-sites"),
+            Self::Appearance => tr!("tab-appearance"),
             Self::Settings => tr!("tab-settings"),
         }
     }
@@ -63,6 +71,7 @@ impl Section {
             Self::Spending => "chart-column",
             Self::Connectors => "plug",
             Self::Sites => "globe",
+            Self::Appearance => "palette",
             Self::Settings => "sliders-horizontal",
         };
         Icon::default().path(format!("icons/{name}.svg"))
@@ -79,6 +88,7 @@ pub struct AdministrationScreen {
     server: SharedString,
     /// The plugin being tested.
     testing: Option<String>,
+    appearance: Entity<AppearanceTab>,
 }
 
 impl EventEmitter<Navigate> for AdministrationScreen {}
@@ -91,6 +101,7 @@ impl AdministrationScreen {
         live: &Entity<Live>,
         missions: Entity<Missions>,
         server: SharedString,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let overview = cx.new(|cx| Overview::new(api, live, cx));
@@ -102,6 +113,7 @@ impl AdministrationScreen {
             missions,
             server,
             testing: None,
+            appearance: cx.new(|cx| AppearanceTab::new(window, cx)),
         }
     }
 
@@ -168,7 +180,7 @@ impl AdministrationScreen {
             )
     }
 
-    fn tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn tabs(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = Section::ALL.iter().position(|one| *one == self.section);
         let tabs = Section::ALL.map(|section| {
             Tab::new()
@@ -176,8 +188,13 @@ impl AdministrationScreen {
                 .prefix(div().pr_1().child(section.icon().small()))
                 .label(section.name())
         });
+        // Beside the sidebar.
+        let width = window.viewport_size().width - px(248.0);
+        let is_narrow = width < scaled(530.0).to_pixels(window.rem_size());
         TabBar::new("sections")
             .underline()
+            // To reach those that do not fit.
+            .menu(is_narrow)
             .flex_none()
             .px_6()
             .children(tabs)
@@ -195,6 +212,7 @@ impl AdministrationScreen {
             Section::Spending => self.spending(known, cx),
             Section::Connectors => self.connectors(known, cx),
             Section::Sites => Self::sites(known, cx),
+            Section::Appearance => div(),
             Section::Settings => Self::settings(known, cx),
         };
         content.w_full().max_w(px(760.0))
@@ -206,23 +224,29 @@ fn title(text: String) -> impl IntoElement {
 }
 
 impl Render for AdministrationScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let overview = self.overview.read(cx);
         let is_loading = overview.known().is_none() && overview.error().is_none();
+        let content = match self.section {
+            // It needs no server.
+            Section::Appearance => v_flex().child(self.appearance.clone()),
+            _ => v_flex()
+                .gap_4()
+                .children(overview.error().map(error_alert))
+                .children(is_loading.then(|| tr!("loading")))
+                .children(overview.known().map(|known| self.content(known, cx))),
+        };
         v_flex()
             .size_full()
             .child(top_bar(self.header(cx).into_any_element(), cx))
-            .child(self.tabs(cx))
+            .child(self.tabs(window, cx))
             .child(
                 // Each part has its own scroll position.
                 div().id(self.section.id()).flex_1().min_h_0().child(
                     v_flex()
                         .size_full()
                         .p_6()
-                        .gap_4()
-                        .children(overview.error().map(error_alert))
-                        .children(is_loading.then(|| tr!("loading")))
-                        .children(overview.known().map(|known| self.content(known, cx)))
+                        .child(content)
                         .overflow_y_scrollbar(),
                 ),
             )

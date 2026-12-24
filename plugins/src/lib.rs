@@ -15,6 +15,7 @@ mod calendar;
 mod google;
 mod i18n;
 mod network;
+mod prometheus;
 mod rich;
 mod telegram;
 
@@ -25,7 +26,8 @@ use protocol::{PluginStatus, SettingKind, Text};
 use serde_json::Value;
 
 pub use calendar::Calendar;
-pub use network::Network;
+pub use network::{Body, Network};
+pub use prometheus::Prometheus;
 pub use telegram::Telegram;
 
 /// Why something does not work, explained to the human.
@@ -216,6 +218,9 @@ pub struct Manifest {
     pub description: Text,
     /// The only sites that it can reach, over HTTPS.
     pub hosts: Vec<String>,
+    /// The setting that holds the address of one more site, chosen by the human. It may
+    /// be private, and over HTTP.
+    pub site: Option<String>,
     /// What the human has to fill in. All are required.
     pub settings: Vec<Setting>,
     /// How its requests are signed for Google, if they are.
@@ -255,13 +260,29 @@ pub trait Host {
 
     /// Sends JSON to one of the sites of the [`Manifest`]. `{key}` in the address
     /// is replaced by the value of this setting: this is the only way to use a
-    /// secret.
+    /// secret. Addresses of the [`Manifest::site`] start with its key, as in
+    /// `{url}/path`.
     ///
     /// # Errors
     ///
     /// If the address is not allowed, or nobody answers. Whatever the status, an
     /// answer is not an error.
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem>;
+
+    /// Same as [`post`](Self::post), with a form that holds a file.
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn upload(
+        &self,
+        url: &str,
+        fields: &[(&str, &str)],
+        file: &File<'_>,
+    ) -> Result<Answer, Problem>;
+
+    /// The content of a file of the workspace of colleagues, `None` if it can't be read.
+    fn file(&self, path: &str) -> Option<Vec<u8>>;
 
     /// The address of the account that signs requests, see [`Manifest::google`].
     ///
@@ -283,6 +304,19 @@ pub trait Host {
     ///
     /// If it can't be saved, or the plugin was stopped meanwhile.
     fn save(&self, key: &str, value: &str) -> Result<(), Problem>;
+}
+
+/// What is sent to a site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File<'a> {
+    /// The field of the form that holds it.
+    pub field: &'static str,
+    /// Its name.
+    pub name: &'a str,
+    /// What it is, such as `image/png`.
+    pub kind: &'static str,
+    /// What it holds.
+    pub content: Vec<u8>,
 }
 
 /// What a site answers.

@@ -392,6 +392,7 @@ impl Plugin for Calendar {
             name: "Google Calendar".into(),
             description: text!("calendar-description"),
             hosts: vec!["www.googleapis.com".into(), "oauth2.googleapis.com".into()],
+            site: None,
             settings: vec![
                 Setting {
                     key: "calendar".into(),
@@ -501,6 +502,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::File;
 
     struct Fake {
         answer: Answer,
@@ -524,6 +526,14 @@ mod tests {
         fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
             self.asked.borrow_mut().push((url.into(), body.clone()));
             Ok(self.answer.clone())
+        }
+
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            panic!("{path}")
+        }
+
+        fn upload(&self, _: &str, _: &[(&str, &str)], _: &File<'_>) -> Result<Answer, Problem> {
+            panic!("nothing is uploaded")
         }
 
         fn account(&self) -> Result<String, Problem> {

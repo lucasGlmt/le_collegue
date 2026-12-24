@@ -10,14 +10,15 @@
 #![warn(missing_docs)]
 
 mod demo;
+mod demo_files;
 mod http;
 
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use protocol::{
-    Action, Administration, Colleague, Delivery, GeneralMessage, JournalPage, Mission, Note, Text,
-    Update,
+    Action, Administration, Colleague, Delivery, Folder, GeneralMessage, HistoryPage, JournalPage,
+    Mission, Note, Project, Text, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -127,6 +128,18 @@ pub trait Api: Send + Sync {
     /// Checks that a plugin works and says what it did: with these settings,
     /// without keeping them, or with its current ones if there are none.
     fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error>;
+
+    /// The content of a file named in a message.
+    fn file(&self, path: &str) -> Result<Vec<u8>, Error>;
+
+    /// What a folder of the workspace holds. The empty path is the workspace itself.
+    fn folder(&self, path: &str) -> Result<Folder, Error>;
+
+    /// The latest active first.
+    fn projects(&self) -> Result<Vec<Project>, Error>;
+
+    /// A page of the history of a project, from the position `from`.
+    fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error>;
 
     /// Watches what changes. The first update comes at once, then each one blocks
     /// until something changes. It ends when the API stops.

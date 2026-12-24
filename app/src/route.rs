@@ -13,6 +13,7 @@ pub enum Route {
     },
     Missions,
     Mission(Uuid),
+    Workspace,
     Administration,
 }
 

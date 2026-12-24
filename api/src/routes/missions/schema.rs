@@ -2,7 +2,8 @@
 //! describes the parameters of the routes.
 
 use protocol::{
-    Action, Author, Channel, Entry, Event, JournalPage, Mission, MissionStatus, Note, Report, State,
+    Action, Activity, Author, Channel, Entry, Event, Finding, JournalPage, Member, Mission,
+    MissionStatus, Note, ProjectAction, Report, Sprint, State, Step, StepStatus,
 };
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -41,6 +42,23 @@ pub(in crate::routes) fn mission(view: &MissionView) -> Mission {
         },
         running: view.running,
         journal_len: view.overview.journal_len,
+        sprint: view.overview.sprint.as_ref().map(sprint),
+    }
+}
+
+fn sprint(sprint: &engine::Sprint) -> Sprint {
+    let steps = sprint.steps().iter().map(|step| Step {
+        title: step.title.clone(),
+        status: match step.status {
+            engine::StepStatus::Pending => StepStatus::Pending,
+            engine::StepStatus::Active => StepStatus::Active,
+            engine::StepStatus::Done => StepStatus::Done,
+            engine::StepStatus::Stopped => StepStatus::Stopped,
+        },
+    });
+    Sprint {
+        number: sprint.number(),
+        steps: steps.collect(),
     }
 }
 
@@ -127,16 +145,16 @@ pub(super) fn note(title: &str, note: &engine::Note) -> Note {
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(super) struct Page {
+pub(in crate::routes) struct Page {
     /// Position of the first entry, 0 being the oldest.
     #[serde(default)]
-    pub(super) from: usize,
+    pub(in crate::routes) from: usize,
     /// Maximum number of entries: 50 by default, 200 at most.
     limit: Option<usize>,
 }
 
 impl Page {
-    pub(super) fn limit(&self) -> usize {
+    pub(in crate::routes) fn limit(&self) -> usize {
         self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
     }
 }
@@ -226,6 +244,36 @@ fn event(event: engine::Event) -> Event {
         E::NoteSaved { title, text } => Event::NoteSaved { title, text },
         E::NoteDeleted { title } => Event::NoteDeleted { title },
         E::NoteRejected { title, error } => Event::NoteRejected { title, error },
+        E::SprintChanged { sprint: from } => Event::SprintChanged {
+            sprint: sprint(&from),
+        },
+        E::ProjectOpened { project } => Event::ProjectOpened {
+            project: project.id,
+            name: project.name,
+        },
+        E::ProjectNoted { text } => Event::ProjectNoted { text },
+        E::ReviewStarted { files } => Event::ReviewStarted { files },
+        E::ReviewerRead {
+            skill,
+            input,
+            output,
+        } => Event::ReviewerRead {
+            skill,
+            input,
+            output,
+        },
+        E::Reviewed { checks, findings } => Event::Reviewed {
+            checks,
+            findings: findings
+                .into_iter()
+                .map(|finding| Finding {
+                    quote: finding.quote,
+                    problem: finding.problem,
+                    evidence: finding.evidence,
+                })
+                .collect(),
+        },
+        E::ReviewStopped { reason } => Event::ReviewStopped { reason },
         E::BrainFailed { error } => Event::BrainFailed { error },
         E::StepLimitReached => Event::StepLimitReached,
         E::OutOfBudget { until } => Event::OutOfBudget {
@@ -244,6 +292,51 @@ fn event(event: engine::Event) -> Event {
     }
 }
 
+pub(in crate::routes) fn activity(activity: engine::Activity, position: usize) -> Activity {
+    Activity {
+        position,
+        at: timestamp(activity.at),
+        mission: activity.mission,
+        author: activity.author.map(|author| Member {
+            id: author.id,
+            name: author.name,
+        }),
+        action: project_action(activity.action),
+    }
+}
+
+fn project_action(action: engine::project::Action) -> ProjectAction {
+    use engine::project::Action as A;
+
+    match action {
+        A::Requested { text } => ProjectAction::Requested { text },
+        A::Answered { question, answer } => ProjectAction::Answered { question, answer },
+        A::Approved { skill, input } => ProjectAction::Approved { skill, input },
+        A::Denied { skill, reason } => ProjectAction::Denied { skill, reason },
+        A::Joined => ProjectAction::Joined,
+        A::Planned { steps } => ProjectAction::Planned { steps },
+        A::StepFinished { title } => ProjectAction::StepFinished { title },
+        A::StepStopped { title } => ProjectAction::StepStopped { title },
+        A::Used { skill, input } => ProjectAction::Used { skill, input },
+        A::Failed {
+            skill,
+            input,
+            error,
+        } => ProjectAction::Failed {
+            skill,
+            input,
+            error,
+        },
+        A::Asked { question } => ProjectAction::Asked { question },
+        A::Said { text } => ProjectAction::Said { text },
+        A::Noted { text } => ProjectAction::Noted { text },
+        A::SentToReview { files } => ProjectAction::SentToReview { files },
+        A::Reviewed { problems } => ProjectAction::Reviewed { problems },
+        A::ReviewStopped { reason } => ProjectAction::ReviewStopped { reason },
+        A::Completed { summary } => ProjectAction::Completed { summary },
+    }
+}
+
 fn report(report: engine::Report) -> Report {
     use engine::Report as R;
 
@@ -252,6 +345,9 @@ fn report(report: engine::Report) -> Report {
         R::Asked { question } => Report::Asked { question },
         R::NeedsApproval { skill } => Report::NeedsApproval { skill },
         R::Completed { summary } => Report::Completed { summary },
+        R::Sprint { sprint: from } => Report::Sprint {
+            sprint: sprint(&from),
+        },
         R::OutOfBudget { until } => Report::OutOfBudget {
             until: timestamp(until),
         },

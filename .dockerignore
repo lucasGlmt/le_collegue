@@ -5,6 +5,7 @@
 !LICENCE
 !api
 !app
+!chart
 !client
 !engine
 !llm
@@ -13,6 +14,7 @@
 !server
 !skills
 !store
+!typeset
 
 **/.env*
 **/.DS_Store

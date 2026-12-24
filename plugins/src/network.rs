@@ -3,16 +3,26 @@ use std::time::Duration;
 
 use serde_json::Value;
 use url::{Host, Url};
+use uuid::Uuid;
 
 use crate::google::{Key, Tokens};
 use crate::i18n::problem;
-use crate::{Answer, Manifest, Problem};
+use crate::{Answer, File, Manifest, Problem};
 
 /// Longer than what plugins wait for.
 const TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Size of the biggest answer, in bytes.
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
+
+/// What is sent with a request.
+#[derive(Debug, Clone, Copy)]
+pub enum Body<'a> {
+    /// JSON.
+    Json(&'a Value),
+    /// The fields of a form, then its file.
+    Form(&'a [(&'a str, &'a str)], &'a File<'a>),
+}
 
 /// Reaches sites on behalf of plugins.
 #[derive(Clone)]
@@ -41,8 +51,8 @@ impl Default for Network {
 }
 
 impl Network {
-    /// Does [`Host::post`](crate::Host::post) for a plugin with these settings, or
-    /// [`Host::get`](crate::Host::get) without a body.
+    /// Does [`Host::post`](crate::Host::post) or [`Host::upload`](crate::Host::upload)
+    /// for a plugin with these settings, or [`Host::get`](crate::Host::get) without a body.
     ///
     /// # Errors
     ///
@@ -52,7 +62,7 @@ impl Network {
         manifest: &Manifest,
         settings: &BTreeMap<String, String>,
         url: &str,
-        body: Option<&Value>,
+        body: Option<Body<'_>>,
     ) -> Result<Answer, Problem> {
         let (host, url) = address(manifest, settings, url)?;
         let google = manifest.google.as_ref();
@@ -62,17 +72,29 @@ impl Network {
             .transpose()?
             .map(|token| format!("Bearer {token}"));
 
+        // Only for the site that the human chose.
+        let is_plain = url.scheme() == "http";
         // The details may hold the address, and so a secret.
         let mut response = match body {
             Some(body) => {
-                let mut request = self.agent.post(url.as_str());
+                let request = self.agent.post(url.as_str());
+                let mut request = request.config().https_only(!is_plain).build();
                 if let Some(token) = token {
                     request = request.header("authorization", token);
                 }
-                request.send_json(body)
+                match body {
+                    Body::Json(body) => request.send_json(body),
+                    Body::Form(fields, file) => {
+                        let boundary = Uuid::new_v4().simple().to_string();
+                        let kind = format!("multipart/form-data; boundary={boundary}");
+                        let content = form(fields, file, &boundary);
+                        request.header("content-type", kind).send(&content)
+                    }
+                }
             }
             None => {
-                let mut request = self.agent.get(url.as_str());
+                let request = self.agent.get(url.as_str());
+                let mut request = request.config().https_only(!is_plain).build();
                 if let Some(token) = token {
                     request = request.header("authorization", token);
                 }
@@ -108,6 +130,29 @@ impl Network {
     }
 }
 
+/// Writes a form. The boundary must not be in what it holds.
+fn form(fields: &[(&str, &str)], file: &File<'_>, boundary: &str) -> Vec<u8> {
+    let mut form = String::new();
+    for (name, value) in fields {
+        form.push_str(&format!(
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    let File {
+        field, name, kind, ..
+    } = file;
+    // It must not end the header.
+    let name = name.replace(|c: char| c == '"' || c == '\\' || c.is_control(), "_");
+    form.push_str(&format!(
+        "--{boundary}\r\ncontent-disposition: form-data; name=\"{field}\"; \
+         filename=\"{name}\"\r\ncontent-type: {kind}\r\n\r\n"
+    ));
+    let mut form = form.into_bytes();
+    form.extend_from_slice(&file.content);
+    form.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    form
+}
+
 fn key<'a>(settings: &'a BTreeMap<String, String>, name: &str) -> &'a str {
     settings.get(name).map_or("", String::as_str)
 }
@@ -118,6 +163,11 @@ fn address(
     settings: &BTreeMap<String, String>,
     url: &str,
 ) -> Result<(String, Url), Problem> {
+    if let Some(site) = &manifest.site
+        && let Some(path) = url.strip_prefix(&format!("{{{site}}}/"))
+    {
+        return chosen(key(settings, site), &fill(path, settings));
+    }
     let allowed = |url: &Url| {
         let Some(Host::Domain(host)) = url.host() else {
             return None;
@@ -130,11 +180,7 @@ fn address(
         is_allowed.then(|| host.to_owned())
     };
 
-    let mut filled = url.to_owned();
-    for (key, value) in settings {
-        filled = filled.replace(&format!("{{{key}}}"), &encoded(value));
-    }
-    let filled = Url::parse(&filled).map_err(|_| problem!("error-invalid-address"))?;
+    let filled = Url::parse(&fill(url, settings)).map_err(|_| problem!("error-invalid-address"))?;
     // Settings must not change the site.
     let host = Url::parse(url).ok().as_ref().and_then(allowed);
     match (host, allowed(&filled)) {
@@ -146,8 +192,35 @@ fn address(
     }
 }
 
+fn fill(url: &str, settings: &BTreeMap<String, String>) -> String {
+    let mut filled = url.to_owned();
+    for (key, value) in settings {
+        filled = filled.replace(&format!("{{{key}}}"), &encoded(value));
+    }
+    filled
+}
+
+/// The address of a path in the site that the human chose. Returns its host too.
+fn chosen(site: &str, path: &str) -> Result<(String, Url), Problem> {
+    let invalid = || problem!("error-invalid-address");
+    let site = Url::parse(site).map_err(|_| invalid())?;
+    let is_valid = matches!(site.scheme(), "http" | "https")
+        && site.username().is_empty()
+        && site.password().is_none()
+        && site.query().is_none()
+        && site.fragment().is_none();
+    let host = site.host_str().filter(|_| is_valid).ok_or_else(invalid)?;
+    let base = format!("{}/", site.as_str().trim_end_matches('/'));
+    let url = Url::parse(&format!("{base}{path}")).map_err(|_| invalid())?;
+    // The path must not leave the site.
+    if !url.as_str().starts_with(&base) {
+        return Err(invalid());
+    }
+    Ok((host.to_owned(), url))
+}
+
 /// Escapes what has a meaning in an address.
-fn encoded(value: &str) -> String {
+pub fn encoded(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
@@ -161,7 +234,13 @@ fn encoded(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Plugin, Telegram};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use serde_json::json;
+
+    use super::Network;
+    use crate::{File, Plugin, Prometheus, Telegram};
 
     fn address(url: &str, token: &str) -> Result<String, String> {
         let settings = [("token".to_owned(), token.to_owned())].into();
@@ -181,6 +260,80 @@ mod tests {
             address(url, "../a?b#c@d").unwrap(),
             "https://api.telegram.org/bot%2E%2E%2Fa%3Fb%23c%40d/getMe"
         );
+    }
+
+    #[test]
+    fn the_human_chooses_a_site() {
+        let address = |site: &str, url: &str| {
+            let settings = [("url".to_owned(), site.to_owned())].into();
+            super::address(&Prometheus.manifest(), &settings, url)
+                .map(|(host, url)| (host, String::from(url)))
+        };
+        for (site, full) in [
+            ("http://10.8.0.1:9090", "http://10.8.0.1:9090/api?a=%7B"),
+            ("http://10.8.0.1:9090/", "http://10.8.0.1:9090/api?a=%7B"),
+            ("http://prometheus:9090", "http://prometheus:9090/api?a=%7B"),
+            ("https://a.fr/metrics", "https://a.fr/metrics/api?a=%7B"),
+            ("http://[fd00::1]:9090", "http://[fd00::1]:9090/api?a=%7B"),
+        ] {
+            assert_eq!(address(site, "{url}/api?a=%7B").unwrap().1, full);
+        }
+        for wrong in [
+            "",
+            "10.8.0.1:9090",
+            "prometheus:9090",
+            "file:///etc/passwd",
+            "http://a:b@10.8.0.1",
+            "http://10.8.0.1/?a=b",
+            "http://10.8.0.1/#a",
+        ] {
+            assert!(address(wrong, "{url}/api").is_err(), "{wrong}");
+        }
+        let site = "http://10.8.0.1/metrics";
+        for wrong in [
+            "{url}/../admin",
+            "{url}.evil.com/",
+            "{url}@evil.com/",
+            "http://10.8.0.1/",
+        ] {
+            assert!(address(site, wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn forms_hold_fields_then_a_file() {
+        let file = File {
+            field: "photo",
+            name: "a.png",
+            kind: "image/png",
+            content: vec![0, 255],
+        };
+        let form = super::form(&[("chat_id", "7"), ("caption", "é")], &file, "b");
+        let expected = b"--b\r\ncontent-disposition: form-data; name=\"chat_id\"\r\n\r\n7\r\n\
+            --b\r\ncontent-disposition: form-data; name=\"caption\"\r\n\r\n\xc3\xa9\r\n\
+            --b\r\ncontent-disposition: form-data; name=\"photo\"; filename=\"a.png\"\r\n\
+            content-type: image/png\r\n\r\n\x00\xff\r\n--b--\r\n";
+        assert_eq!(form, expected);
+    }
+
+    #[test]
+    fn a_chosen_site_is_reached_without_encryption() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", server.local_addr().unwrap());
+        let answering = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let mut request = [0; 1024];
+            let size = client.read(&mut request).unwrap();
+            let answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n42";
+            client.write_all(answer.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request[..size]).into_owned()
+        });
+        let settings = [("url".to_owned(), site)].into();
+        let answer = Network::default()
+            .ask(&Prometheus.manifest(), &settings, "{url}/api", None)
+            .unwrap();
+        assert_eq!((answer.status, answer.body), (200, json!(42)));
+        assert!(answering.join().unwrap().starts_with("GET /api HTTP/1.1"));
     }
 
     #[test]

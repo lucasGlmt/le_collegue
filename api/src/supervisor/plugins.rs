@@ -15,7 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use ::plugins::{
-    Answer, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem, Signal, Tool,
+    Answer, Body, File, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem,
+    Signal, Tool,
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
 use protocol::{PluginSetting, PluginStatus, Text, Update};
@@ -214,6 +215,7 @@ impl Supervisor {
         };
         check(&manifest, &settings)?;
         let host = PluginHost {
+            supervisor: self.itself.clone(),
             store: Arc::clone(&self.store),
             network: self.plugins.network.clone(),
             manifest,
@@ -247,6 +249,7 @@ impl Supervisor {
             followed: Mutex::default(),
             is_stopped: Arc::clone(&is_stopped),
             host: PluginHost {
+                supervisor: self.itself.clone(),
                 store: Arc::clone(&self.store),
                 network: self.plugins.network.clone(),
                 manifest,
@@ -574,7 +577,7 @@ impl Runner {
                             news.push(News::NeedsApproval);
                             continue;
                         }
-                        Report::OutOfBudget { .. } => continue,
+                        Report::OutOfBudget { .. } | Report::Sprint { .. } => continue,
                     };
                     known.asked.remove(&mission);
                     news.push(News::Said(answer));
@@ -643,7 +646,7 @@ impl Runner {
                     self.relay(messenger, id);
                     continue;
                 }
-                Ok(Update::Everything) => continue,
+                Ok(Update::Everything | Update::Project { .. }) => continue,
                 Err(RecvError::Lagged(_)) => {
                     let followed: Vec<_> = lock(&self.followed).keys().copied().collect();
                     followed
@@ -774,7 +777,8 @@ impl Supervisor {
                 "Sends a message to the human on their phone, through {}. Use it when they ask to \
                  be notified or told there, or if something can't wait for them to open the app. \
                  The input is the message, clear on its own. Simple Markdown is shown: bold, \
-                 lists, links, but no tables. Your name is added to it. If they reply there, you get it in your \
+                 lists, links, but no tables. Charts and files are sent too, in the same blocks as in \
+                 the app. Your name is added to it. If they reply there, you get it in your \
                  private conversation with them, and what you write in it is sent there too.",
                 names.join(" or ")
             ),
@@ -958,6 +962,7 @@ impl Skill for Notify {
 
 /// What a plugin can reach.
 struct PluginHost {
+    supervisor: Weak<Supervisor>,
     store: Arc<Mutex<Store>>,
     network: Network,
     manifest: Manifest,
@@ -968,6 +973,21 @@ struct PluginHost {
 
 impl Host for PluginHost {
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
+        self.network
+            .ask(&self.manifest, &self.settings, url, Some(Body::Json(body)))
+    }
+
+    fn file(&self, path: &str) -> Option<Vec<u8>> {
+        self.supervisor.upgrade()?.file(path).ok()
+    }
+
+    fn upload(
+        &self,
+        url: &str,
+        fields: &[(&str, &str)],
+        file: &File<'_>,
+    ) -> Result<Answer, Problem> {
+        let body = Body::Form(fields, file);
         self.network
             .ask(&self.manifest, &self.settings, url, Some(body))
     }
