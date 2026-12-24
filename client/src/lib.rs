@@ -128,6 +128,9 @@ pub trait Api: Send + Sync {
     /// without keeping them, or with its current ones if there are none.
     fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error>;
 
+    /// The content of a file named in a message.
+    fn file(&self, path: &str) -> Result<Vec<u8>, Error>;
+
     /// Watches what changes. The first update comes at once, then each one blocks
     /// until something changes. It ends when the API stops.
     fn updates(&self) -> Result<Updates, Error>;

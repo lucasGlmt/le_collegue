@@ -21,7 +21,7 @@ pub enum Body<'a> {
     /// JSON.
     Json(&'a Value),
     /// The fields of a form, then its file.
-    Form(&'a [(&'a str, &'a str)], &'a File),
+    Form(&'a [(&'a str, &'a str)], &'a File<'a>),
 }
 
 /// Reaches sites on behalf of plugins.
@@ -131,7 +131,7 @@ impl Network {
 }
 
 /// Writes a form. The boundary must not be in what it holds.
-fn form(fields: &[(&str, &str)], file: &File, boundary: &str) -> Vec<u8> {
+fn form(fields: &[(&str, &str)], file: &File<'_>, boundary: &str) -> Vec<u8> {
     let mut form = String::new();
     for (name, value) in fields {
         form.push_str(&format!(
@@ -141,6 +141,8 @@ fn form(fields: &[(&str, &str)], file: &File, boundary: &str) -> Vec<u8> {
     let File {
         field, name, kind, ..
     } = file;
+    // It must not end the header.
+    let name = name.replace(|c: char| c == '"' || c == '\\' || c.is_control(), "_");
     form.push_str(&format!(
         "--{boundary}\r\ncontent-disposition: form-data; name=\"{field}\"; \
          filename=\"{name}\"\r\ncontent-type: {kind}\r\n\r\n"

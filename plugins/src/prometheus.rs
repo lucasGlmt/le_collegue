@@ -610,7 +610,11 @@ mod tests {
             panic!("only reads")
         }
 
-        fn upload(&self, _: &str, _: &[(&str, &str)], _: &File) -> Result<Answer, Problem> {
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            panic!("{path}")
+        }
+
+        fn upload(&self, _: &str, _: &[(&str, &str)], _: &File<'_>) -> Result<Answer, Problem> {
             panic!("nothing is uploaded")
         }
 

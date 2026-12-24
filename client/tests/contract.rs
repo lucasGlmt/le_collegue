@@ -37,6 +37,13 @@ impl AgentFactory for Sleepers {
         }
     }
 
+    fn file(&self, path: &str) -> Result<Vec<u8>, BoxError> {
+        match path {
+            "ventes/bilan.pdf" => Ok(b"%PDF-\xff".to_vec()),
+            _ => Err("it does not exist".into()),
+        }
+    }
+
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
         vec![Arc::new(FakeTelegram)]
     }
@@ -134,6 +141,10 @@ fn check(api: &dyn Api) {
     let ada = api.create_colleague("Ada", "").unwrap();
     assert_eq!(ada.name, "Ada");
     assert_eq!(api.colleagues().unwrap(), std::slice::from_ref(&ada));
+
+    let file = api.file("ventes/bilan.pdf").unwrap();
+    assert!(file.starts_with(b"%PDF-"));
+    assert_eq!(code(api.file("a & b?.pdf")), "unknown_file");
 
     let draft = api.create_mission(ada.id, "Test").unwrap();
     assert_eq!(draft.status, MissionStatus::Draft);

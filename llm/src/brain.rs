@@ -80,7 +80,11 @@ language is chart: ```chart, then on new lines {\"type\": \"line\", \"title\": \
 amounts to compare. There are 1 to 4 series, 120 labels at most, and as many values as labels, \
 null when unknown. Copy the values from what you read, never invent any, and choose a unit that \
 keeps them short. Say in a sentence what the chart shows. Use it for reports or when asked, not \
-for a few numbers.";
+for a few numbers.
+- To give the human a file of the workspace, such as a PDF you made, put its path in a message as \
+a code block whose language is file: ```file, then on a new line its path alone, then ```. They \
+only have to click on it, or get it on their phone. There is one block by file. Only give what they \
+asked for, once it is finished, not your drafts.";
 
 const MISSION: &str = "
 
@@ -198,7 +202,7 @@ impl<L: Llm> Brain for LlmBrain<L> {
         // The human would see raw data instead of a chart. Asked only once more.
         let _ = write!(
             request.user,
-            "\n\nYou were about to send this message, but its chart can't be drawn ({reason}): \
+            "\n\nYou were about to send this message, but a chart or a file in it is not right ({reason}): \
              send it again with a correct one, or without it.\n{}",
             json!(text)
         );

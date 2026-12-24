@@ -162,13 +162,45 @@ fn draw(
         kind: "image/png",
         content,
     };
+    upload(host, chat, "sendPhoto", &file, caption, thread)
+}
+
+/// Sends a file of colleagues. Returns whether Telegram accepted it.
+fn hand_over(
+    host: &dyn Host,
+    chat: i64,
+    path: &str,
+    caption: &str,
+    thread: Option<&str>,
+) -> Result<bool, Problem> {
+    let Some(content) = host.file(path) else {
+        return Ok(false);
+    };
+    let file = File {
+        field: "document",
+        name: chart::file_name(path),
+        kind: "application/octet-stream",
+        content,
+    };
+    upload(host, chat, "sendDocument", &file, caption, thread)
+}
+
+fn upload(
+    host: &dyn Host,
+    chat: i64,
+    method: &str,
+    file: &File<'_>,
+    caption: &str,
+    thread: Option<&str>,
+) -> Result<bool, Problem> {
     let chat = chat.to_string();
     let caption = Rich::plain(caption).parts(MAX_CAPTION);
     let caption = caption.first().map_or("", |part| part.text.as_str());
     let fields = [("chat_id", chat.as_str()), ("caption", caption)];
-    let url = "https://api.telegram.org/bot{token}/sendPhoto";
-    let answer = host.upload(url, &fields, &file)?;
-    if answer.status == 400 {
+    let url = format!("https://api.telegram.org/bot{{token}}/{method}");
+    let answer = host.upload(&url, &fields, file)?;
+    // Refused, or too big.
+    if matches!(answer.status, 400 | 413) {
         return Ok(false);
     }
     remember(host, read(answer)?, thread)?;
@@ -383,6 +415,19 @@ impl Messenger for Telegram {
                     // Its values are better than nothing.
                     source
                 }
+                Part::File(path) => {
+                    let caption = is_first.then(|| signed(chart::file_name(path)));
+                    let caption = caption.unwrap_or_default();
+                    if hand_over(host, chat, path, &caption, thread)? {
+                        continue;
+                    }
+                    let name = chart::file_name(path);
+                    let text = text!("telegram-file-not-sent", name = name);
+                    let text = text.get(&language).to_owned();
+                    let text = if is_first { signed(&text) } else { text };
+                    write(host, chat, &Rich::plain(&text), thread)?;
+                    continue;
+                }
             };
             let mut rich = Rich::markdown(text);
             if is_first {
@@ -480,12 +525,25 @@ mod tests {
             })
         }
 
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            (path == "ventes/t1.pdf").then(|| b"%PDF-".to_vec())
+        }
+
         fn upload(
             &self,
             url: &str,
             fields: &[(&str, &str)],
-            file: &File,
+            file: &File<'_>,
         ) -> Result<Answer, Problem> {
+            if file.field == "document" {
+                assert_eq!(url, "https://api.telegram.org/bot{token}/sendDocument");
+                let text = format!("[{}] {}", file.name, fields[1].1);
+                self.sent.borrow_mut().push((7, text));
+                return Ok(Answer {
+                    status: 200,
+                    body: json!({ "ok": true, "result": { "message_id": self.next_message() } }),
+                });
+            }
             assert_eq!(url, "https://api.telegram.org/bot{token}/sendPhoto");
             assert!(file.field == "photo" && file.content.starts_with(b"\x89PNG"));
             if self.refuses_images {
@@ -711,6 +769,31 @@ mod tests {
         };
         let sent = send(&host, CHART, None);
         assert!(sent.len() == 1 && sent[0].contains("Visites"), "{sent:?}");
+    }
+
+    #[test]
+    fn files_are_sent_as_documents() {
+        let host = Fake::default();
+        host.save(CHAT, "7").unwrap();
+        let send = |text| {
+            Telegram
+                .send(&host, &from_ada(text, Some("secret")))
+                .unwrap();
+            let sent = host.sent.take();
+            sent.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            send("Voici :\n```file\nventes/t1.pdf\n```"),
+            ["Ada, in private: Voici :", "[t1.pdf] "]
+        );
+        assert_eq!(
+            send("```file\nventes/t1.pdf\n```"),
+            ["[t1.pdf] Ada, in private: t1.pdf"]
+        );
+        let last = host.last_message.get();
+        assert!(matches!(thread(&host, last), Ok(Thread::Private(t)) if t == "secret"));
+        let sent = send("```file\nautre.pdf\n```");
+        assert!(sent.len() == 1 && sent[0].contains("autre.pdf"), "{sent:?}");
     }
 
     #[test]

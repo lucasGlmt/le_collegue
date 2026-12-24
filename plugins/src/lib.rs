@@ -274,7 +274,15 @@ pub trait Host {
     /// # Errors
     ///
     /// The same ones.
-    fn upload(&self, url: &str, fields: &[(&str, &str)], file: &File) -> Result<Answer, Problem>;
+    fn upload(
+        &self,
+        url: &str,
+        fields: &[(&str, &str)],
+        file: &File<'_>,
+    ) -> Result<Answer, Problem>;
+
+    /// The content of a file of the workspace of colleagues, `None` if it can't be read.
+    fn file(&self, path: &str) -> Option<Vec<u8>>;
 
     /// The address of the account that signs requests, see [`Manifest::google`].
     ///
@@ -300,11 +308,11 @@ pub trait Host {
 
 /// What is sent to a site.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct File {
+pub struct File<'a> {
     /// The field of the form that holds it.
     pub field: &'static str,
     /// Its name.
-    pub name: &'static str,
+    pub name: &'a str,
     /// What it is, such as `image/png`.
     pub kind: &'static str,
     /// What it holds.

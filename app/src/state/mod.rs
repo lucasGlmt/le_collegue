@@ -3,6 +3,7 @@
 
 mod administration;
 mod connection;
+mod files;
 mod live;
 mod missions;
 mod open_mission;
@@ -17,6 +18,9 @@ use uuid::Uuid;
 
 pub use administration::Overview;
 pub use connection::{Connect, Credentials, connect, forget, load, save};
+#[cfg(test)]
+pub use files::downloads;
+pub use files::{FileError, download};
 pub use live::Live;
 pub use missions::Missions;
 pub use open_mission::{Change, Changed, OpenMission};

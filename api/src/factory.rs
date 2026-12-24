@@ -73,6 +73,10 @@ impl AgentFactory for LlmFactory {
         vec![Arc::new(Telegram), Arc::new(Calendar), Arc::new(Prometheus)]
     }
 
+    fn file(&self, path: &str) -> Result<Vec<u8>, BoxError> {
+        self.workspace.content(path)
+    }
+
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
         let mut skills = match mission.colleague_id() {
             Some(colleague) => self.workspace.skills(colleague),

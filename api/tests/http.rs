@@ -318,6 +318,7 @@ async fn openapi_describes_all_routes() {
             "get /health",
             "get /v1/administration",
             "get /v1/colleagues",
+            "get /v1/files",
             "get /v1/general",
             "get /v1/general/messages",
             "get /v1/missions",
@@ -435,4 +436,31 @@ async fn colleague_is_named_or_explicitly_nobody() {
     let (status, updated) = client.send(request(Method::PUT, &path, nobody)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(updated["colleague_id"], Value::Null);
+}
+
+#[tokio::test]
+async fn files_are_downloaded_but_never_shown_by_browsers() {
+    let client = Client::new(sleep);
+    let path = "/v1/files?path=a%20%26%20b.pdf";
+    let response = client.router.clone();
+    let response = response.oneshot(request(Method::GET, path, "")).await;
+    let response = response.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let header = |name| response.headers()[name].to_str().unwrap();
+    assert_eq!(header(header::CONTENT_TYPE), "application/octet-stream");
+    assert_eq!(header(header::CONTENT_DISPOSITION), "attachment");
+    assert_eq!(header(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"%PDF-");
+
+    let (status, error) = client.get("/v1/files?path=other.pdf").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "unknown_file");
+    assert_eq!(client.get("/v1/files").await.0, StatusCode::BAD_REQUEST);
+
+    let anonymous = Request::get(path)
+        .header(header::HOST, "localhost")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(client.send(anonymous).await.0, StatusCode::UNAUTHORIZED);
 }

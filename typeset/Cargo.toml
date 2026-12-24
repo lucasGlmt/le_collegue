@@ -1,0 +1,12 @@
+[package]
+name = "typeset"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+jiff = "1.1.1"
+typst = "0.15.1"
+typst-assets = { version = "0.15.1", features = ["fonts"] }
+typst-layout = "0.15.1"
+typst-pdf = "0.15.1"

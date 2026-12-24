@@ -149,7 +149,8 @@ impl Demo {
              ```chart\n{\"type\": \"bar\", \"title\": \"Ventes du semestre\", \"unit\": \"€\", \
              \"labels\": [\"Juil.\", \"Août\", \"Sept.\", \"Oct.\", \"Nov.\", \"Déc.\"], \
              \"series\": [{\"name\": \"2025\", \"values\": [8200, 5100, 9400, 9900, 11200, 14800]}, \
-             {\"name\": \"2026\", \"values\": [9100, 5600, 10300, 12050, 13400, null]}]}\n```",
+             {\"name\": \"2026\", \"values\": [9100, 5600, 10300, 12050, 13400, null]}]}\n```\n\nVoici déjà le bilan provisoire :\n\n\
+             ```file\nventes/bilan.pdf\n```",
         );
         conversation.idle();
 
@@ -710,7 +711,17 @@ fn refused(code: &str, message: &str) -> Error {
     }
 }
 
+/// The only file of the demonstration.
+const REPORT: &str = "ventes/bilan.pdf";
+
 impl Api for Demo {
+    fn file(&self, path: &str) -> Result<Vec<u8>, Error> {
+        match path {
+            REPORT => Ok(include_bytes!("../demo/bilan.pdf").to_vec()),
+            _ => Err(refused("unknown_file", "can't read this file")),
+        }
+    }
+
     fn colleagues(&self) -> Result<Vec<Colleague>, Error> {
         Ok(self.world().members.iter().map(Member::describe).collect())
     }

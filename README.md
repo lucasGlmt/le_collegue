@@ -18,7 +18,8 @@ Un agent proactif agit sans qu'on lui demande, en fonction de sa mission.
   - `/v1/updates` garde la connexion ouverte et dit aussitôt ce qui a changé (Server-Sent Events). À chacun de relire ensuite ce qui l'intéresse.
 - `server` : ce dont l'API a besoin pour être servie sans risque : jeton, adresse d'écoute, noms de domaine acceptés
 - `protocol` : les types échangés avec l'API, partagés par le serveur et ses clients
-- `chart` : les graphiques des messages, dessinés de la même façon dans l'app et sur Telegram, avec la police [Inter](chart/fonts/Inter-LICENSE)
+- `typeset` : les PDF, produits à partir de documents [Typst](https://typst.app) sans rien atteindre d'autre que les fichiers du dossier de travail
+- `chart` : ce que les messages contiennent d'autre que du texte, les fichiers et les graphiques. Ces derniers sont dessinés de la même façon dans l'app et sur Telegram, avec la police [Inter](chart/fonts/Inter-LICENSE)
 - `client` : de quoi appeler l'API en Rust, et une fausse API (`Demo`) aux données inventées
 - `app` : l'app de bureau, en gpui
 
@@ -198,9 +199,17 @@ La documentation interactive est sur <http://127.0.0.1:3000/docs>, et sa descrip
 
 L'API ne chiffre rien elle-même : elle n'accepte donc que des adresses locales. Pour y accéder d'ailleurs, voir Conteneur.
 
-Les agents peuvent lister, lire et créer des fichiers dans ce dossier. En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES` et ceux que tu autorises depuis l'app (« Toujours autoriser… » sur une demande, à retirer dans Administration). Une page que tu as acceptée n'est pas redemandée au même agent, tant que le serveur tourne. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
+Les agents peuvent lister, lire et créer des fichiers dans ce dossier, et en tirer des PDF (voir Documents). En remplacer un demande un accord, sauf si le collègue l'a créé lui-même et que personne ne l'a modifié depuis (c'est retenu dans `.created_by_agents.json`). Ils peuvent aussi lire des pages web publiques : avec ton accord à chaque fois, sauf sur les sites de `WEB_SITES` et ceux que tu autorises depuis l'app (« Toujours autoriser… » sur une demande, à retirer dans Administration). Une page que tu as acceptée n'est pas redemandée au même agent, tant que le serveur tourne. Si un compte mail est configuré, ils peuvent en lire la boîte de réception, sans rien y modifier, et envoyer des mails avec ton accord à chaque fois. Ce qu'ils lisent est envoyé au fournisseur du LLM.
 
 Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajouter une route, voir `api/src/routes/mod.rs`.
+
+### Documents
+
+Tes collègues écrivent des documents [Typst](https://typst.app) et en font des PDF : « prépare le bilan du trimestre en PDF à partir de `modeles/rapport.typ` ». Le PDF arrive dans la conversation. Un clic l'enregistre dans Téléchargements et l'ouvre. Sur Telegram, il est envoyé comme un document.
+
+- Tout se passe dans `WORKSPACE_DIR`, partagé par tous les collègues : mets-y tes modèles, tes images, et tes polices dans un dossier `fonts`
+- Les paquets de Typst Universe (`@preview/…`) ne sont pas pris en charge
+- Un document a une minute pour être produit, et les fichiers sont limités à 20 Mio
 
 ### Telegram
 
@@ -214,7 +223,7 @@ Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répon
 
 Pour écrire à un seul collègue, réponds à l'un de ses messages marqués « en privé », avec le geste « Répondre » de Telegram. Ta réponse arrive dans votre conversation privée, et la suite t'est envoyée sur Telegram jusqu'à ce que tu écrives depuis l'app. Un message écrit sans répondre va dans Général, donc à tous.
 
-Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Les graphiques y sont envoyés en images. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
+Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Les graphiques y sont envoyés en images, et les fichiers en documents. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
 
 ### Google Agenda
 

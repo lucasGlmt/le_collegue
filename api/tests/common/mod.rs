@@ -59,6 +59,13 @@ impl AgentFactory for Factory {
         Ok(Box::new(Scripted(self.0, meter)))
     }
 
+    fn file(&self, path: &str) -> Result<Vec<u8>, BoxError> {
+        match path {
+            "a & b.pdf" => Ok(b"%PDF-".to_vec()),
+            _ => Err("it does not exist".into()),
+        }
+    }
+
     fn setup(&self) -> Setup {
         Setup {
             price: Some(Price {

@@ -22,6 +22,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Acting on a busy agent waits for the end of its current step.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// A little more than what the API accepts to read.
+const MAX_FILE_SIZE: u64 = 25 * 1024 * 1024;
 /// Updates stop after this, and have to be asked again: a connection lost while
 /// the computer slept is not noticed otherwise.
 const UPDATES_TIMEOUT: Duration = Duration::from_secs(300);
@@ -319,6 +321,18 @@ impl Api for Http {
         let test: PluginTest =
             self.post(&format!("/plugins/{id}/test"), &PluginValues { values })?;
         Ok(test.text)
+    }
+
+    fn file(&self, path: &str) -> Result<Vec<u8>, Error> {
+        let request = self
+            .agent
+            .get(format!("{}/files", self.base))
+            .query("path", path)
+            .header("authorization", &self.authorization);
+        let mut response = check(request.call())?;
+        let body = response.body_mut().with_config().limit(MAX_FILE_SIZE);
+        body.read_to_vec()
+            .map_err(|error| Error::Unreachable(error.to_string()))
     }
 
     fn updates(&self) -> Result<Updates, Error> {

@@ -72,6 +72,15 @@ pub trait AgentFactory: Send + Sync {
         Vec::new()
     }
 
+    /// The content of a file of the workspace of agents, for the human.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read.
+    fn file(&self, _path: &str) -> Result<Vec<u8>, BoxError> {
+        Err("there is no workspace".into())
+    }
+
     /// Describes how agents are set up, to the human. Without a price, what they
     /// spend can't be limited.
     fn setup(&self) -> Setup {
@@ -106,6 +115,9 @@ pub enum SupervisorError {
     /// A limit would have no effect.
     #[error("spending can't be limited: the price of the model is not known")]
     UnknownPrice,
+    /// This file does not exist, or can't be read.
+    #[error("can't read this file: {0}")]
+    UnknownFile(#[source] BoxError),
     /// This is not the domain of a site.
     #[error("invalid site: {0}")]
     InvalidSite(#[source] BoxError),
@@ -249,6 +261,17 @@ impl Supervisor {
         lock(&self.updates)
             .as_ref()
             .map(broadcast::Sender::subscribe)
+    }
+
+    /// The content of a file that agents made or were given.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownFile`].
+    pub fn file(&self, path: &str) -> Result<Vec<u8>, SupervisorError> {
+        self.factory
+            .file(path)
+            .map_err(SupervisorError::UnknownFile)
     }
 
     fn publish(&self, update: Update) {

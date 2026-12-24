@@ -18,6 +18,7 @@ telegram-welcome = Conversation linked. Your messages now arrive in General. To 
 telegram-only-text = Only text messages are supported.
 telegram-from = { $author }: { $text }
 telegram-from-private = { $author }, in private: { $text }
+telegram-file-not-sent = The file { $name } could not be sent. Open it from the app.
 telegram-too-old = Message not delivered: the private message that you reply to is too old. Reply to a more recent one.
 telegram-error-key = Telegram rejected the bot token
 telegram-error-chat = Telegram refused to send the message, the bot may be blocked

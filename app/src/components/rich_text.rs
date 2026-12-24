@@ -5,12 +5,14 @@ use gpui::{
     App, ElementId, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement,
     ParentElement, SharedString, StyleRefinement, Styled, Window, div, img, px,
 };
+use gpui_component::h_flex;
 use gpui_component::text::markdown_ast::Node;
 use gpui_component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView, TextViewStyle,
 };
 use gpui_component::tooltip::Tooltip;
 
+use super::file_card;
 use crate::i18n::tr;
 use crate::theme as colors;
 
@@ -28,7 +30,8 @@ pub fn rich_text(id: ElementId, text: &str) -> impl IntoElement + use<> {
             MarkdownExtensions::default()
                 .raw_html(false)
                 .plugin(ImageNames)
-                .plugin(Charts),
+                .plugin(Charts)
+                .plugin(Files),
         )
         // Those that the plugin would miss.
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
@@ -98,6 +101,36 @@ impl MarkdownPlugin for Charts {
             .aspect_ratio(chart::WIDTH / chart::HEIGHT)
             .children(image.map(|image| img(image).absolute().inset_0().size_full()));
         div().w(px(chart::WIDTH)).max_w_full().child(frame)
+    }
+}
+
+/// Shows files to open instead of their path.
+struct Files;
+
+impl MarkdownPlugin for Files {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &'static str {
+        "file"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Code(code) = node else {
+            return None;
+        };
+        if code.lang.as_deref() != Some("file") {
+            return None;
+        }
+        let path = SharedString::from(chart::file(&code.value).ok()?.to_owned());
+        Some(MarkdownNode::new("file", path.clone()).text(path))
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let path = node.data::<SharedString>().cloned();
+        // As wide as its content.
+        h_flex().children(path.map(|path| file_card(path, cx)))
     }
 }
 

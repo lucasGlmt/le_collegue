@@ -114,6 +114,7 @@ error-refused = { $code ->
     [memory_full] Maximum number of notes reached. Delete one to continue.
     [protected_note] This note cannot be changed.
     [invalid_note] The note is empty or too long.
+    [unknown_file] This file no longer exists, or cannot be read.
     [invalid_site] This site cannot be allowed.
     [unknown_plugin] This connector does not exist on the server.
     [invalid_settings] Incomplete or invalid configuration.
@@ -165,6 +166,8 @@ last-message = Go to the latest message
 older-messages = Older messages
 conversation-paused = Conversation paused. Your messages will be read once it is resumed, from "Journal" in the menu.
 conversation = Conversation with { $name }
+file-saved = { $name } saved in Downloads
+file-not-saved = This file could not be saved: { $reason }
 image = { "[" }image: { $name }]
 unheard = Message not delivered: no matching colleague is active.
 

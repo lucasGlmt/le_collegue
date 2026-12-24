@@ -117,6 +117,7 @@ error-refused = { $code ->
     [memory_full] Nombre maximal de notes atteint. Supprimez-en une pour continuer.
     [protected_note] Cette note ne peut pas être modifiée.
     [invalid_note] Note vide ou trop longue.
+    [unknown_file] Ce fichier n'existe plus, ou ne peut pas être lu.
     [invalid_site] Ce site ne peut pas être autorisé.
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
     [invalid_settings] Configuration incomplète ou invalide.
@@ -168,6 +169,8 @@ last-message = Aller au dernier message
 older-messages = Messages plus anciens
 conversation-paused = Conversation en pause. Vos messages seront lus à la reprise, depuis « Journal » dans le menu.
 conversation = Conversation avec { $name }
+file-saved = { $name } enregistré dans Téléchargements
+file-not-saved = Enregistrement impossible : { $reason }
 image = { "[" }image : { $name }]
 unheard = Message non distribué : aucun collègue concerné n'est actif.
 

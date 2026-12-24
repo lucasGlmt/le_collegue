@@ -5,6 +5,7 @@
 //! | `list_files` | no |
 //! | `read_file` | no |
 //! | `create_file`, which never replaces a file | no |
+//! | `create_pdf`, which only replaces those that the same agent made | no |
 //! | `replace_own_file`, only on files that the same agent created and that nobody changed since | no |
 //! | `replace_file` | yes |
 //!
@@ -23,12 +24,18 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use typeset::Files;
+
 use crate::text::{part, split, split_start};
 
 /// Files listed at once.
 const MAX_FILES: usize = 200;
 /// Size of the biggest file that can be read, in bytes.
 const MAX_SIZE: u64 = 1024 * 1024;
+/// Size of the biggest image, font or document, in bytes.
+const MAX_BINARY_SIZE: u64 = 20 * 1024 * 1024;
+/// Where the fonts of documents are.
+const FONTS: &str = "fonts";
 
 /// Where files created by agents are remembered. Agents can't access it, as it is
 /// hidden.
@@ -95,6 +102,7 @@ impl Workspace {
             Box::new(ListFiles(self.clone())),
             Box::new(ReadFile(self.clone())),
             Box::new(CreateFile(self.clone(), owner)),
+            Box::new(CreatePdf(self.clone(), owner)),
             Box::new(ReplaceOwnFile(self.clone(), owner)),
             Box::new(ReplaceFile(self.clone(), owner)),
         ]
@@ -128,6 +136,21 @@ impl Workspace {
 
     /// Reads a part of a file, from the character `start`.
     fn read(&self, path: &str, start: usize) -> Result<String, BoxError> {
+        let bytes = self.bytes(path, MAX_SIZE)?;
+        let text = String::from_utf8(bytes).map_err(|_| "this is not a text file")?;
+        Ok(part(&text, start))
+    }
+
+    /// The whole content of a file.
+    ///
+    /// # Errors
+    ///
+    /// If it does not exist, is hidden, or has more than 20 MiB.
+    pub fn content(&self, path: &str) -> Result<Vec<u8>, BoxError> {
+        self.bytes(path, MAX_BINARY_SIZE)
+    }
+
+    fn bytes(&self, path: &str, max: u64) -> Result<Vec<u8>, BoxError> {
         let path = self.file(path)?;
         // Checked before opening: opening a pipe would block.
         if !self.directory.metadata(&path)?.is_file() {
@@ -137,16 +160,46 @@ impl Workspace {
         let mut bytes = Vec::new();
         self.directory
             .open(&path)?
-            .take(MAX_SIZE + 1)
+            .take(max + 1)
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_SIZE {
-            return Err("the file is too big (more than 1 MiB)".into());
+        if bytes.len() as u64 > max {
+            let max = max / (1024 * 1024);
+            return Err(format!("the file is too big (more than {max} MiB)").into());
         }
-        let text = String::from_utf8(bytes).map_err(|_| "this is not a text file")?;
-        Ok(part(&text, start))
+        Ok(bytes)
     }
 
-    fn create(&self, owner: Uuid, path: &str, content: &str) -> Result<(), BoxError> {
+    /// Makes a PDF next to a document, and tells the agent about it.
+    fn make_pdf(&self, owner: Uuid, path: &str) -> Result<String, BoxError> {
+        let source = self.file(path)?;
+        if source
+            .extension()
+            .is_none_or(|extension| extension != "typ")
+        {
+            return Err("the document must be a .typ file".into());
+        }
+        let source = readable(&source);
+        let made = typeset::pdf(Arc::new(self.clone()), &source)?;
+
+        let path = readable(&Path::new(&source).with_extension("pdf"));
+        let is_new = match self.create(owner, &path, &made.content) {
+            Err(_) if self.directory.exists(&path) => false,
+            created => created.map(|()| true)?,
+        };
+        if !is_new {
+            self.replace_own(owner, &path, &made.content).map_err(|_| {
+                format!("{path} comes from someone else: give another name to your document")
+            })?;
+        }
+
+        let mut report = format!("{path} is ready, with {} page(s)", made.pages);
+        for warning in made.warnings {
+            report.push_str(&format!("\nwarning: {warning}"));
+        }
+        Ok(report)
+    }
+
+    fn create(&self, owner: Uuid, path: &str, content: &[u8]) -> Result<(), BoxError> {
         let path = self.file(path)?;
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let mut created = self.created()?;
@@ -165,9 +218,9 @@ impl Workspace {
                     _ => error.into(),
                 }
             })?;
-        file.write_all(content.as_bytes())?;
+        file.write_all(content)?;
 
-        created.insert(path, Origin::new(owner, content.as_bytes()));
+        created.insert(path, Origin::new(owner, content));
         self.save_created(&created)
     }
 
@@ -179,7 +232,7 @@ impl Workspace {
         }
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let mut created = self.created()?;
-        self.write(&path, content)?;
+        self.write(&path, content.as_bytes())?;
 
         // It does not become the owner of what it did not create.
         match created.get_mut(&path) {
@@ -192,7 +245,7 @@ impl Workspace {
     }
 
     /// Replaces a file, only if its content was written by `owner`.
-    fn replace_own(&self, owner: Uuid, path: &str, content: &str) -> Result<(), BoxError> {
+    fn replace_own(&self, owner: Uuid, path: &str, content: &[u8]) -> Result<(), BoxError> {
         let path = self.file(path)?;
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let mut created = self.created()?;
@@ -207,7 +260,7 @@ impl Workspace {
         }
 
         self.write(&path, content)?;
-        *origin = Origin::new(owner, content.as_bytes());
+        *origin = Origin::new(owner, content);
         self.save_created(&created)
     }
 
@@ -222,11 +275,11 @@ impl Workspace {
 
     fn save_created(&self, created: &Created) -> Result<(), BoxError> {
         let json = serde_json::to_string_pretty(created)?;
-        Ok(self.write(Path::new(CREATED), &json)?)
+        Ok(self.write(Path::new(CREATED), json.as_bytes())?)
     }
 
     /// Writes a file at once, so that its previous content can't be half lost.
-    fn write(&self, path: &Path, content: &str) -> io::Result<()> {
+    fn write(&self, path: &Path, content: &[u8]) -> io::Result<()> {
         let mut name = std::ffi::OsString::from(".");
         name.push(path.file_name().unwrap_or_default());
         name.push(".tmp");
@@ -278,6 +331,44 @@ impl Workspace {
             return Err("the path of the file is missing".into());
         }
         Ok(path)
+    }
+}
+
+/// A path as agents write it.
+fn readable(path: &Path) -> String {
+    let names: Vec<_> = path
+        .components()
+        .filter(|component| matches!(component, Component::Normal(_)))
+        .map(|name| name.as_os_str().to_string_lossy())
+        .collect();
+    names.join("/")
+}
+
+impl Files for Workspace {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.content(path).map_err(|error| error.to_string())
+    }
+
+    fn fonts(&self) -> Vec<Vec<u8>> {
+        // Most workspaces have none.
+        let Ok(entries) = self.directory.read_dir(FONTS) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<_> = entries
+            .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
+            .filter(|name| {
+                let name = name.to_lowercase();
+                [".ttf", ".otf", ".ttc"]
+                    .iter()
+                    .any(|kind| name.ends_with(kind))
+            })
+            .map(|name| format!("{FONTS}/{name}"))
+            .collect();
+        paths.sort();
+        paths
+            .iter()
+            .filter_map(|path| self.content(path).ok())
+            .collect()
     }
 }
 
@@ -334,7 +425,8 @@ impl Skill for CreateFile {
 
     fn description(&self) -> &str {
         "Creates a text file in the workspace, and its directories if needed. Fails if the file \
-         exists. The first line of the input is its relative path, the following ones its content."
+         exists. The first line of the input is its relative path, the following ones its content. \
+         Keep the files of each piece of work in their own directory."
     }
 
     fn requires_approval(&self) -> bool {
@@ -343,8 +435,36 @@ impl Skill for CreateFile {
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         let (path, content) = split(input);
-        self.0.create(self.1, path, content)?;
+        self.0.create(self.1, path, content.as_bytes())?;
         Ok("file created".into())
+    }
+}
+
+struct CreatePdf(Workspace, Uuid);
+
+impl Skill for CreatePdf {
+    fn name(&self) -> &str {
+        "create_pdf"
+    }
+
+    fn description(&self) -> &str {
+        "Makes a PDF from a Typst document of the workspace, next to it and with the same name. \
+         The input is the relative path of the .typ file, which you write before with create_file \
+         and correct with replace_own_file. It can import other files of the workspace, such as \
+         templates and images: a path that starts with / is relative to the workspace, others to \
+         the document. Never change a template: import it, or copy it if it is made to be filled \
+         in. Packages (@preview/...) can't be used. The fonts are Libertinus Serif, New Computer \
+         Modern, DejaVu Sans Mono, and those in the directory \"fonts\". Use it again after each \
+         correction: the PDF is replaced. If it fails, the output says what to correct and where. \
+         Then give the PDF to the human in a message."
+    }
+
+    fn requires_approval(&self) -> bool {
+        false
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, BoxError> {
+        self.0.make_pdf(self.1, input)
     }
 }
 
@@ -366,7 +486,7 @@ impl Skill for ReplaceOwnFile {
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         let (path, content) = split(input);
-        self.0.replace_own(self.1, path, content)?;
+        self.0.replace_own(self.1, path, content.as_bytes())?;
         Ok("file replaced".into())
     }
 }
@@ -445,6 +565,53 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn a_pdf_is_made_from_a_template_then_made_again() {
+        let mut fixture = Fixture::new();
+        fixture.write("template.typ", "#let report(body) = [= Report\n#body]");
+        let text = "#import \"/template.typ\": report\n#show: report\n";
+        let create = format!("sales/t1.typ\n{text}#totl");
+        fixture.run("create_file", &create).unwrap();
+        let error = fixture.run("create_pdf", "sales/t1.typ").unwrap_err();
+        assert!(error.starts_with("sales/t1.typ:3:2: unknown variable: totl"));
+
+        let correct = format!("sales/t1.typ\n{text}Total: 12");
+        fixture.run("replace_own_file", &correct).unwrap();
+        for _ in 0..2 {
+            let report = fixture.run("create_pdf", " ./sales/t1.typ\n").unwrap();
+            assert_eq!(report, "sales/t1.pdf is ready, with 1 page(s)");
+        }
+        let made = fs::read(fixture.path("sales/t1.pdf")).unwrap();
+        assert!(made.starts_with(b"%PDF-"));
+        let workspace = Workspace::open(fixture.path("")).unwrap();
+        assert_eq!(workspace.content("sales/t1.pdf").unwrap(), made);
+    }
+
+    #[test]
+    fn a_pdf_never_replaces_the_one_of_someone_else() {
+        let mut fixture = Fixture::new();
+        fixture.write("a.typ", "Hi");
+        fixture.write("a.pdf", "mine");
+        let error = fixture.run("create_pdf", "a.typ").unwrap_err();
+        assert!(error.contains("someone else"));
+        assert_eq!(fs::read(fixture.path("a.pdf")).unwrap(), b"mine");
+        assert!(fixture.run("create_pdf", "a.pdf").is_err());
+    }
+
+    #[test]
+    fn a_document_can_not_read_out_of_the_workspace() {
+        let mut fixture = Fixture::new();
+        fixture.write(".env", "secret");
+        for path in ["../secret.txt", "/../secret.txt", ".env"] {
+            fixture.write("a.typ", format!("#read(\"{path}\")"));
+            let error = fixture.run("create_pdf", "a.typ").unwrap_err();
+            assert!(error.starts_with("a.typ:1:"), "{error}");
+        }
+        let workspace = Workspace::open(fixture.path("")).unwrap();
+        assert!(workspace.content(".env").is_err());
+        assert!(workspace.content("../secret.txt").is_err());
     }
 
     #[test]

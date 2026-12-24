@@ -1,4 +1,4 @@
-//! Charts in messages, drawn in the same way wherever they are read.
+//! Charts and files in messages, found in the same way wherever they are read.
 //!
 //! In the Markdown of a message, a chart is a block of code whose language is `chart`.
 //! It holds what is shown, as JSON:
@@ -10,7 +10,15 @@
 //! ```
 //! ````
 //!
-//! Whoever does not know charts shows this block, so nothing is lost.
+//! A file is a block whose language is `file`, which only holds its path:
+//!
+//! ````text
+//! ```file
+//! reports/january.pdf
+//! ```
+//! ````
+//!
+//! Whoever does not know them shows these blocks, so nothing is lost.
 
 #![warn(missing_docs)]
 
@@ -26,6 +34,8 @@ const MAX_SERIES: usize = 4;
 const MAX_VALUES: usize = 120;
 /// Size of the longest text, in characters.
 const MAX_TEXT: usize = 80;
+/// Size of the longest path of a file, in characters.
+const MAX_PATH: usize = 300;
 /// Beyond this, computations lose their meaning.
 const MAX_VALUE: f64 = 1e18;
 
@@ -144,20 +154,27 @@ impl Chart {
 /// A part of a message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part<'a> {
-    /// Markdown. Charts that can't be drawn stay in it.
+    /// Markdown. Charts that can't be drawn and invalid files stay in it.
     Text(&'a str),
     /// A chart, and the Markdown that describes it.
     Chart(Chart, &'a str),
+    /// The path of a file.
+    File(&'a str),
 }
 
-/// Separates the charts of a message from its text. Blank texts are left out.
+/// Separates the charts and the files of a message from its text. Blank texts are left out.
 pub fn split(markdown: &str) -> Vec<Part<'_>> {
     let mut parts = Vec::new();
     let mut start = 0;
     for block in blocks(markdown) {
-        if let Ok(chart) = Chart::parse(block.json) {
+        let part = match block.kind {
+            BlockKind::Chart => Chart::parse(block.content)
+                .map(|chart| Part::Chart(chart, &markdown[block.start..block.end])),
+            BlockKind::File => file(block.content).map(Part::File),
+        };
+        if let Ok(part) = part {
             parts.push(Part::Text(&markdown[start..block.start]));
-            parts.push(Part::Chart(chart, &markdown[block.start..block.end]));
+            parts.push(part);
             start = block.end;
         }
     }
@@ -166,7 +183,25 @@ pub fn split(markdown: &str) -> Vec<Part<'_>> {
     parts
 }
 
-/// Checks that all the charts of a message can be drawn.
+/// The path of a file, from what is in its block.
+///
+/// # Errors
+///
+/// Why it is not one, for the agent that wrote it.
+pub fn file(block: &str) -> Result<&str, String> {
+    let path = block.trim();
+    if path.is_empty() || path.lines().count() > 1 || path.chars().count() > MAX_PATH {
+        return Err("a file block must hold a single path, alone".into());
+    }
+    Ok(path)
+}
+
+/// The name of a file, from its path.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Checks that all the charts of a message can be drawn, and its files opened.
 ///
 /// # Errors
 ///
@@ -174,32 +209,53 @@ pub fn split(markdown: &str) -> Vec<Part<'_>> {
 pub fn check(markdown: &str) -> Result<(), String> {
     blocks(markdown)
         .iter()
-        .try_for_each(|block| Chart::parse(block.json).map(drop))
+        .try_for_each(|block| match block.kind {
+            BlockKind::Chart => Chart::parse(block.content).map(drop),
+            BlockKind::File => file(block.content).map(drop),
+        })
 }
 
 /// Positions of a block in a message, and what it holds.
 struct Block<'a> {
     start: usize,
     end: usize,
-    json: &'a str,
+    kind: BlockKind,
+    content: &'a str,
+}
+
+#[derive(Clone, Copy)]
+enum BlockKind {
+    Chart,
+    File,
+}
+
+impl BlockKind {
+    fn of(language: &str) -> Option<Self> {
+        match language {
+            "chart" => Some(Self::Chart),
+            "file" => Some(Self::File),
+            _ => None,
+        }
+    }
 }
 
 fn blocks(markdown: &str) -> Vec<Block<'_>> {
     let mut blocks = Vec::new();
-    // Where the current block starts, where its content does, and if it is a chart.
-    let mut open: Option<(usize, usize, bool)> = None;
+    // Where the current block starts, where its content does, and what it is.
+    let mut open: Option<(usize, usize, Option<BlockKind>)> = None;
     let mut position = 0;
     for line in markdown.split_inclusive('\n') {
         let end = position + line.len();
         if let Some(language) = line.trim().strip_prefix("```") {
             match open {
-                None => open = Some((position, end, language.trim() == "chart")),
-                Some((start, content, is_chart)) if language.is_empty() => {
-                    if is_chart {
+                None => open = Some((position, end, BlockKind::of(language.trim()))),
+                Some((start, content, kind)) if language.is_empty() => {
+                    if let Some(kind) = kind {
                         blocks.push(Block {
                             start,
                             end,
-                            json: &markdown[content..position],
+                            kind,
+                            content: &markdown[content..position],
                         });
                     }
                     open = None;
@@ -241,6 +297,21 @@ mod tests {
             ]
         );
         assert_eq!(check(&two), Ok(()));
+    }
+
+    #[test]
+    fn files_are_separated_from_the_text() {
+        let text = "Here:\n```file\nreports/a b.pdf\n```";
+        assert_eq!(
+            split(text),
+            [Part::Text("Here:\n"), Part::File("reports/a b.pdf")]
+        );
+        assert_eq!(check(text), Ok(()));
+        assert_eq!(file_name("reports/a b.pdf"), "a b.pdf");
+        for wrong in ["```file\n\n```", "```file\na.pdf\nb.pdf\n```"] {
+            assert_eq!(split(wrong), [Part::Text(wrong)]);
+            assert!(check(wrong).is_err());
+        }
     }
 
     #[test]

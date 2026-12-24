@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AnyView, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
@@ -15,11 +17,11 @@ use gpui_kit_assets::IconName;
 use protocol::Colleague;
 
 use crate::colleague_form::{ColleagueForm, Created};
-use crate::components::{TOP_BAR_HEIGHT, presence};
+use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast, toast_error, toast_warning};
 use crate::i18n::{APP_NAME, tr};
 use crate::route::{Navigate, Route};
 use crate::screens::{AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen};
-use crate::state::{Live, Missions, Place};
+use crate::state::{FileError, Live, Missions, Place, download};
 
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
@@ -34,6 +36,39 @@ pub struct AppView {
     _navigation: Subscription,
     /// Those already opened, to keep what is being written there.
     channels: HashMap<Place, Entity<ChannelScreen>>,
+}
+
+/// Saves a file given by a colleague, then shows it.
+fn open_file(api: &Arc<dyn Api>, path: &str, window: &mut Window, cx: &mut App) {
+    let saving = download(api, path, cx);
+    window
+        .spawn(cx, async move |cx| {
+            let saved = saving.await;
+            cx.update(|window, cx| match saved {
+                Ok(path) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    toast(tr!("file-saved", name = name.as_ref()), window, cx);
+                    show_file(&path, cx);
+                }
+                Err(FileError::Api(error)) => toast_error(&error, window, cx),
+                Err(FileError::Disk(error)) => {
+                    let reason = error.to_string();
+                    toast_warning(tr!("file-not-saved", reason = reason), window, cx);
+                }
+            })
+        })
+        .detach();
+}
+
+/// Only opens what can't run anything: a colleague may have been deceived.
+fn show_file(path: &Path, cx: &App) {
+    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+    match extension.to_str() {
+        Some("pdf" | "png" | "jpg" | "jpeg" | "txt" | "md" | "typ") => {
+            cx.open_with_system(path);
+        }
+        _ => cx.reveal_path(path),
+    }
 }
 
 /// Emitted when the human wants to use another API.
@@ -52,6 +87,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let files = Arc::clone(&api);
+        cx.set_global(FileOpener(Rc::new(move |path, window, cx| {
+            open_file(&files, path, window, cx);
+        })));
         let missions = cx.new(|cx| Missions::new(Arc::clone(&api), &live, cx));
         cx.observe_in(&missions, window, |this, _, window, cx| {
             this.forget_deleted(window, cx);
@@ -637,6 +676,20 @@ mod tests {
             (ratio - chart::WIDTH / chart::HEIGHT).abs() < 0.02,
             "{chart:?}"
         );
+    }
+
+    #[gpui::test]
+    fn files_given_by_colleagues_are_saved(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        let saved = crate::state::downloads().join("bilan.pdf");
+        assert!(!saved.exists());
+        cx.executor().allow_parking();
+        click(cx, "file");
+        let content = std::fs::read(&saved).unwrap();
+        let _ = std::fs::remove_file(&saved);
+        assert_eq!(cx.opened_path(), Some(saved));
+        assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
     }
 
     #[gpui::test]
