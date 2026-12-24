@@ -1,6 +1,8 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use protocol::{ErrorBody, HistoryPage, Project};
+use serde::Deserialize;
+use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -17,8 +19,9 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(history))
 }
 
-fn project(overview: store::ProjectOverview) -> Project {
+pub(super) fn project((overview, folder): (store::ProjectOverview, Option<String>)) -> Project {
     Project {
+        folder,
         id: overview.project.id,
         name: overview.project.name,
         created_at: timestamp(overview.created_at),
@@ -100,15 +103,24 @@ async fn history(
     }))
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct Deletion {
+    /// Whether to delete its folder too, with the documents and the copies of the sources.
+    #[serde(default)]
+    files: bool,
+}
+
 /// Delete a project
 ///
-/// With its history, for good. The files, the missions and their journals are kept.
+/// With its history, for good, and with its folder if asked. The other files, the missions
+/// and their journals are kept.
 #[utoipa::path(
     delete,
     path = "/{id}",
     tag = "projects",
     operation_id = "delete_project",
-    params(("id" = Uuid, Path, description = "Id of the project")),
+    params(("id" = Uuid, Path, description = "Id of the project"), Deletion),
     responses(
         (status = NO_CONTENT, description = "Deleted"),
         (status = NOT_FOUND, description = "Unknown project", body = ErrorBody),
@@ -117,7 +129,11 @@ async fn history(
 async fn delete(
     State(supervisor): State<Shared>,
     Path(id): Path<Uuid>,
+    Query(Deletion { files }): Query<Deletion>,
 ) -> Result<StatusCode, ApiError> {
-    blocking(supervisor, move |supervisor| supervisor.delete_project(id)).await?;
+    blocking(supervisor, move |supervisor| {
+        supervisor.delete_project(id, files)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }

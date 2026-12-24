@@ -764,6 +764,10 @@ pub struct Cap {
 pub struct Project {
     pub id: Uuid,
     pub name: String,
+    /// Where its files are in the workspace, once there are some. Null if there is no
+    /// workspace.
+    #[serde(default)]
+    pub folder: Option<String>,
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
     pub created_at: Timestamp,
     /// When something was last done in it.
@@ -771,6 +775,37 @@ pub struct Project {
     pub updated_at: Timestamp,
     /// Number of activities in its history.
     pub history_len: usize,
+}
+
+/// A folder of the workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Folder {
+    /// Empty for the workspace itself.
+    pub path: String,
+    /// The one that this folder belongs to.
+    pub project: Option<Project>,
+    /// All of them if this is the workspace itself, the latest active first.
+    pub projects: Vec<Project>,
+    /// Folders first, by name. In the workspace itself, the folder that holds those of
+    /// projects is only there if it holds something else.
+    pub entries: Vec<FolderEntry>,
+    /// How many entries are left out.
+    pub omitted: usize,
+}
+
+/// A file or a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    /// In bytes. Null for a folder.
+    pub size: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub modified_at: Timestamp,
+    /// Who created this file, even if it was deleted since. Null if no colleague did.
+    pub colleague_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

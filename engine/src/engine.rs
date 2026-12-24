@@ -174,7 +174,11 @@ pub struct Engine {
 struct Reviews {
     history: Box<dyn Fn(Uuid) -> Vec<Activity> + Send>,
     document: Box<Show>,
+    source: Box<ShowSource>,
 }
+
+/// Shows a file read for a project, as it was then.
+type ShowSource = dyn Fn(Uuid, &str) -> Result<Document, BoxError> + Send;
 
 /// Shows a file.
 type Show = dyn Fn(&str) -> Result<Document, BoxError> + Send;
@@ -297,15 +301,18 @@ impl Engine {
     }
 
     /// Lets the agent have its files [reviewed](crate::review) when it works on a
-    /// project: `history` reads all that was done in it, and `document` shows a file.
+    /// project: `history` reads all that was done in it, `document` shows a file, and
+    /// `source` one that was read for this project.
     pub fn with_reviews(
         mut self,
         history: impl Fn(Uuid) -> Vec<Activity> + Send + 'static,
         document: impl Fn(&str) -> Result<Document, BoxError> + Send + 'static,
+        source: impl Fn(Uuid, &str) -> Result<Document, BoxError> + Send + 'static,
     ) -> Self {
         self.reviews = Some(Reviews {
             history: Box::new(history),
             document: Box::new(document),
+            source: Box::new(source),
         });
         self
     }
@@ -1041,7 +1048,8 @@ impl Engine {
             skills.any(|(skill, info)| info.name == name && skill.is_read_only())
         };
         let history = (reviews.history)(project);
-        Material::gather(files, &history, is_reading, &reviews.document)
+        let source = |path: &str| (reviews.source)(project, path);
+        Material::gather(files, &history, is_reading, &reviews.document, source)
     }
 
     /// Asks a reviewer for one decision about the files of the entry `start` and

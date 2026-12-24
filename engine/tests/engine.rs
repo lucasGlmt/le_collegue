@@ -878,6 +878,7 @@ fn history_tells_what_is_done_in_a_project_only() {
             move |_| {
                 Some(OpenProject {
                     project: report.clone(),
+                    folder: None,
                     history: Vec::new(),
                     omitted: 0,
                 })
@@ -1052,6 +1053,7 @@ fn reviewed(
     ];
     let open = OpenProject {
         project,
+        folder: None,
         history: history.clone(),
         omitted: 0,
     };
@@ -1075,6 +1077,13 @@ fn reviewed(
                     text: "text".into(),
                     ..Document::default()
                 }),
+            },
+            |_, path| {
+                Ok(Document {
+                    path: path.into(),
+                    text: "text".into(),
+                    ..Document::default()
+                })
             },
         );
     engine.say(at(0), Channel::Private, "Make it").unwrap();

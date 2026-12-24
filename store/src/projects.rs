@@ -99,6 +99,7 @@ impl Store {
         history.extend(self.project_history(id, from, latest)?);
         Ok(Some(OpenProject {
             project: overview.project,
+            folder: None,
             history,
             omitted: from - 1,
         }))

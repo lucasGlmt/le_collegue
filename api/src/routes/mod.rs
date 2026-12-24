@@ -15,6 +15,7 @@ mod plugins;
 mod projects;
 mod sites;
 mod updates;
+mod workspace;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -91,6 +92,7 @@ fn private_routes() -> OpenApiRouter<Shared> {
         .nest("/v1/projects", projects::router())
         .nest("/v1/sites", sites::router())
         .nest("/v1/updates", updates::router())
+        .nest("/v1/workspace", workspace::router())
 }
 
 /// The OpenAPI description of the API.

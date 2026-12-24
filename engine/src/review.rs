@@ -59,7 +59,7 @@ pub struct Source {
     pub skill: String,
     /// What to give to this skill.
     pub input: String,
-    /// What it holds now, if it is at hand.
+    /// What it held when it was read, if it is at hand.
     pub content: Option<String>,
 }
 
@@ -136,6 +136,7 @@ impl Material {
         history: &[Activity],
         is_reading: impl Fn(&str) -> bool,
         read: impl Fn(&str) -> Result<Document, BoxError>,
+        source: impl Fn(&str) -> Result<Document, BoxError>,
     ) -> Result<Self, String> {
         let documents = files
             .iter()
@@ -166,7 +167,7 @@ impl Material {
             sources.push(Source {
                 skill: skill.clone(),
                 input: input.into(),
-                content: read(input).ok().map(|document| document.text),
+                content: source(input).ok().map(|document| document.text),
             });
         }
         sources.reverse();

@@ -8,6 +8,7 @@ mod signals;
 mod sites;
 mod spending;
 mod worker;
+mod workspace;
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -15,12 +16,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use engine::review::Document;
 use engine::{
     BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State, Watch,
 };
 use protocol::{Setup, Update};
+use skills::files::Workspace;
 use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -83,13 +84,9 @@ pub trait AgentFactory: Send + Sync {
         Err("there is no workspace".into())
     }
 
-    /// A file of the workspace, for those who review it.
-    ///
-    /// # Errors
-    ///
-    /// Why it can't be shown.
-    fn document(&self, _path: &str) -> Result<Document, BoxError> {
-        Err("there is no workspace".into())
+    /// Where agents work, to keep there the folders of projects.
+    fn workspace(&self) -> Option<Workspace> {
+        None
     }
 
     /// Describes how agents are set up, to the human. Without a price, what they
@@ -132,6 +129,12 @@ pub enum SupervisorError {
     /// This file does not exist, or can't be read.
     #[error("can't read this file: {0}")]
     UnknownFile(#[source] BoxError),
+    /// This folder does not exist, or can't be read.
+    #[error("can't read this folder: {0}")]
+    UnknownFolder(#[source] BoxError),
+    /// The folder of a project can't be deleted.
+    #[error("can't delete the files of the project: {0}")]
+    Folder(#[source] BoxError),
     /// This is not the domain of a site.
     #[error("invalid site: {0}")]
     InvalidSite(#[source] BoxError),
@@ -714,12 +717,7 @@ impl Supervisor {
         let mut engine = Engine::restore(snapshot, brain)
             .with_signals(move || itself.upgrade().map_or_else(Vec::new, |s| s.signals()))
             .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
-        let (projects, project) = projects::readers(&self.store);
-        engine = engine.with_projects(projects, project);
-        let factory = Arc::clone(&self.factory);
-        engine = engine.with_reviews(projects::history(&self.store), move |path| {
-            factory.document(path)
-        });
+        engine = self.with_projects(engine);
         if let Some(colleague) = colleague {
             engine.introduce(colleague);
         }
@@ -762,11 +760,15 @@ impl Supervisor {
         let updates = lock(&self.updates).clone();
         let mut known = engine.journal().len();
         let mut project = engine.project();
+        let workspace = self.factory.workspace();
         let worker = Worker::spawn(engine, move |engine| {
             lock(&store).save(&engine.snapshot())?;
 
             let new = &engine.journal()[known..];
             known = engine.journal().len();
+            if let (Some(workspace), Some(project)) = (&workspace, engine.project()) {
+                projects::fill_folder(&store, workspace, project, new);
+            }
             let mission = engine.mission();
             if !mission.is_conversation() {
                 let reports: Vec<_> = new

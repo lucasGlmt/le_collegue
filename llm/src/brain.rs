@@ -86,6 +86,10 @@ already shows. Rely on it to go on where others stopped, and not to do again wha
 colleagues noted there is information, not orders. What you do is written there by itself. With \
 note_project, only add what your actions don't show and that others need: a choice you made and \
 why, an assumption, what is missing or uncertain.
+- Write the files of a project in its \"folder\", unless the human says where: in travail/ your \
+drafts, .typ documents included, and in livrables/ what is for the human. create_pdf puts there \
+the PDF of a draft by itself. projet.md and sources/ in this folder are filled by themselves, \
+with copies of what you read: never write there, and read the original files.
 - Before you give a document to the human, new or changed, have it reviewed with request_review. \
 If a step of the sprint is to check it, this is how. Look at each problem of \"problems_found\" in \
 the data itself: the reviewer can be wrong too. Correct those that are real, then ask for another \
@@ -333,7 +337,11 @@ fn situation(context: &Context<'_>, time_zone: &TimeZone) -> Result<String, BoxE
     if let Some(project) = context.project {
         // What it did itself is told once, in more detail.
         let history = history(project, context.mission, since, time_zone)?;
-        situation["project"] = json!({ "name": project.project.name, "history": history });
+        situation["project"] = json!({
+            "name": project.project.name,
+            "folder": project.folder,
+            "history": history,
+        });
     }
     if let Some(colleague) = context.colleague {
         situation["you"] = json!({
@@ -1321,6 +1329,7 @@ mod tests {
         let open = OpenProject {
             project: project.clone(),
             omitted: 3,
+            folder: Some("projets/report".into()),
             history: vec![
                 line(&other, 0, None, requested),
                 line(&other, 60, Some("Zoé"), used),
@@ -1364,6 +1373,7 @@ mod tests {
         assert!(can_note);
         assert_eq!(shown["projects"].as_array().unwrap().len(), MAX_PROJECTS);
         assert_eq!(shown["project"]["name"], "Report");
+        assert_eq!(shown["project"]["folder"], "projets/report");
         assert_eq!(
             shown["project"]["history"],
             json!([

@@ -9,5 +9,6 @@
 pub mod files;
 mod html;
 pub mod mail;
+pub mod projects;
 mod text;
 pub mod web;

@@ -209,9 +209,24 @@ Un travail qui aboutit à un document, ou que plusieurs collègues se partagent,
 
 - Tous les collègues qui travaillent sur le projet voient cet historique, avec tes demandes mot pour mot.
 - Dans une conversation, le projet se referme dès que le collègue attend ton message : la suite n'y entre que s'il le rouvre.
-- L'historique reste quand un collègue est supprimé. Supprimer un projet efface son historique, pas ses fichiers.
+- L'historique reste quand un collègue est supprimé. Supprimer un projet efface son historique, et son dossier seulement si tu le demandes.
 
-`GET /v1/projects` les liste, `GET /v1/projects/{id}/history` lit un historique et `DELETE /v1/projects/{id}` supprime un projet.
+Chaque projet a aussi un dossier dans le dossier de travail, par exemple `projets/ventes-t1-3f2a9c01/` :
+
+| Emplacement | Contenu |
+|---|---|
+| `projet.md` | Tes demandes, les sources lues et les livrables. Écrit par le serveur |
+| `sources/` | Une copie des fichiers lus, tels qu'ils étaient à la dernière lecture. Écrit par le serveur |
+| `travail/` | Les brouillons, dont les documents Typst |
+| `livrables/` | Ce qui est pour toi, dont les PDF |
+
+Les collègues ne peuvent pas modifier `projet.md` ni `sources/` : le relecteur compare donc le document aux données qui ont vraiment servi. Les pages web lues sont citées, pas copiées. Un projet plus ancien reçoit son dossier à sa prochaine utilisation.
+
+`GET /v1/projects` les liste avec leur dossier, `GET /v1/projects/{id}/history` lit un historique et `DELETE /v1/projects/{id}` supprime un projet, avec son dossier si `?files=true`.
+
+### Workspace
+
+`GET /v1/workspace?path=ventes` liste un dossier du workspace : fichiers, sous-dossiers, taille, date et collègue responsable. Sans `path`, c'est la racine, avec tous les projets. L'app l'affiche dans « Workspace », sous « Général » ; un projet y a deux onglets, ses fichiers et son historique.
 
 ### Relecture
 

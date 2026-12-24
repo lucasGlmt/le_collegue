@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use api::{Action, AgentFactory, Meter, MissionView, Supervisor, SupervisorError};
 use common::{COST, Database, eventually, send_ask_complete, sleep};
+use engine::review::{Dossier, Finding, ReviewDecision};
 use engine::{
     BoxError, Brain, Channel, Context, Decision, EngineError, Event, Mission, MissionError,
     MissionStatus, News, Report, Skill, State, Watch, project::Action as ProjectAction,
 };
 use protocol::{Cap, PluginStatus, Text, Update};
+use skills::files::Workspace;
 use uuid::Uuid;
 
 /// Creates a mission and activates it.
@@ -1837,7 +1839,7 @@ fn colleagues_share_the_history_of_a_project() {
 
     let projects = supervisor.projects().unwrap();
     assert_eq!(projects.len(), 1, "it is the same: {projects:?}");
-    let id = projects[0].project.id;
+    let id = projects[0].0.project.id;
     let history = supervisor.project_history(id, 0, 100).unwrap();
     let lines: Vec<_> = history
         .iter()
@@ -1867,9 +1869,126 @@ fn colleagues_share_the_history_of_a_project() {
             .any(|update| update == Update::Project { id })
     );
 
-    supervisor.delete_project(id).unwrap();
+    supervisor.delete_project(id, false).unwrap();
     assert!(matches!(
         supervisor.project_history(id, 0, 1),
         Err(SupervisorError::UnknownProject(_))
     ));
+}
+
+/// Makes a document from a file for a project, has it reviewed, then waits. Agents work in
+/// this workspace.
+struct Office(Workspace);
+
+impl AgentFactory for Office {
+    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        #[derive(Default)]
+        struct Writer(usize);
+        impl Brain for Writer {
+            fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+                let folder = context.project.and_then(|open| open.folder.clone());
+                let folder = folder.unwrap_or_default();
+                let skill = |skill: &str, input: String| Decision::UseSkill {
+                    skill: skill.into(),
+                    input,
+                };
+                self.0 += 1;
+                Ok(match self.0 {
+                    1 => Decision::OpenProject {
+                        name: "Ventes".into(),
+                    },
+                    2 => skill("read_file", "may.csv".into()),
+                    3 => skill("create_file", format!("{folder}/travail/a.typ\nTea: 900")),
+                    4 => skill("create_pdf", format!("{folder}/travail/a.typ")),
+                    5 => Decision::RequestReview {
+                        files: vec![format!("{folder}/livrables/a.pdf")],
+                    },
+                    _ => Decision::Wait,
+                })
+            }
+
+            fn review(&mut self, dossier: &Dossier<'_>) -> Result<ReviewDecision, BoxError> {
+                assert_eq!(dossier.requests, ["Report on may"]);
+                assert_eq!(dossier.documents[0].pages.len(), 1);
+                let [source] = dossier.sources else {
+                    panic!("{:?}", dossier.sources);
+                };
+                Ok(ReviewDecision::Conclude {
+                    checks: Vec::new(),
+                    findings: vec![Finding {
+                        quote: dossier.documents[0].text.clone(),
+                        problem: "false".into(),
+                        evidence: source.content.clone().unwrap(),
+                    }],
+                })
+            }
+        }
+        Ok(Box::new(Writer::default()))
+    }
+
+    fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
+        self.0.skills(mission.colleague_id().unwrap())
+    }
+
+    fn workspace(&self) -> Option<Workspace> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn project_has_a_folder_with_its_sources_and_documents() {
+    let database = Database::new();
+    let store = database.store();
+    let root = std::env::temp_dir().join(format!("api-test-{}", Uuid::new_v4()));
+    let workspace = Workspace::open(&root).unwrap();
+    std::fs::write(root.join("may.csv"), "Tea;800").unwrap();
+    let supervisor = Supervisor::start(store, Office(workspace)).unwrap();
+
+    let view = supervisor.create_colleague("Ada", "").unwrap();
+    let id = view.conversation.overview.mission.id();
+    let say = Action::Say {
+        text: "Report on may".into(),
+        channel: Channel::Private,
+    };
+    supervisor.act(id, say).unwrap();
+    let findings = eventually(|| {
+        let journal = supervisor.journal(id, 0, 100).unwrap();
+        matches!(journal.last()?.event, Event::Idled).then_some(())?;
+        journal.into_iter().find_map(|entry| match entry.event {
+            Event::Reviewed { findings, .. } => Some(findings),
+            _ => None,
+        })
+    });
+    assert_eq!(findings[0].quote, "Tea: 900");
+    assert_eq!(findings[0].evidence, "Tea;800");
+
+    let (project, folder) = supervisor.projects().unwrap().remove(0);
+    let path = folder.unwrap();
+    let folder = root.join(&path);
+    let source = std::fs::read_to_string(folder.join("sources/may.csv")).unwrap();
+    assert_eq!(source, "Tea;800");
+    let sheet = std::fs::read_to_string(folder.join("projet.md")).unwrap();
+    assert!(sheet.starts_with("# Ventes\n\n## Demandes\n\n"), "{sheet}");
+    let rest =
+        ":\n\n> Report on may\n\n## Sources\n\n- may.csv\n\n## Livrables\n\n- livrables/a.pdf\n";
+    assert!(sheet.ends_with(rest), "{sheet}");
+
+    let ada = view.colleague.id();
+    let workspace = supervisor.folder("").unwrap();
+    assert_eq!(workspace.projects.len(), 1);
+    // Projects are not told twice.
+    let names: Vec<_> = workspace.entries.iter().map(|entry| &*entry.name).collect();
+    assert_eq!(names, ["may.csv"]);
+    let made = supervisor.folder(&format!("{path}/livrables/")).unwrap();
+    assert_eq!(made.project.unwrap().0.project.id, project.project.id);
+    assert_eq!(made.entries[0].name, "a.pdf");
+    assert_eq!(made.entries[0].owner, Some(ada));
+    assert!(made.projects.is_empty());
+    let unknown = supervisor.folder("nothing");
+    assert!(matches!(unknown, Err(SupervisorError::UnknownFolder(_))));
+
+    supervisor.delete_project(project.project.id, true).unwrap();
+    assert!(!folder.exists() && root.join("may.csv").exists());
+    drop(supervisor);
+    std::fs::remove_dir_all(root).unwrap();
 }

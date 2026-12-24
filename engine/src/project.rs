@@ -68,6 +68,8 @@ impl Project {
 pub struct OpenProject {
     /// Which one.
     pub project: Project,
+    /// Path of the folder where its files go, if there is one.
+    pub folder: Option<String>,
     /// How it started, then the end of its history.
     pub history: Vec<Activity>,
     /// How many activities are left out, after the first one.
