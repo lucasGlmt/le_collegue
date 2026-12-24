@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use engine::project::trace;
+use engine::project::{self, trace};
 use engine::{Activity, Entry, Event, Member, Mission, OpenProject, Project};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
@@ -105,6 +105,40 @@ impl Store {
         }))
     }
 
+    /// Finds the project of this name, or creates it, all at once: those who ask for the
+    /// same name at the same time get the same project.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Project`] if there is none and it can't have this name, or any error
+    /// from SQLite.
+    pub fn find_or_create_project(
+        &mut self,
+        name: &str,
+        now: SystemTime,
+    ) -> Result<Project, StoreError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let known = transaction
+            .query_row(
+                "SELECT id, name FROM projects WHERE key = ?1",
+                [project::key(name)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, name)) = known {
+            return Ok(Project {
+                id: uuid(id)?,
+                name,
+            });
+        }
+        let project = Project::new(name)?;
+        insert(&transaction, &project, now)?;
+        transaction.commit()?;
+        Ok(project)
+    }
+
     /// Deletes a project and its history, but no file. Returns whether it existed.
     ///
     /// # Errors
@@ -133,11 +167,7 @@ pub(crate) fn save(
     let traces = trace(mission, journal, from);
     for entry in journal.iter().skip(from) {
         if let Event::ProjectOpened { project } = &entry.event {
-            connection.execute(
-                "INSERT INTO projects (id, name, created_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (id) DO NOTHING",
-                params![project.id.to_string(), project.name, to_nanos(entry.at)?],
-            )?;
+            insert(connection, project, entry.at)?;
         }
     }
     if traces.is_empty() {
@@ -163,6 +193,57 @@ pub(crate) fn save(
         ])?;
     }
     Ok(())
+}
+
+/// Adds a project, unless it is known or its name is taken.
+fn insert(connection: &Connection, project: &Project, at: SystemTime) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO projects (id, name, created_at, key) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT DO NOTHING",
+        params![
+            project.id.to_string(),
+            project.name,
+            to_nanos(at)?,
+            project::key(&project.name),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Previous versions could give the same name to several projects: the first one keeps it,
+/// the others get a number.
+pub(crate) fn name_apart(connection: &mut Connection) -> Result<(), StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let unnamed: Vec<(String, String)> = transaction
+        .prepare("SELECT id, name FROM projects WHERE key IS NULL ORDER BY created_at, rowid")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, name) in unnamed {
+        let names = std::iter::once(name.clone())
+            .chain((2..).map(|number| format!("{name} {}", superscript(number))));
+        // One of them is free: there are more names than projects.
+        for name in names {
+            let changed = transaction.execute(
+                "UPDATE OR IGNORE projects SET name = ?2, key = ?3 WHERE id = ?1",
+                params![id, name, project::key(&name)],
+            )?;
+            if changed > 0 {
+                break;
+            }
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Written so, a number does not change the folder of a project, which is named after the
+/// plain letters and digits of its name.
+fn superscript(number: usize) -> String {
+    const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    let digits = number.to_string().into_bytes().into_iter();
+    digits
+        .map(|digit| DIGITS[usize::from(digit - b'0')])
+        .collect()
 }
 
 fn overview(row: &Row<'_>) -> Result<ProjectOverview, StoreError> {

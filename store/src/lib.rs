@@ -80,6 +80,9 @@ pub enum StoreError {
     /// A migration left references to missing rows, and was cancelled.
     #[error("a migration broke references between tables")]
     BrokenMigration,
+    /// A project can't be created.
+    #[error(transparent)]
+    Project(#[from] engine::ProjectError),
     /// The stored journal has entries that the saved one does not: the same
     /// mission is also being run elsewhere. Nothing was saved.
     #[error("mission {0} was changed by someone else")]
@@ -132,6 +135,7 @@ impl Store {
 
         let mut connection = Connection::open(path)?;
         migrations::run(&mut connection, path, migrations::ALL)?;
+        projects::name_apart(&mut connection)?;
         // Lets others read while we write.
         connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         connection.pragma_update(None, "foreign_keys", true)?;

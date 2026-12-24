@@ -139,6 +139,7 @@ impl Supervisor {
     pub(super) fn with_projects(&self, engine: Engine) -> Engine {
         let store = || Arc::clone(&self.store);
         let (list, open, reviewed, read) = (store(), store(), store(), store());
+        let find = store();
         let (shown, sources) = (self.factory.workspace(), self.factory.workspace());
         let has_folder = shown.is_some();
         engine
@@ -152,6 +153,7 @@ impl Supervisor {
                     project.folder = has_folder.then(|| folder(&project.project));
                     Some(project)
                 },
+                move |name| Ok(lock(&find).find_or_create_project(name, SystemTime::now())?),
             )
             .with_reviews(
                 move |id| logged(lock(&reviewed).project_history(id, 0, MAX_READ)),

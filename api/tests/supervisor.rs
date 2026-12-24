@@ -2148,6 +2148,50 @@ fn work_together(context: &Context<'_>) -> Decision {
 }
 
 #[test]
+fn colleagues_who_create_a_project_at_the_same_time_share_it() {
+    /// All decide before any project exists.
+    fn all_at_once(context: &Context<'_>) -> Decision {
+        match context.journal.last().map(|entry| &entry.event) {
+            Some(Event::HumanSaid { .. }) => {
+                assert!(context.projects.is_empty());
+                std::thread::sleep(Duration::from_millis(300));
+                let name = context.colleague.unwrap().name();
+                let name = if name == "Ada" {
+                    "ÉTÉ 2027"
+                } else {
+                    "été 2027"
+                };
+                Decision::OpenProject { name: name.into() }
+            }
+            _ => Decision::Wait,
+        }
+    }
+    let database = Database::new();
+    let supervisor = database.start(all_at_once);
+    for name in ["Ada", "Bob", "Zoé"] {
+        supervisor.create_colleague(name, "").unwrap();
+    }
+    supervisor.announce("Create it").unwrap();
+    let project = eventually(|| {
+        let mut projects = supervisor.projects().unwrap();
+        assert!(projects.len() <= 1, "{projects:?}");
+        let (project, _) = projects.pop()?;
+        // Each one is asked, then joins.
+        (project.history_len == 6).then_some(project)
+    });
+    let history = supervisor
+        .project_history(project.project.id, 0, 100)
+        .unwrap();
+    let mut authors: Vec<_> = history
+        .into_iter()
+        .filter(|line| line.action == ProjectAction::Joined)
+        .map(|line| line.author.unwrap().name)
+        .collect();
+    authors.sort();
+    assert_eq!(authors, ["Ada", "Bob", "Zoé"]);
+}
+
+#[test]
 fn colleagues_share_the_history_of_a_project() {
     let database = Database::new();
     let supervisor = database.start(work_together);

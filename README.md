@@ -223,7 +223,7 @@ Pour ajouter un skill à tous les agents, voir `api/src/factory.rs`. Pour ajoute
 
 ### Projets
 
-Un travail qui aboutit à un document, ou que plusieurs collègues se partagent, appartient à un projet. Le collègue l'ouvre lui-même, ou reprend celui qui existe déjà. Un projet a un historique : qui a fait quoi, et quand. Il est déduit des actions réelles, donc un collègue ne peut pas l'embellir : seules ses notes (`noted`) sont son avis.
+Un travail qui aboutit à un document, ou que plusieurs collègues se partagent, appartient à un projet. Le collègue l'ouvre lui-même, ou reprend celui qui existe déjà : deux projets ne peuvent pas avoir le même nom. Un projet a un historique : qui a fait quoi, et quand. Il est déduit des actions réelles, donc un collègue ne peut pas l'embellir : seules ses notes (`noted`) sont son avis.
 
 - Tous les collègues qui travaillent sur le projet voient cet historique, avec tes demandes mot pour mot.
 - Dans une conversation, le projet se referme dès que le collègue attend ton message : la suite n'y entre que s'il le rouvre.

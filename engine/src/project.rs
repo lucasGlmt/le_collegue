@@ -59,8 +59,13 @@ impl Project {
 
     /// Whether this is its name, whatever the case.
     pub fn is_named(&self, name: &str) -> bool {
-        self.name.to_lowercase() == name.trim().to_lowercase()
+        key(&self.name) == key(name)
     }
+}
+
+/// What two names have in common if they are the same one, whatever the case.
+pub fn key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 /// Finds the projects that a text refers to, as in "Go on with /Report", whatever the

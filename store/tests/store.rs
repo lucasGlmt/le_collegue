@@ -244,8 +244,50 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v10, expected);
     let v11 = check_fixture(include_str!("fixtures/v11.sql"), new_events.clone());
     assert_eq!(v11, expected);
-    let v12 = check_fixture(include_str!("fixtures/v12.sql"), new_events);
+    let v12 = check_fixture(include_str!("fixtures/v12.sql"), new_events.clone());
     assert_eq!(v12, expected);
+    let v13 = check_fixture(include_str!("fixtures/v13.sql"), new_events);
+    assert_eq!(v13, expected);
+}
+
+#[test]
+fn projects_have_different_names() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v13.sql"));
+    let names = |store: &Store| {
+        let mut projects: Vec<_> = store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .map(|it| (it.project.id.as_u128(), it.project.name))
+            .collect();
+        projects.sort();
+        projects
+    };
+    let mut store = database.open();
+    // The first one keeps its name, and nobody takes the one of another.
+    let expected = [
+        (0xf1, "Site"),
+        (0xf2, "été"),
+        (0xf3, "ÉTÉ ³"),
+        (0xf4, "Été ²"),
+        (0xf5, "Été ⁴"),
+    ]
+    .map(|(id, name)| (id, name.to_owned()));
+    assert_eq!(names(&store), expected);
+    drop(store);
+    store = database.open();
+    assert_eq!(names(&store), expected);
+
+    let mut find = |name: &str| store.find_or_create_project(name, at(9, 0));
+    assert_eq!(find(" ÉTÉ ").unwrap().id, Uuid::from_u128(0xf2));
+    let menu = find("Menu").unwrap();
+    assert_eq!(find("menu").unwrap(), menu);
+    assert!(matches!(find(" "), Err(StoreError::Project(_))));
+    // Its name is free again.
+    assert!(store.delete_project(menu.id).unwrap());
+    let other = store.find_or_create_project("Menu", at(9, 0)).unwrap();
+    assert_ne!(other.id, menu.id);
 }
 
 #[test]

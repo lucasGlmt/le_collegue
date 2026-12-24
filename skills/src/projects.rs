@@ -189,6 +189,14 @@ mod tests {
         assert!(named(&"long ".repeat(16)).len() < 60);
         let (one, other) = (Project::new("a").unwrap(), Project::new("A").unwrap());
         assert_ne!(folder(&one), folder(&other));
+
+        // The number that tells apart those that had the same name leaves it as it was.
+        for name in ["Été !".to_owned(), "long ".repeat(15), "日本".to_owned()] {
+            let mut project = Project::new(&name).unwrap();
+            let before = folder(&project);
+            project.name.push_str(" ²");
+            assert_eq!(folder(&project), before);
+        }
     }
 
     #[test]

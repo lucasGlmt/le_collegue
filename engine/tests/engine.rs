@@ -833,6 +833,14 @@ fn open(name: &str) -> Decision {
     Decision::OpenProject { name: name.into() }
 }
 
+/// Finds one of these projects, or creates it.
+fn find_among(known: Vec<Project>) -> impl Fn(&str) -> Result<Project, BoxError> {
+    move |name| {
+        let known = known.iter().find(|project| project.is_named(name));
+        Ok(known.map_or_else(|| Project::new(name), |known| Ok(known.clone()))?)
+    }
+}
+
 /// What is written in the history of the projects, without their ids.
 fn history(engine: &Engine) -> Vec<Action> {
     let traces = project::trace(engine.mission(), engine.journal(), 0);
@@ -854,7 +862,7 @@ fn used(input: &str) -> Action {
 fn history_tells_what_is_done_in_a_project_only() {
     let mission = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
     let report = Project::new("Report").unwrap();
-    let listed = report.clone();
+    let (listed, known) = (report.clone(), report.clone());
     let script = [
         use_skill("safe", "before"),
         open("Report"),
@@ -885,6 +893,7 @@ fn history_tells_what_is_done_in_a_project_only() {
                     omitted: 0,
                 })
             },
+            find_among(vec![known]),
         );
     let mut say = |text: &str| {
         engine.say(at(0), Channel::Private, text).unwrap();
@@ -948,7 +957,7 @@ fn the_project_that_the_human_refers_to_is_opened() {
     let ids = projects.each_ref().map(|project| project.id);
     let mut engine = Engine::new(mission, Script([Decision::Wait].into()))
         .unwrap()
-        .with_projects(move || projects.to_vec(), |_| None);
+        .with_projects(move || projects.to_vec(), |_| None, find_among(Vec::new()));
     let mut say = |text: &str| {
         engine.say(at(0), Channel::Private, text).unwrap();
         engine.project()
@@ -966,9 +975,9 @@ fn the_project_that_the_human_refers_to_is_opened() {
 #[test]
 fn known_projects_are_joined_whatever_the_case() {
     let known = Project::new("Report").unwrap();
-    let listed = known.clone();
     let mut engine = engine([open(" report "), open("Other")])
-        .with_projects(move || vec![listed.clone()], |_| None);
+        // Not listed: it was created meanwhile.
+        .with_projects(Vec::new, |_| None, find_among(vec![known.clone()]));
     engine.tick(at(0));
     let opened: Vec<_> = engine
         .journal()
@@ -1114,7 +1123,11 @@ fn reviewed(
         .unwrap()
         .with_skill(Look)
         .unwrap()
-        .with_projects(Vec::new, move |_| Some(open.clone()))
+        .with_projects(
+            Vec::new,
+            move |_| Some(open.clone()),
+            find_among(Vec::new()),
+        )
         .with_reviews(
             move |_| history.clone(),
             |path| match path {

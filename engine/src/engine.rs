@@ -104,6 +104,8 @@ pub enum State {
     Inactive(MissionStatus),
 }
 
+type FindProject = dyn Fn(&str) -> Result<Project, BoxError> + Send;
+
 /// Runs one mission: wakes up, asks the [`Brain`] what to do, applies it, logs
 /// it, and goes back to sleep.
 ///
@@ -151,6 +153,8 @@ pub struct Engine {
     projects: Box<dyn Fn() -> Vec<Project> + Send>,
     /// Reads a project, unless it was deleted.
     project: Box<dyn Fn(Uuid) -> Option<OpenProject> + Send>,
+    /// Finds a project by name, or creates it.
+    find_project: Box<FindProject>,
     /// What reviewers need, if there can be any.
     reviews: Option<Reviews>,
     /// What the current reviewer looks at. Read again after a restart.
@@ -224,6 +228,7 @@ impl Engine {
             signals: Box::new(|_| Vec::new()),
             projects: Box::new(Vec::new),
             project: Box::new(|_| None),
+            find_project: Box::new(|name| Ok(Project::new(name)?)),
             reviews: None,
             material: None,
             budget: Box::new(|_, _| None),
@@ -323,15 +328,19 @@ impl Engine {
 
     /// Lets the agent work on projects with others: `projects` lists them, the latest
     /// active first, and `project` reads one with its history, before each decision.
+    /// `find` finds the one that [has a name](Project::is_named), or creates it: others may
+    /// do the same meanwhile, and must get the same one.
     ///
     /// The caller must save what agents do in them: see [`project::trace`].
     pub fn with_projects(
         mut self,
         projects: impl Fn() -> Vec<Project> + Send + 'static,
         project: impl Fn(Uuid) -> Option<OpenProject> + Send + 'static,
+        find: impl Fn(&str) -> Result<Project, BoxError> + Send + 'static,
     ) -> Self {
         self.projects = Box::new(projects);
         self.project = Box::new(project);
+        self.find_project = Box::new(find);
         self
     }
 
@@ -1040,13 +1049,11 @@ impl Engine {
                     self.brain_failed(now, &error);
                 }
             }
-            Ok(Decision::OpenProject { name }) => {
-                let known = projects.into_iter().find(|project| project.is_named(&name));
-                match known.map_or_else(|| Project::new(&name), Ok) {
-                    Ok(project) => self.log(now, Event::ProjectOpened { project }),
-                    Err(error) => self.brain_failed(now, &error),
-                }
-            }
+            // Not among `projects`: others may have created it while the brain was thinking.
+            Ok(Decision::OpenProject { name }) => match (self.find_project)(&name) {
+                Ok(project) => self.log(now, Event::ProjectOpened { project }),
+                Err(error) => self.brain_failed(now, &*error),
+            },
             Ok(Decision::NoteProject { text }) => {
                 let checked = match text.trim() {
                     "" => Err(ProjectError::BlankNote),
