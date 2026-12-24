@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use plugins::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Telegram};
+use plugins::{
+    Approval, Host, Incoming, Manifest, Messenger, Outcome, Outgoing, Plugin, Problem, Telegram,
+};
 use protocol::{
     AccountDetails, Action, Author, Channel, Event, MAX_ACCOUNT_NAME, MissionStatus, NewAccount,
     PluginStatus, State, Text, ToolAccess, ToolChoice, Update,
@@ -103,6 +105,14 @@ impl Messenger for FakeTelegram {
     }
 
     fn send(&self, _: &dyn Host, _: &Outgoing<'_>) -> Result<(), Problem> {
+        Ok(())
+    }
+
+    fn ask(&self, _: &dyn Host, _: &Approval<'_>) -> Result<String, Problem> {
+        Ok(String::new())
+    }
+
+    fn settle(&self, _: &dyn Host, _: &str, _: Outcome) -> Result<(), Problem> {
         Ok(())
     }
 

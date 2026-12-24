@@ -6,6 +6,9 @@
 //! from the app. The same goes for those who got what the human wrote in the general
 //! channel with a plugin: they may answer in private.
 //!
+//! What needs an approval is asked there too, whoever asks. The first reply counts, from
+//! there or from the app.
+//!
 //! Other plugins give tools to colleagues, who only see them once they are set up.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -15,13 +18,14 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use ::plugins::{
-    Answer, Body, File, Host, Incoming, MailRequest, MailTrouble, Manifest, Messenger, Network,
-    Outgoing, Plugin, Problem, Reply, Request, Signal, Tool,
+    Answer, Approval, Body, File, Host, Incoming, MailRequest, MailTrouble, Manifest, Messenger,
+    Network, Outcome, Outgoing, Plugin, Problem, Reply, Request, Signal, Tool,
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
 use protocol::{
     AccountDetails, AccountTool, NewAccount, PluginSetting, PluginStatus, Text, ToolAccess, Update,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use skills::mail::{Account as MailAccount, Mail, Trouble};
 use store::{Account, Store};
@@ -68,16 +72,12 @@ fn refused() -> Text {
         .with("fr", "Message non distribué : il est peut-être trop long.")
 }
 
-/// Told to them when a colleague that they write to from there is stuck.
-fn needs_approval(author: &str) -> Text {
-    Text::untranslated(format!("{author} needs your approval in the app.")).with(
-        "fr",
-        format!("{author} a besoin de votre accord dans l'app."),
-    )
-}
-
 /// Where the tools chosen by the human are kept.
 const CHOICE: &str = "tool-access";
+/// Where the approvals that were asked and have no reply yet are kept.
+const ASKED: &str = "asked";
+/// How many characters of the objective of a mission name it.
+const MAX_OBJECTIVE: usize = 50;
 /// How long names of tools can be for models.
 const MAX_TOOL_NAME: usize = 64;
 /// How many characters of the description of a tool are shown to the human.
@@ -563,10 +563,38 @@ struct Followed {
     is_unanswered: bool,
 }
 
-/// Something to send from a conversation.
-enum News {
-    Said(String),
-    NeedsApproval,
+/// An approval that was asked with a plugin.
+#[derive(Serialize, Deserialize)]
+struct Asked {
+    /// Position of the request in the journal of the mission.
+    request: usize,
+    /// Identifies the message for the plugin.
+    message: String,
+}
+
+/// Those without a reply yet, by mission.
+type AllAsked = BTreeMap<Uuid, Asked>;
+
+/// An approval that a mission waits for.
+struct Pending {
+    request: usize,
+    colleague: Uuid,
+    author: String,
+    skill: String,
+    account: Option<String>,
+    /// The mission that it would change, in a few words.
+    mission: Option<String>,
+    text: String,
+}
+
+/// Identifies a request among those of all missions.
+fn approval_id(mission: Uuid, request: usize) -> String {
+    format!("{}-{request}", mission.simple())
+}
+
+fn read_approval_id(id: &str) -> Option<(Uuid, usize)> {
+    let (mission, request) = id.split_once('-')?;
+    Some((mission.parse().ok()?, request.parse().ok()?))
 }
 
 /// What a private message is about, given back by plugins with the replies to it: the
@@ -697,13 +725,24 @@ impl Runner {
 
     fn receive_once(&self, messenger: &dyn Messenger) -> Result<(), Problem> {
         self.set_status(messenger.status(&self.host)?);
-        for Incoming { text, thread } in messenger.receive(&self.host)? {
+        for incoming in messenger.receive(&self.host)? {
             let Some(supervisor) = self.supervisor.upgrade() else {
                 return Ok(());
             };
             if self.is_stopped() {
                 return Ok(());
             }
+            let (text, thread) = match incoming {
+                Incoming::Message { text, thread } => (text, thread),
+                Incoming::Approved { id } => {
+                    self.decide(supervisor, &id, |request| Action::Approve { request })?;
+                    continue;
+                }
+                Incoming::Denied { id, reason } => {
+                    self.decide(supervisor, &id, |request| Action::Deny { request, reason })?;
+                    continue;
+                }
+            };
             let is_heard = match &thread {
                 Some(thread) => self.hear_in_private(&supervisor, thread, &text),
                 None => self.hear_in_general(&supervisor, &text),
@@ -742,10 +781,135 @@ impl Runner {
         Ok(!heard?.is_empty())
     }
 
+    /// Replies to a request for approval, if it still waits for that, and follows what
+    /// comes out of it. What became of the request is shown by [`review`](Self::review).
+    fn decide(
+        &self,
+        supervisor: Arc<Supervisor>,
+        id: &str,
+        action: impl FnOnce(usize) -> Action,
+    ) -> Result<(), SupervisorError> {
+        let Some((mission, request)) = read_approval_id(id) else {
+            return Ok(());
+        };
+        let view = match supervisor.mission(mission) {
+            Ok(view) => view,
+            Err(SupervisorError::UnknownMission(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if view.pending_request() != Some(request) {
+            return Ok(());
+        }
+        if let Some(colleague) = view.overview.mission.colleague_id() {
+            let colleague = supervisor.colleague(colleague)?;
+            // Before replying: the outcome may come at once.
+            self.followed(&colleague, |followed| {
+                if colleague.conversation.overview.mission.id() == mission {
+                    followed.is_unanswered = true;
+                } else {
+                    followed.asked.insert(mission);
+                }
+            });
+        }
+        let action = action(request);
+        // What is approved is done at once, which may be long: others must be heard.
+        thread::spawn(move || {
+            if let Err(error) = supervisor.act(mission, action) {
+                tracing::info!(%mission, %error, "a reply to a request came too late");
+            }
+        });
+        Ok(())
+    }
+
+    /// Asks for the approval that a mission waits for, and shows what became of the one
+    /// that it waited for before.
+    fn review(&self, messenger: &dyn Messenger, mission: Uuid, asked: &mut AllAsked) {
+        // Not kept while sending.
+        let state = self.supervisor.upgrade().map(|supervisor| {
+            let pending = supervisor.pending_approval(mission)?;
+            let known = asked.get(&mission).map(|known| known.request);
+            let outcome = match known {
+                Some(known) if pending.as_ref().map(|it| it.request) != Some(known) => {
+                    Some(supervisor.outcome(mission, known)?)
+                }
+                _ => None,
+            };
+            Ok::<_, SupervisorError>((pending, outcome))
+        });
+        let (pending, outcome) = match state {
+            Some(Ok(state)) => state,
+            Some(Err(error)) => {
+                tracing::error!(%mission, %error, "can't read what a mission waits for");
+                return;
+            }
+            None => return,
+        };
+        if let Some(outcome) = outcome
+            && let Some(known) = asked.remove(&mission)
+        {
+            self.insist(|| messenger.settle(&self.host, &known.message, outcome));
+            self.keep(asked);
+        }
+        let Some(pending) = pending.filter(|_| !asked.contains_key(&mission)) else {
+            return;
+        };
+        // Otherwise, this is looked at again once it works.
+        if !matches!(*lock(&self.status), PluginStatus::On { .. }) {
+            return;
+        }
+        let approval = Approval {
+            id: &approval_id(mission, pending.request),
+            author: &pending.author,
+            skill: &pending.skill,
+            account: pending.account.as_deref(),
+            mission: pending.mission.as_deref(),
+            text: &pending.text,
+            thread: &thread(pending.colleague, None),
+        };
+        if let Some(message) = self.insist(|| messenger.ask(&self.host, &approval)) {
+            let request = pending.request;
+            asked.insert(mission, Asked { request, message });
+            self.keep(asked);
+        }
+    }
+
+    /// Same as [`review`](Self::review), for all missions.
+    fn review_all(&self, messenger: &dyn Messenger, asked: &mut AllAsked) {
+        let waiting = self.supervisor.upgrade().map(|it| it.store().missions());
+        let mut missions: Vec<_> = asked.keys().copied().collect();
+        match waiting {
+            Some(Ok(all)) => {
+                let waiting = all.iter().filter(|it| it.pending_request.is_some());
+                missions.extend(waiting.map(|it| it.mission.id()));
+            }
+            Some(Err(error)) => tracing::error!(%error, "can't read what missions wait for"),
+            None => return,
+        }
+        for mission in missions {
+            self.review(messenger, mission, asked);
+        }
+    }
+
+    /// Remembers what was asked, not to do it again after a restart.
+    fn keep(&self, asked: &AllAsked) {
+        let kept = serde_json::to_string(asked).map_err(Problem::from);
+        if let Err(error) = kept.and_then(|kept| self.host.save(ASKED, &kept)) {
+            tracing::warn!(%error, "can't remember which approvals were asked");
+        }
+    }
+
     /// Follows a conversation, where the human is about to write this.
     fn follow(&self, view: &ColleagueView, written: &str) {
+        self.followed(view, |followed| {
+            followed.written.push_back(written.to_owned());
+        });
+    }
+
+    /// Follows a conversation from now on, if it is not yet, and changes what is known.
+    fn followed(&self, view: &ColleagueView, change: impl FnOnce(&mut Followed)) {
         let overview = &view.conversation.overview;
-        lock(&self.followed)
+        let mut followed = lock(&self.followed);
+        let followed = followed
             .entry(overview.mission.id())
             .or_insert_with(|| Followed {
                 colleague: view.colleague.id(),
@@ -754,9 +918,8 @@ impl Runner {
                 written: VecDeque::new(),
                 asked: HashSet::new(),
                 is_unanswered: false,
-            })
-            .written
-            .push_back(written.to_owned());
+            });
+        change(followed);
     }
 
     /// Writes to a colleague in private, and follows the conversation from there.
@@ -804,28 +967,20 @@ impl Runner {
     fn relay(&self, messenger: &dyn Messenger, conversation: Uuid) {
         while let Some((colleague, author, news)) = self.news(conversation) {
             let thread = thread(colleague, None);
-            for news in news {
-                self.insist(|| match &news {
-                    News::Said(text) => {
-                        let message = Outgoing {
-                            author: &author,
-                            text,
-                            thread: Some(&thread),
-                        };
-                        messenger.send(&self.host, &message)
-                    }
-                    News::NeedsApproval => {
-                        let text = needs_approval(&author);
-                        messenger.tell(&self.host, &text, Some(&thread))
-                    }
-                });
+            for text in news {
+                let message = Outgoing {
+                    author: &author,
+                    text: &text,
+                    thread: Some(&thread),
+                };
+                self.insist(|| messenger.send(&self.host, &message));
             }
         }
     }
 
     /// The colleague of a conversation, its name, and what is new there. `None` once
     /// there is nothing more.
-    fn news(&self, conversation: Uuid) -> Option<(Uuid, String, Vec<News>)> {
+    fn news(&self, conversation: Uuid) -> Option<(Uuid, String, Vec<String>)> {
         let mut followed = lock(&self.followed);
         let known = followed.get_mut(&conversation)?;
         let supervisor = self.supervisor.upgrade()?;
@@ -858,8 +1013,7 @@ impl Runner {
                     text,
                     channel: Channel::Private,
                 }
-                | Event::HumanAsked { question: text } => news.push(News::Said(text)),
-                Event::ApprovalRequested { .. } => news.push(News::NeedsApproval),
+                | Event::HumanAsked { question: text } => news.push(text),
                 Event::SkillSucceeded { skill, input, .. } if skill == missions::RUN => {
                     let mission = input.lines().next().unwrap_or_default();
                     known.asked.extend(mission.trim().parse::<Uuid>());
@@ -872,14 +1026,13 @@ impl Runner {
                         Report::Said { text }
                         | Report::Asked { question: text }
                         | Report::Completed { summary: text } => text,
-                        Report::NeedsApproval { .. } => {
-                            news.push(News::NeedsApproval);
-                            continue;
-                        }
-                        Report::OutOfBudget { .. } | Report::Sprint { .. } => continue,
+                        // Approvals are asked apart.
+                        Report::NeedsApproval { .. }
+                        | Report::OutOfBudget { .. }
+                        | Report::Sprint { .. } => continue,
                     };
                     known.asked.remove(&mission);
-                    news.push(News::Said(answer));
+                    news.push(answer);
                 }
                 Event::HumanSaid { text, .. } => {
                     if known.written.front() != Some(&text) {
@@ -937,20 +1090,31 @@ impl Runner {
         // By time and author: a message may be older than one already sent, if its
         // author was slower.
         let mut seen = HashSet::new();
+        let kept = self.host.load(ASKED).ok().flatten();
+        let mut asked: AllAsked = kept
+            .and_then(|kept| serde_json::from_str(&kept).ok())
+            .unwrap_or_default();
         loop {
             match updates.blocking_recv() {
                 Ok(_) if self.is_stopped() => return,
                 Ok(Update::General) => {}
                 Ok(Update::Mission { id }) => {
                     self.relay(messenger, id);
+                    self.review(messenger, id, &mut asked);
                     continue;
                 }
-                Ok(Update::Everything | Update::Project { .. }) => continue,
+                // Among others, the plugin may work again.
+                Ok(Update::Everything) => {
+                    self.review_all(messenger, &mut asked);
+                    continue;
+                }
+                Ok(Update::Project { .. }) => continue,
                 Err(RecvError::Lagged(_)) => {
                     let followed: Vec<_> = lock(&self.followed).keys().copied().collect();
                     followed
                         .into_iter()
                         .for_each(|id| self.relay(messenger, id));
+                    self.review_all(messenger, &mut asked);
                 }
                 Err(RecvError::Closed) => return,
             }
@@ -983,18 +1147,19 @@ impl Runner {
         }
     }
 
-    /// Tries to send something until it works.
-    fn insist(&self, send: impl Fn() -> Result<(), Problem>) {
+    /// Tries to send something until it works. `None` if the plugin was stopped before.
+    fn insist<T>(&self, send: impl Fn() -> Result<T, Problem>) -> Option<T> {
         let mut pause = MIN_PAUSE;
         while !self.is_stopped() {
             match send() {
-                Ok(()) => return,
+                Ok(sent) => return Some(sent),
                 Err(error) => {
                     self.failed(&error);
                     self.pause(&mut pause, MAX_PAUSE);
                 }
             }
         }
+        None
     }
 
     fn failed(&self, error: &Problem) {
@@ -1030,6 +1195,66 @@ impl Runner {
 }
 
 impl Supervisor {
+    /// The approval that a mission waits for, if it does.
+    fn pending_approval(&self, mission: Uuid) -> Result<Option<Pending>, SupervisorError> {
+        let Some(overview) = self.store().mission(mission)? else {
+            return Ok(None);
+        };
+        let (State::AwaitingApproval { skill, input }, Some(request), Some(colleague)) = (
+            overview.state,
+            overview.pending_request,
+            overview.mission.colleague_id(),
+        ) else {
+            return Ok(None);
+        };
+        let author = self.find_colleague(colleague)?.name().to_owned();
+        let input = input.trim();
+        let (id, rest) = input.split_once('\n').unwrap_or((input, ""));
+        let changed = match (missions::changes(&skill), id.trim().parse()) {
+            (true, Ok(id)) => self.store().mission(id)?,
+            _ => None,
+        };
+        let changed = changed.map(|overview| overview.mission.objective().to_owned());
+        // As in the app.
+        let text = match &changed {
+            Some(_) if skill == "change_mission" => rest.trim().to_owned(),
+            Some(objective) => objective.clone(),
+            None => input.to_owned(),
+        };
+        let (skill, account) = match skill.rsplit_once(SEPARATOR) {
+            Some((skill, account)) => (skill.to_owned(), Some(account.replace('_', " "))),
+            None => (skill, None),
+        };
+        Ok(Some(Pending {
+            request,
+            colleague,
+            author,
+            skill,
+            account,
+            mission: changed.map(|objective| {
+                let line = objective.lines().next().unwrap_or_default();
+                match line.char_indices().nth(MAX_OBJECTIVE) {
+                    Some((end, _)) => format!("{}…", line[..end].trim_end()),
+                    None => line.to_owned(),
+                }
+            }),
+            text,
+        }))
+    }
+
+    /// What became of a request for approval that a mission does not wait for anymore.
+    fn outcome(&self, mission: Uuid, request: usize) -> Result<Outcome, SupervisorError> {
+        // Notes may be written before the reply.
+        let entries = self.store().journal(mission, request + 1, PAGE)?;
+        let outcome = entries.iter().find_map(|entry| match entry.event {
+            Event::ApprovalGranted { .. } => Some(Outcome::Approved),
+            Event::ApprovalDenied { .. } => Some(Outcome::Denied),
+            Event::ApprovalRequested { .. } => Some(Outcome::Outdated),
+            _ => None,
+        });
+        Ok(outcome.unwrap_or(Outcome::Outdated))
+    }
+
     /// The messages of colleagues that are not in `seen`, with the name of their
     /// author, oldest first. They are added to it.
     fn new_messages(

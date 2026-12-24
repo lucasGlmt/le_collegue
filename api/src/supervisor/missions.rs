@@ -167,6 +167,12 @@ impl OwnMissions {
     }
 }
 
+/// Whether a skill changes the mission whose id is the first line of its input, and needs
+/// an approval.
+pub(super) fn changes(skill: &str) -> bool {
+    ["change_mission", "resume_mission", "cancel_mission"].contains(&skill)
+}
+
 /// The name of [`RunMission`]. The first line of its input is the id of the mission.
 pub(super) const RUN: &str = "run_mission";
 

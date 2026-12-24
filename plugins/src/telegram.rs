@@ -3,7 +3,8 @@
 //! Anyone can write to a bot. This one only listens to the conversation where the
 //! human sent a secret code, by opening a link that only the app shows.
 //!
-//! Private messages of colleagues come there too: replying to one is also private.
+//! Private messages of colleagues come there too: replying to one is also private. What
+//! needs an approval comes with buttons to reply.
 
 use std::cmp::Ordering;
 
@@ -16,7 +17,8 @@ use uuid::Uuid;
 use crate::i18n::{problem, text};
 use crate::rich::Rich;
 use crate::{
-    Answer, File, Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Setting,
+    Answer, Approval, File, Host, Incoming, Manifest, Messenger, Outcome, Outgoing, Plugin,
+    Problem, Setting,
 };
 
 /// How long Telegram waits for messages before answering, in seconds.
@@ -29,6 +31,12 @@ const MAX_CAPTION: usize = 1024;
 
 /// How many of the last messages can be replied to in private.
 const THREADS: i64 = 500;
+
+/// What the buttons send: one of these, then the id of the approval.
+const APPROVE: &str = "yes ";
+const DENY: &str = "no ";
+/// What the button that only tells the outcome sends.
+const NOTHING: &str = "-";
 
 /// Name of the bot.
 const BOT: &str = "bot";
@@ -54,6 +62,22 @@ struct Bot {
 struct Update {
     update_id: i64,
     message: Option<Message>,
+    callback_query: Option<Press>,
+}
+
+/// Someone pressed a button.
+#[derive(Deserialize)]
+struct Press {
+    id: String,
+    from: Presser,
+    /// The one that has the button.
+    message: Option<Message>,
+    data: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Presser {
+    id: i64,
 }
 
 #[derive(Deserialize)]
@@ -264,6 +288,55 @@ fn linked_chat(host: &dyn Host) -> Result<Option<i64>, Problem> {
     Ok(host.load(CHAT)?.map(|chat| chat.parse()).transpose()?)
 }
 
+fn button(text: &Text, language: &str, data: &str) -> Value {
+    json!({ "text": text.get(language), "callback_data": data })
+}
+
+/// The title of an approval.
+fn title(approval: &Approval<'_>) -> Text {
+    let Approval { author, skill, .. } = *approval;
+    let mission = approval.mission.unwrap_or_default();
+    // What is said about a mission needs its name.
+    let changes = ["change_mission", "resume_mission", "cancel_mission"];
+    let is_unnamed = changes.contains(&skill) && mission.is_empty();
+    let kind = if is_unnamed { "other" } else { skill };
+    text!(
+        "telegram-approval",
+        kind = kind,
+        author = author,
+        skill = skill,
+        mission = mission
+    )
+}
+
+/// Understands which button was pressed, if this was by the human.
+fn pressed(host: &dyn Host, press: Press, chat: i64) -> Result<Option<Incoming>, Problem> {
+    let is_theirs = press.from.id == chat
+        && press
+            .message
+            .is_some_and(|it| it.chat.kind == "private" && it.chat.id == chat);
+    if !is_theirs {
+        return Ok(None);
+    }
+    let data = press.data.unwrap_or_default();
+    let language = language(host)?;
+    let incoming = if let Some(id) = data.strip_prefix(APPROVE) {
+        Some(Incoming::Approved { id: id.into() })
+    } else {
+        data.strip_prefix(DENY).map(|id| Incoming::Denied {
+            id: id.into(),
+            reason: text!("telegram-deny-reason").get(&language).to_owned(),
+        })
+    };
+    let mut answer = json!({ "callback_query_id": press.id });
+    if incoming.is_some() {
+        answer["text"] = text!("telegram-pressed").get(&language).into();
+    }
+    // It only stops the button from waiting: the reply must not be lost for that.
+    let _ = ask(host, "answerCallbackQuery", &answer);
+    Ok(incoming)
+}
+
 impl Plugin for Telegram {
     fn manifest(&self) -> Manifest {
         Manifest {
@@ -337,7 +410,7 @@ impl Messenger for Telegram {
         let wanted = json!({
             "offset": offset,
             "timeout": WAIT,
-            "allowed_updates": ["message"],
+            "allowed_updates": ["message", "callback_query"],
         });
         let updates: Vec<Update> = serde_json::from_value(call(host, "getUpdates", &wanted)?)?;
 
@@ -347,6 +420,10 @@ impl Messenger for Telegram {
         for update in updates {
             // Before anything else, not to fail on the same one again and again.
             host.save(OFFSET, &(update.update_id + 1).to_string())?;
+            if let (Some(press), Some(chat)) = (update.callback_query, linked) {
+                messages.extend(pressed(host, press, chat)?);
+                continue;
+            }
             let Some(message) = update.message else {
                 continue;
             };
@@ -382,7 +459,7 @@ impl Messenger for Telegram {
                 Some(Ok(Thread::General)) | None => None,
                 Some(Err(error)) => return Err(error),
             };
-            messages.push(Incoming {
+            messages.push(Incoming::Message {
                 text: text.to_owned(),
                 thread,
             });
@@ -443,6 +520,76 @@ impl Messenger for Telegram {
         Ok(())
     }
 
+    fn ask(&self, host: &dyn Host, approval: &Approval<'_>) -> Result<String, Problem> {
+        let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
+        let language = language(host)?;
+        let mut title = title(approval).get(&language).to_owned();
+        if let Some(account) = approval.account {
+            let whole = text!("telegram-account", account = account, text = title.as_str());
+            title = whole.get(&language).to_owned();
+        }
+        let mut text = format!("{title}\n\n{}", approval.text);
+        let mut can_reply = true;
+        if text.encode_utf16().count() > MAX_LEN {
+            let name = text!("telegram-approval-file");
+            let file = File {
+                field: "document",
+                name: name.get(&language),
+                kind: "text/plain",
+                content: approval.text.into(),
+            };
+            let thread = Some(approval.thread);
+            // Never approved without being read.
+            can_reply = upload(host, chat, "sendDocument", &file, "", thread)?;
+            let note = match can_reply {
+                true => text!("telegram-approval-attached"),
+                false => text!("telegram-approval-too-long"),
+            };
+            text = format!("{title}\n\n{}", note.get(&language));
+        }
+        let mut body = json!({
+            "chat_id": chat,
+            "text": text,
+            // Telegram would read a page that is not approved yet.
+            "link_preview_options": { "is_disabled": true },
+        });
+        if can_reply {
+            let button =
+                |text: &Text, kind| button(text, &language, &format!("{kind}{}", approval.id));
+            body["reply_markup"] = json!({ "inline_keyboard": [[
+                button(&text!("telegram-approve"), APPROVE),
+                button(&text!("telegram-deny"), DENY),
+            ]] });
+        }
+        let sent = call(host, "sendMessage", &body)?;
+        let id = Replied::deserialize(&sent)?.message_id;
+        remember(host, sent, Some(approval.thread))?;
+        Ok(id.to_string())
+    }
+
+    fn settle(&self, host: &dyn Host, message: &str, outcome: Outcome) -> Result<(), Problem> {
+        let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
+        let text = match outcome {
+            Outcome::Approved => text!("telegram-approved"),
+            Outcome::Denied => text!("telegram-denied"),
+            Outcome::Outdated => text!("telegram-outdated"),
+        };
+        let message: i64 = message.parse()?;
+        let body = json!({
+            "chat_id": chat,
+            "message_id": message,
+            "reply_markup": {
+                "inline_keyboard": [[button(&text, &language(host)?, NOTHING)]],
+            },
+        });
+        let answer = ask(host, "editMessageReplyMarkup", &body)?;
+        // Deleted, or already done.
+        if answer.status == 400 {
+            return Ok(());
+        }
+        read(answer).map(|_| ())
+    }
+
     fn tell(&self, host: &dyn Host, text: &Text, thread: Option<&str>) -> Result<(), Problem> {
         let chat = linked_chat(host)?.ok_or_else(|| problem!("telegram-error-not-linked"))?;
         tell(host, chat, text, thread)
@@ -475,6 +622,11 @@ mod tests {
         refuses: bool,
         refuses_style: bool,
         refuses_images: bool,
+        refuses_files: bool,
+        /// The approvals, as they are sent then changed.
+        asked: RefCell<Vec<Value>>,
+        /// What pressing a button shows.
+        shown: RefCell<Vec<Value>>,
     }
 
     impl Host for Fake {
@@ -510,6 +662,24 @@ mod tests {
                         body: json!({ "ok": false, "description": "Bad Request" }),
                     });
                 }
+                "sendMessage" if !body["link_preview_options"].is_null() => {
+                    self.asked.borrow_mut().push(body.clone());
+                    json!({ "message_id": self.next_message() })
+                }
+                "editMessageReplyMarkup" => {
+                    if body["message_id"] == 404 {
+                        return Ok(Answer {
+                            status: 400,
+                            body: json!({ "ok": false, "description": "message to edit not found" }),
+                        });
+                    }
+                    self.asked.borrow_mut().push(body.clone());
+                    json!(true)
+                }
+                "answerCallbackQuery" => {
+                    self.shown.borrow_mut().push(body["text"].clone());
+                    return Err(Problem(Text::untranslated("too late")));
+                }
                 "sendMessage" => {
                     self.entities.borrow_mut().push(body["entities"].clone());
                     let text = body["text"].as_str().unwrap().to_owned();
@@ -539,6 +709,12 @@ mod tests {
             fields: &[(&str, &str)],
             file: &File<'_>,
         ) -> Result<Answer, Problem> {
+            if file.field == "document" && self.refuses_files {
+                return Ok(Answer {
+                    status: 413,
+                    body: json!({ "ok": false, "description": "Too large" }),
+                });
+            }
             if file.field == "document" {
                 assert_eq!(url, "https://api.telegram.org/bot{token}/sendDocument");
                 let text = format!("[{}] {}", file.name, fields[1].1);
@@ -590,6 +766,20 @@ mod tests {
                 json!({ "message_id": message, "chat": { "id": 7 } });
         }
 
+        fn press(&self, chat: i64, from: i64, data: &str) {
+            let id = self.last.get() + 1;
+            self.last.set(id);
+            self.updates.borrow_mut().push_back(json!({
+                "update_id": id,
+                "callback_query": {
+                    "id": "1",
+                    "from": { "id": from },
+                    "message": { "chat": { "id": chat, "type": "private" } },
+                    "data": data,
+                },
+            }));
+        }
+
         fn write(&self, chat: i64, kind: &str, text: &str) {
             let mut updates = self.updates.borrow_mut();
             let id = self.last.get() + 1;
@@ -620,7 +810,7 @@ mod tests {
     }
 
     fn general(text: &str) -> Incoming {
-        Incoming {
+        Incoming::Message {
             text: text.into(),
             thread: None,
         }
@@ -640,7 +830,7 @@ mod tests {
         host.reply(private, "Yes?");
         host.reply(public, "Hi");
         host.write(7, "private", "Anyone?");
-        let secret = Incoming {
+        let secret = Incoming::Message {
             text: "Yes?".into(),
             thread: Some("ada\nand more".into()),
         };
@@ -798,6 +988,121 @@ mod tests {
         assert!(matches!(thread(&host, last), Ok(Thread::Private(t)) if t == "secret"));
         let sent = send("```file\nautre.pdf\n```");
         assert!(sent.len() == 1 && sent[0].contains("autre.pdf"), "{sent:?}");
+    }
+
+    const APPROVAL: Approval<'_> = Approval {
+        id: "a-3",
+        author: "Ada",
+        skill: "read_web_page",
+        account: None,
+        mission: None,
+        text: "https://a.fr/?q=1",
+        thread: "ada",
+    };
+
+    #[test]
+    fn approvals_are_given_with_buttons() {
+        let host = Fake::default();
+        assert!(Telegram.ask(&host, &APPROVAL).is_err());
+        host.save(CHAT, "7").unwrap();
+        host.save(LANGUAGE, "fr").unwrap();
+        let message = Telegram.ask(&host, &APPROVAL).unwrap();
+        let sent = host.asked.borrow()[0].clone();
+        assert_eq!(
+            sent["text"],
+            "Ada demande à lire cette page :\n\nhttps://a.fr/?q=1"
+        );
+        assert_eq!(sent["link_preview_options"]["is_disabled"], true);
+        let buttons = &sent["reply_markup"]["inline_keyboard"][0];
+        assert_eq!(
+            *buttons,
+            json!([
+                { "text": "Approuver", "callback_data": "yes a-3" },
+                { "text": "Refuser", "callback_data": "no a-3" },
+            ])
+        );
+        // Writing instead goes to the colleague.
+        let id = message.parse().unwrap();
+        assert!(matches!(thread(&host, id), Ok(Thread::Private(t)) if t == "ada"));
+
+        // Not from someone else, nor from elsewhere.
+        host.press(7, 666, "yes a-3");
+        host.press(666, 7, "yes a-3");
+        host.press(666, 666, "yes a-3");
+        assert!(Telegram.receive(&host).unwrap().is_empty());
+        assert!(host.shown.borrow().is_empty());
+        host.press(7, 7, "yes a-3");
+        host.press(7, 7, "no a-3");
+        host.press(7, 7, NOTHING);
+        let (id, reason) = ("a-3".to_owned(), "refusé".to_owned());
+        assert_eq!(
+            Telegram.receive(&host).unwrap(),
+            [
+                Incoming::Approved { id: id.clone() },
+                Incoming::Denied { id, reason }
+            ]
+        );
+        assert_eq!(host.shown.borrow().len(), 3);
+        assert!(Telegram.receive(&host).unwrap().is_empty());
+
+        Telegram.settle(&host, &message, Outcome::Approved).unwrap();
+        assert_eq!(
+            host.asked.borrow()[1]["reply_markup"]["inline_keyboard"],
+            json!([[{ "text": "Approuvé", "callback_data": NOTHING }]])
+        );
+        // Deleted meanwhile.
+        Telegram.settle(&host, "404", Outcome::Denied).unwrap();
+    }
+
+    #[test]
+    fn nobody_is_heard_before_the_link() {
+        let host = Fake::default();
+        host.link();
+        host.press(7, 7, "yes a-3");
+        assert!(Telegram.receive(&host).unwrap().is_empty());
+    }
+
+    #[test]
+    fn long_approvals_are_read_whole_or_given_in_the_app() {
+        let text = "é".repeat(MAX_LEN);
+        let long = Approval {
+            text: &text,
+            ..APPROVAL
+        };
+        let host = Fake::default();
+        host.save(CHAT, "7").unwrap();
+        Telegram.ask(&host, &long).unwrap();
+        assert_eq!(host.sent.borrow()[0].1, "[request.txt] ");
+        assert!(host.asked.borrow()[0]["reply_markup"].is_object());
+
+        let host = Fake {
+            refuses_files: true,
+            ..Fake::default()
+        };
+        host.save(CHAT, "7").unwrap();
+        Telegram.ask(&host, &long).unwrap();
+        let sent = host.asked.borrow()[0].clone();
+        assert!(sent["reply_markup"].is_null());
+        assert!(sent["text"].as_str().unwrap().contains("app"));
+    }
+
+    #[test]
+    fn approvals_say_what_they_are_about() {
+        let said = |skill, mission| {
+            let approval = Approval {
+                skill,
+                mission,
+                ..APPROVAL
+            };
+            title(&approval).get("fr").to_owned()
+        };
+        let change = said("change_mission", Some("Lire"));
+        assert_eq!(change, "Ada propose un nouvel objectif pour « Lire » :");
+        for (skill, mission) in [("change_mission", None), ("create_issue", None)] {
+            let title = said(skill, mission);
+            assert!(title.contains(skill), "{title}");
+        }
+        assert!(said("create_mission", None).contains("nouvelle mission"));
     }
 
     #[test]

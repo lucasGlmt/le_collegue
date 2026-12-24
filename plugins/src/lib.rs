@@ -175,6 +175,25 @@ pub trait Messenger: Send + Sync {
     /// Any failure. This is tried again later.
     fn send(&self, host: &dyn Host, message: &Outgoing<'_>) -> Result<(), Problem>;
 
+    /// Asks the human to approve something, in a way that lets them reply at once. Returns
+    /// what identifies this message, to [settle](Self::settle) it. Only called once
+    /// [ready](PluginStatus::On).
+    ///
+    /// All that is asked must be shown, or no way to approve it be given.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is tried again later.
+    fn ask(&self, host: &dyn Host, approval: &Approval<'_>) -> Result<String, Problem>;
+
+    /// Shows what became of what was [asked](Self::ask), which can't be replied to
+    /// anymore. The message may have been deleted meanwhile: this is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is tried again later.
+    fn settle(&self, host: &dyn Host, message: &str, outcome: Outcome) -> Result<(), Problem>;
+
     /// Tells something to the human about a conversation, in the language that they use
     /// there. `thread` is the same as in [`Outgoing`].
     ///
@@ -206,13 +225,58 @@ pub struct Outgoing<'a> {
     pub thread: Option<&'a str>,
 }
 
-/// What the human writes.
+/// What a colleague can't do without the human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Approval<'a> {
+    /// Identifies it, in 40 characters or a few more. It is given back with the reply.
+    pub id: &'a str,
+    /// The name of the colleague.
+    pub author: &'a str,
+    /// The name of what it wants to use.
+    pub skill: &'a str,
+    /// The account that this is for, if there are several.
+    pub account: Option<&'a str>,
+    /// The mission that this would change, in a few words.
+    pub mission: Option<&'a str>,
+    /// What it would do exactly.
+    pub text: &'a str,
+    /// As in [`Outgoing`].
+    pub thread: &'a str,
+}
+
+/// What became of an [`Approval`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The human agreed, from anywhere.
+    Approved,
+    /// They refused.
+    Denied,
+    /// It does not wait for them anymore.
+    Outdated,
+}
+
+/// What comes from the human.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Incoming {
-    /// What they say.
-    pub text: String,
-    /// The one of the message that they reply to, if it was private.
-    pub thread: Option<String>,
+pub enum Incoming {
+    /// They write something.
+    Message {
+        /// What they say.
+        text: String,
+        /// The one of the message that they reply to, if it was private.
+        thread: Option<String>,
+    },
+    /// They agree to an [`Approval`].
+    Approved {
+        /// Its id. Nothing says that it still waits for them.
+        id: String,
+    },
+    /// They refuse it.
+    Denied {
+        /// Its id.
+        id: String,
+        /// Told to the colleague, in the language of the human.
+        reason: String,
+    },
 }
 
 /// What a plugin is, and all that it needs.

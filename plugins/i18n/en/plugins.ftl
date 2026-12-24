@@ -20,6 +20,29 @@ telegram-from = { $author }: { $text }
 telegram-from-private = { $author }, in private: { $text }
 telegram-file-not-sent = The file { $name } could not be sent. Open it from the app.
 telegram-too-old = Message not delivered: the private message that you reply to is too old. Reply to a more recent one.
+telegram-approve = Approve
+telegram-deny = Deny
+telegram-pressed = Reply received
+telegram-approved = Approved
+telegram-denied = Denied
+telegram-outdated = Request expired
+telegram-deny-reason = denied
+telegram-account = Account “{ $account }”. { $text }
+telegram-approval = { $kind ->
+    [read_web_page] { $author } asks to read this page:
+    [send_mail] { $author } asks to send this email:
+    [create_file] { $author } asks to create this file:
+    [replace_file] { $author } asks to change this file:
+    [create_mission] { $author } suggests this new mission:
+    [change_mission] { $author } suggests a new objective for “{ $mission }”:
+    [resume_mission] { $author } suggests resuming this mission:
+    [cancel_mission] { $author } suggests permanently stopping this mission:
+    [add_event] { $author } asks to add this event to your calendar:
+   *[other] { $author } asks to use { $skill } with this data:
+}
+telegram-approval-file = request.txt
+telegram-approval-attached = The whole content is in the file above.
+telegram-approval-too-long = Too long for Telegram: reply from the app.
 telegram-error-key = Telegram rejected the bot token
 telegram-error-chat = Telegram refused to send the message, the bot may be blocked
 telegram-error-busy = this bot is already used by another program

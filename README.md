@@ -296,7 +296,9 @@ Ce que tu écris au bot arrive dans Général, et ce que tes collègues y répon
 
 Pour écrire à un seul collègue, réponds à l'un de ses messages marqués « en privé », avec le geste « Répondre » de Telegram. Ta réponse arrive dans votre conversation privée, et la suite t'est envoyée sur Telegram jusqu'à ce que tu écrives depuis l'app. Un message écrit sans répondre va dans Général, donc à tous.
 
-Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram, et les accords se donnent dans l'app. Le bot n'écoute que la conversation reliée. Les graphiques y sont envoyés en images, et les fichiers en documents. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
+Quand un collègue a besoin de ton accord, la demande arrive aussi sur Telegram, avec son contenu exact et deux boutons, « Approuver » et « Refuser ». La première réponse compte, sur Telegram ou dans l'app, et la demande affiche ensuite ce qu'elle est devenue. Un contenu trop long pour un message est joint en fichier. Qui a accès à ton compte Telegram peut donc donner ces accords : protège-le, par exemple avec la validation en deux étapes.
+
+Les messages que tu écris dans l'app ne sont pas recopiés sur Telegram. Le bot n'écoute que la conversation reliée. Les graphiques y sont envoyés en images, et les fichiers en documents. Ces messages passent par les serveurs de Telegram, et la clé du bot est enregistrée dans la base du serveur.
 
 ### Google Agenda
 
