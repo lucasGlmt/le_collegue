@@ -1,0 +1,13 @@
+[book]
+title = "Le Collègue"
+description = "Des agents IA qui travaillent avec vous"
+language = "fr"
+
+[build]
+build-dir = "../target/docs"
+
+[output.html]
+site-url = "/le_collegue/"
+git-repository-url = "https://github.com/lucasGlmt/le_collegue"
+edit-url-template = "https://github.com/lucasGlmt/le_collegue/edit/develop/docs/{path}"
+no-section-label = true

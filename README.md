@@ -9,7 +9,7 @@
 [![CI](https://github.com/lucasGlmt/le_collegue/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lucasGlmt/le_collegue/actions/workflows/ci.yml)
 [![Licence Apache 2.0](https://img.shields.io/badge/licence-Apache_2.0-blue)](LICENCE)
 
-[Fonctionnalités](#fonctionnalités) · [Installation](#installation) · [Contribuer](#contribuer)
+[Fonctionnalités](#fonctionnalités) · [Installation](#installation) · [Documentation](https://lucasglmt.github.io/le_collegue/) · [Contribuer](#contribuer)
 
 </div>
 
@@ -55,7 +55,7 @@ docker run -d --name le-collegue --restart unless-stopped \
   ghcr.io/lucasglmt/le_collegue:latest
 ```
 
-Il n'est joignable que depuis cette machine, et ne chiffre rien lui-même. Pour y accéder d'ailleurs, mettez devant un proxy HTTPS comme Caddy et ajoutez `-e API_HOST=votre-domaine`. Ne publiez jamais le port directement sur Internet.
+Il n'est joignable que depuis cette machine, et ne chiffre rien lui-même. Pour y accéder d'ailleurs, mettez devant un proxy HTTPS comme Caddy et ajoutez `-e API_HOST=votre-domaine`. Ne publiez jamais le port directement sur Internet. Le [guide](https://lucasglmt.github.io/le_collegue/installer.html#y-accéder-dailleurs) détaille aussi le VPN et le tunnel SSH.
 
 Les autres réglages sont décrits dans [`.env.example`](.env.example).
 
