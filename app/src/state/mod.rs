@@ -8,6 +8,7 @@ mod files;
 mod live;
 mod missions;
 mod open_mission;
+mod projects;
 mod thread;
 
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub use files::{FileError, download};
 pub use live::Live;
 pub use missions::Missions;
 pub use open_mission::{Change, Changed, OpenMission};
+pub use projects::Projects;
 pub use thread::{Line, Notice, Place, Thread, Unsent, is_waiting};
 
 /// Emitted once an API accepts the credentials typed by the human.

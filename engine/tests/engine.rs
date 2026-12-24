@@ -917,6 +917,51 @@ fn history_tells_what_is_done_in_a_project_only() {
 }
 
 #[test]
+fn projects_are_referred_to_by_name() {
+    let projects = ["Report", "Report 2027", "Menu"].map(|name| Project::new(name).unwrap());
+    let referred = |text: &str| -> Vec<String> {
+        let found = project::referred(text, &projects).into_iter();
+        found.map(|project| project.name.clone()).collect()
+    };
+    assert_eq!(referred("Go on with /report, please"), ["Report"]);
+    assert_eq!(
+        referred("/Report 2027 and /Menu, then /menu"),
+        ["Report 2027", "Menu"]
+    );
+    for text in [
+        "Report",
+        "/Reports",
+        "projets/report",
+        "http://menu",
+        "/menu/a.md",
+    ] {
+        assert!(referred(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn the_project_that_the_human_refers_to_is_opened() {
+    let mission = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
+    let projects = ["Report", "Menu"].map(|name| Project::new(name).unwrap());
+    let ids = projects.each_ref().map(|project| project.id);
+    let mut engine = Engine::new(mission, Script([Decision::Wait].into()))
+        .unwrap()
+        .with_projects(move || projects.to_vec(), |_| None);
+    let mut say = |text: &str| {
+        engine.say(at(0), Channel::Private, text).unwrap();
+        engine.project()
+    };
+    assert_eq!(say("Hello"), None);
+    // The agent has to choose.
+    assert_eq!(say("Is /Menu like /Report?"), None);
+    assert_eq!(say("Go on with /menu"), Some(ids[1]));
+    assert_eq!(
+        history(&engine),
+        [requested("Go on with /menu"), Action::Joined]
+    );
+}
+
+#[test]
 fn known_projects_are_joined_whatever_the_case() {
     let known = Project::new("Report").unwrap();
     let listed = known.clone();

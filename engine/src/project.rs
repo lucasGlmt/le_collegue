@@ -63,6 +63,30 @@ impl Project {
     }
 }
 
+/// Finds the projects that a text refers to, as in "Go on with /Report", whatever the
+/// case. If several names fit at the same place, it is the longest.
+pub fn referred<'a>(text: &str, projects: &'a [Project]) -> Vec<&'a Project> {
+    let text = text.to_lowercase();
+    let mut found: Vec<&Project> = Vec::new();
+    for (start, _) in text.match_indices('/') {
+        // Otherwise it is a path or an address.
+        let before = text[..start].chars().next_back();
+        if before.is_some_and(|before| before.is_alphanumeric() || "/.:~".contains(before)) {
+            continue;
+        }
+        let rest = &text[start + 1..];
+        let fits = |project: &&Project| {
+            let rest = rest.strip_prefix(&project.name.to_lowercase());
+            rest.is_some_and(|rest| {
+                !rest.starts_with(|next: char| next.is_alphanumeric() || next == '/')
+            })
+        };
+        let project = projects.iter().filter(fits).max_by_key(|it| it.name.len());
+        found.extend(project.filter(|project| !found.contains(project)));
+    }
+    found
+}
+
 /// The project that an agent works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenProject {

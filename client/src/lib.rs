@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use protocol::{
     Action, Administration, Colleague, Delivery, Folder, GeneralMessage, HistoryPage, JournalPage,
-    Mission, Note, Text, Update,
+    Mission, Note, Project, Text, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -134,6 +134,9 @@ pub trait Api: Send + Sync {
 
     /// What a folder of the workspace holds. The empty path is the workspace itself.
     fn folder(&self, path: &str) -> Result<Folder, Error>;
+
+    /// The latest active first.
+    fn projects(&self) -> Result<Vec<Project>, Error>;
 
     /// A page of the history of a project, from the position `from`.
     fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error>;

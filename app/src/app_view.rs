@@ -516,6 +516,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn names_are_suggested_in_messages(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+
+        let is_open = |cx: &mut VisualTestContext| cx.debug_bounds("suggestion-0").is_some();
+        let before = demo.general().unwrap().len();
+
+        cx.simulate_input("@");
+        cx.run_until_parked();
+        // Ada, Marcel, Zoé.
+        cx.simulate_keystrokes("up up enter");
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        cx.simulate_input("vois /bil");
+        cx.run_until_parked();
+        assert!(is_open(cx));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(demo.general().unwrap().len(), before);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = demo.general().unwrap();
+        assert_eq!(sent[before].text, "@Marcel vois /Bilan des ventes T4");
+
+        // By a click, or not at all.
+        cx.simulate_input("/");
+        cx.run_until_parked();
+        click(cx, "suggestion-1");
+        cx.simulate_input("ou @");
+        cx.run_until_parked();
+        assert!(is_open(cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        let before = demo.general().unwrap().len();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            demo.general().unwrap()[before].text,
+            "/Refonte de la carte ou @"
+        );
+    }
+
+    #[gpui::test]
+    fn only_projects_are_suggested_in_private(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        cx.simulate_input("@");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("suggestion-0").is_none());
+        cx.simulate_input(" /");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("suggestion-1").is_some());
+    }
+
+    #[gpui::test]
     fn a_colleague_is_written_to_and_approved(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         click(cx, "channel-0");

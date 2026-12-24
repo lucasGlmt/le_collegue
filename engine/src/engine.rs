@@ -674,15 +674,35 @@ impl Engine {
         );
     }
 
+    /// Opens the project that the human refers to, so that the agent can't mistake it for
+    /// another. It chooses by itself if there are several.
+    fn open_referred(&mut self, now: SystemTime, text: &str) {
+        if !text.contains('/') {
+            return;
+        }
+        let projects = (self.projects)();
+        if let [project] = project::referred(text, &projects)[..]
+            && self.project() != Some(project.id)
+        {
+            let project = project.clone();
+            self.log(now, Event::ProjectOpened { project });
+        }
+    }
+
     /// Logs a message, and wakes up the agent to read it.
     fn hear(&mut self, now: SystemTime, message: Event) -> Result<(), EngineError> {
         let status = self.mission.status();
         if status.is_terminal() {
             return Err(EngineError::MissionOver(status));
         }
+        let text = match &message {
+            Event::HumanSaid { text, .. } | Event::Requested { text } => text.clone(),
+            _ => String::new(),
+        };
         self.log(now, message);
         if !matches!(self.state, State::AwaitingApproval { .. }) {
             self.state = State::Ready;
+            self.open_referred(now, &text);
         }
         Ok(())
     }

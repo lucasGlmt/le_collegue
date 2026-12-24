@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use protocol::{
     Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody, Folder,
     GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage, Mission, NewColleague,
-    NewMessage, NewMission, Note, PluginTest, PluginValues, ReadMark, Text, Update,
+    NewMessage, NewMission, Note, PluginTest, PluginValues, Project, ReadMark, Text, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -342,6 +342,10 @@ impl Api for Http {
             .query("path", path)
             .header("authorization", &self.authorization);
         read(request.call())
+    }
+
+    fn projects(&self) -> Result<Vec<Project>, Error> {
+        self.get("/projects")
     }
 
     fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error> {

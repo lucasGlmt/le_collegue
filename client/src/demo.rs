@@ -8,7 +8,7 @@ use protocol::{
     Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
     Entry, Event, Folder, GeneralMessage, HistoryPage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS,
     Mission, MissionSpending, MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price,
-    Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, Update,
+    Project, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, Update,
 };
 use uuid::Uuid;
 
@@ -723,6 +723,10 @@ impl Api for Demo {
     fn folder(&self, path: &str) -> Result<Folder, Error> {
         let folder = self.world().files.folder(path);
         folder.ok_or_else(|| refused("unknown_folder", "can't read this folder"))
+    }
+
+    fn projects(&self) -> Result<Vec<Project>, Error> {
+        Ok(self.world().files.projects())
     }
 
     fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error> {

@@ -162,6 +162,7 @@ fn check(api: &dyn Api) {
     assert_eq!(sales.entries[0].path, "ventes/bilan.pdf");
     assert!(sales.entries[0].size.is_some());
     assert_eq!(code(api.folder("a & b?")), "unknown_folder");
+    assert_eq!(api.projects(), Ok(Vec::new()));
     assert_eq!(code(api.project_history(Uuid::nil(), 0)), "unknown_project");
 
     let draft = api.create_mission(ada.id, "Test").unwrap();

@@ -209,6 +209,7 @@ Un travail qui aboutit à un document, ou que plusieurs collègues se partagent,
 
 - Tous les collègues qui travaillent sur le projet voient cet historique, avec tes demandes mot pour mot.
 - Dans une conversation, le projet se referme dès que le collègue attend ton message : la suite n'y entre que s'il le rouvre.
+- Pour désigner un projet sans ambiguïté, écris `/` suivi de son nom : « continue /Bilan des ventes ». Le projet s'ouvre aussitôt pour les collègues à qui tu parles. Si tu en cites plusieurs, le collègue choisit. L'app suggère les noms après `/`, et ceux des collègues après `@` dans « Général ».
 - L'historique reste quand un collègue est supprimé. Supprimer un projet efface son historique, et son dossier seulement si tu le demandes.
 
 Chaque projet a aussi un dossier dans le dossier de travail, par exemple `projets/ventes-t1-3f2a9c01/` :

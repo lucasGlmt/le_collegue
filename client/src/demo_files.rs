@@ -240,6 +240,11 @@ impl Files {
         })
     }
 
+    pub(crate) fn projects(&self) -> Vec<Project> {
+        let projects = self.projects.iter();
+        projects.map(|(project, _)| project.clone()).collect()
+    }
+
     pub(crate) fn history(&self, id: Uuid, from: usize) -> Option<HistoryPage> {
         let (_, history) = self.projects.iter().find(|(project, _)| project.id == id)?;
         let next = from + PAGE;

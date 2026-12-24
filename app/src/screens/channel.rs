@@ -8,7 +8,9 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
+};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
@@ -21,13 +23,14 @@ use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
 use crate::components::{
-    Arrival, Content, Message, Pace, confirm, entrance, error_alert, message, presence, raw_text,
-    replying, sprint as sprint_steps, toast, toast_error, toast_warning, top_bar,
+    Arrival, Content, Message, Pace, Reference, Typing, confirm, entrance, error_alert, message,
+    presence, raw_text, replying, sprint as sprint_steps, suggestions, toast, toast_error,
+    toast_warning, top_bar,
 };
 use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
 use crate::route::{Navigate, Route};
-use crate::state::{Line, Live, Missions, Notice, Place, Thread, Unsent, is_waiting};
+use crate::state::{Line, Live, Missions, Notice, Place, Projects, Thread, Unsent, is_waiting};
 use crate::{labels, site, theme as colors};
 
 /// A channel, where the human writes to one or all colleagues.
@@ -38,6 +41,12 @@ pub struct ChannelScreen {
     /// Knows the names of colleagues.
     missions: Entity<Missions>,
     draft: Entity<TextareaState>,
+    /// Can be referred to in `draft`.
+    projects: Entity<Projects>,
+    /// Which of the suggested names is chosen by Enter.
+    suggestion: usize,
+    /// Whether the human closed the suggestions. They come back with the next letter.
+    is_unhelped: bool,
     scroller: Entity<MessageScrollerState>,
     /// Those that `scroller` knows.
     lines: Vec<Line>,
@@ -93,10 +102,14 @@ impl ChannelScreen {
         });
         cx.subscribe_in(&draft, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => this.typed(cx),
             _ => {}
         })
         .detach();
+        // The cursor may have moved.
+        cx.observe(&draft, |_, _, cx| cx.notify()).detach();
+        let projects = cx.new(|_| Projects::new(Arc::clone(&api)));
+        cx.observe(&projects, |_, _, cx| cx.notify()).detach();
 
         let scroller =
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
@@ -107,6 +120,9 @@ impl ChannelScreen {
             thread,
             missions,
             draft,
+            projects,
+            suggestion: 0,
+            is_unhelped: false,
             scroller,
             lines: Vec::new(),
             arrivals: Vec::new(),
@@ -210,6 +226,80 @@ impl ChannelScreen {
             self.lines = new;
         }
         cx.notify();
+    }
+
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        self.suggestion = 0;
+        self.is_unhelped = false;
+        let typing = self.typing(cx);
+        // Only when the name begins.
+        if typing.is_some_and(|it| it.reference == Reference::Project && it.range.len() == 1) {
+            self.projects
+                .update(cx, |projects, cx| projects.refresh(cx));
+        }
+        cx.notify();
+    }
+
+    /// The name that is being written.
+    fn typing(&self, cx: &App) -> Option<Typing> {
+        let draft = self.draft.read(cx);
+        let typing = Typing::find(&draft.value(), draft.cursor())?;
+        // Nobody else reads a private conversation.
+        let is_general = self.thread.read(cx).place() == Place::General;
+        (is_general || typing.reference == Reference::Project).then_some(typing)
+    }
+
+    /// The names that it can be, unless there are none.
+    fn suggested(&self, cx: &App) -> Option<(Typing, Vec<String>)> {
+        let typing = self.typing(cx).filter(|_| !self.is_unhelped)?;
+        let names = match typing.reference {
+            Reference::Colleague => {
+                let colleagues = self.missions.read(cx).colleagues().iter();
+                typing.suggest(colleagues.map(|colleague| colleague.name.as_str()))
+            }
+            Reference::Project => {
+                let names = self.projects.read(cx).names().iter();
+                typing.suggest(names.map(String::as_str))
+            }
+        };
+        (!names.is_empty()).then_some((typing, names))
+    }
+
+    /// Writes the whole name.
+    fn choose(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(typing) = self.typing(cx) else {
+            return;
+        };
+        self.draft.update(cx, |draft, cx| {
+            let is_spaced = draft.value()[typing.range.end..].starts_with(char::is_whitespace);
+            let space = if is_spaced { "" } else { " " };
+            let text = format!("{}{name}{space}", typing.reference.sign());
+            draft.set_selected_range(typing.range, cx);
+            draft.replace(text, window, cx);
+            draft.focus(window, cx);
+        });
+        self.is_unhelped = true;
+        cx.notify();
+    }
+
+    /// Writes the selected name. Returns `false` if there is none.
+    fn choose_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((_, names)) = self.suggested(cx) else {
+            return false;
+        };
+        self.choose(&names[self.suggestion.min(names.len() - 1)], window, cx);
+        true
+    }
+
+    /// Selects the next name, or the previous one.
+    fn select(&mut self, is_next: bool, cx: &mut Context<Self>) {
+        if let Some((_, names)) = self.suggested(cx) {
+            let step = if is_next { 1 } else { names.len() - 1 };
+            self.suggestion = (self.suggestion + step) % names.len();
+            // The cursor stays where it is.
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -560,8 +650,39 @@ impl ChannelScreen {
         let is_empty = self.draft.read(cx).value().trim().is_empty();
         let theme = cx.theme();
         let is_focused = self.draft.focus_handle(cx).is_focused(window);
+        let suggested = self.suggested(cx).filter(|_| is_focused);
+        let suggested = suggested.map(|(typing, names)| {
+            let this = cx.weak_entity();
+            let choose = move |name: &str, window: &mut Window, cx: &mut App| {
+                // Fails if the screen was closed.
+                let _ = this.update(cx, |this, cx| this.choose(name, window, cx));
+            };
+            suggestions(typing.reference, &names, self.suggestion, choose, cx)
+        });
         v_flex()
+            .relative()
             .gap_1()
+            // Before the text field, which would send the message or move the cursor.
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                if !enter.shift && this.choose_selected(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.choose_selected(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.select(false, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.select(true, cx)))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.suggested(cx).is_some() {
+                    this.is_unhelped = true;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .children(suggested)
             .child(
                 h_flex()
                     .items_end()
