@@ -2192,6 +2192,36 @@ fn colleagues_who_create_a_project_at_the_same_time_share_it() {
 }
 
 #[test]
+fn colleagues_know_who_else_hears_the_human() {
+    fn name_others(context: &Context<'_>) -> Decision {
+        match context.journal.last().map(|entry| &entry.event) {
+            Some(Event::HumanSaid { channel, .. }) => Decision::Say {
+                text: format!("with {}", context.others.join(", ")),
+                channel: *channel,
+            },
+            _ => Decision::Wait,
+        }
+    }
+    let database = Database::new();
+    let supervisor = database.start(name_others);
+    let [_, _, zoe] = ["Ada", "Bob", "Zoé"].map(|name| {
+        let view = supervisor.create_colleague(name, "").unwrap();
+        view.conversation.overview.mission.id()
+    });
+    // It does not hear anything for now.
+    supervisor.act(zoe, Action::Pause).unwrap();
+    supervisor.announce("Hello").unwrap();
+    let mut said = eventually(|| {
+        let messages = supervisor.general(10).unwrap();
+        let said = messages.into_iter().filter(|it| it.author.is_some());
+        let said: Vec<_> = said.map(|message| message.text).collect();
+        (said.len() == 2).then_some(said)
+    });
+    said.sort();
+    assert_eq!(said, ["with Ada", "with Bob"]);
+}
+
+#[test]
 fn colleagues_share_the_history_of_a_project() {
     let database = Database::new();
     let supervisor = database.start(work_together);

@@ -145,6 +145,8 @@ pub struct Engine {
     colleague: Option<Colleague>,
     /// Lists the other missions of the colleague.
     missions: Box<dyn Fn() -> Vec<MissionBrief> + Send>,
+    /// Lists the names of the other colleagues.
+    others: Box<dyn Fn() -> Vec<String> + Send>,
     /// Reads what a colleague knows, whatever the mission.
     shared: Box<dyn Fn(Uuid) -> Memory + Send>,
     /// Lists what can be followed.
@@ -224,6 +226,7 @@ impl Engine {
             mission,
             colleague: None,
             missions: Box::new(Vec::new),
+            others: Box::new(Vec::new),
             shared: Box::new(|_| Memory::default()),
             signals: Box::new(|_| Vec::new()),
             projects: Box::new(Vec::new),
@@ -304,6 +307,13 @@ impl Engine {
         missions: impl Fn() -> Vec<MissionBrief> + Send + 'static,
     ) -> Self {
         self.missions = Box::new(missions);
+        self
+    }
+
+    /// Lets the agent know the names of the other colleagues that hear the human in the
+    /// general channel, listed before each decision. Meant for conversations.
+    pub fn with_others(mut self, others: impl Fn() -> Vec<String> + Send + 'static) -> Self {
+        self.others = Box::new(others);
         self
     }
 
@@ -929,6 +939,7 @@ impl Engine {
             return self.step_review(now, start);
         }
         let missions = (self.missions)();
+        let others = (self.others)();
         let shared = self.mission.colleague_id().map(&self.shared);
         let skills: Vec<_> = std::iter::zip(&self.skills, &self.infos)
             .filter(|(skill, _)| skill.is_available())
@@ -948,6 +959,7 @@ impl Engine {
             colleague: self.colleague.as_ref(),
             mission: &self.mission,
             missions: &missions,
+            others: &others,
             journal: &self.journal,
             memory: &self.memory,
             shared: &shared.unwrap_or_default(),

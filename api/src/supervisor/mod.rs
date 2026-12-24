@@ -439,6 +439,20 @@ impl Supervisor {
         Ok(views.collect())
     }
 
+    /// The names of those who get what is written to all in the general channel, except
+    /// this one.
+    fn others(&self, colleague: Uuid) -> Vec<String> {
+        let recipients = self.recipients("").unwrap_or_else(|error| {
+            tracing::error!(%error, "can't read who the other colleagues are");
+            Vec::new()
+        });
+        recipients
+            .into_iter()
+            .filter(|view| view.colleague.id() != colleague)
+            .map(|view| view.colleague.name().to_owned())
+            .collect()
+    }
+
     /// Those who should get a message of the general channel.
     fn recipients(&self, text: &str) -> Result<Vec<ColleagueView>, SupervisorError> {
         let mut colleagues = self.colleagues()?;
@@ -739,8 +753,13 @@ impl Supervisor {
                 supervisor: self.itself.clone(),
             };
             skills.extend(missions.skills());
+            let others = self.itself.clone();
             engine = engine
                 .with_missions(move || missions.list())
+                .with_others(move || {
+                    let supervisor = others.upgrade();
+                    supervisor.map_or_else(Vec::new, |s| s.others(colleague))
+                })
                 .with_limits(Limits {
                     min_sleep: MIN_SLEEP,
                     ..Limits::default()

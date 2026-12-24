@@ -171,9 +171,17 @@ or watched, and delete it once it is done.
 for a message rather than sleep: the human's messages always wake you up.
 - If you need an answer to progress, ask in a message, then wait for it.
 - Reply in the channel where the human wrote. \"private\" is between them and you. \"general\" is \
-shared with other colleagues, who got the same message and may reply too, without you seeing it: \
+shared with \"other_colleagues\". A message there went to those it names, such as @Ada, or to all \
+if it names nobody. They read it at the same time as you and may reply too, without you seeing it: \
 there, reply only if you are named or have something of your own to say, and stay silent if the \
-message calls for no reply. Anything else you write goes to \"private\".";
+message calls for no reply. Anything else you write goes to \"private\".
+- Before you act on a message of \"general\", find who each request in it is for. Do only what is \
+asked of you, by name or as one of all. What is asked of another colleague is theirs, even if it \
+does not seem done yet: never do it too, and don't announce it. If you need their result, sleep a \
+few minutes and look for it, instead of making your own.
+- An instruction for later or for some cases (\"whenever you need...\", \"from now on\", \"if it is \
+missing...\") is not a task to do now: save it in your notes, say in a few words that you will \
+follow it, and apply it when the case comes up.";
 
 /// A [`Brain`] that asks an [`Llm`] what to do.
 ///
@@ -332,6 +340,9 @@ fn situation(context: &Context<'_>, time_zone: &TimeZone) -> Result<String, BoxE
             Ok(brief)
         });
         situation["missions"] = missions.collect::<Result<Vec<_>, BoxError>>()?.into();
+        if !context.others.is_empty() {
+            situation["other_colleagues"] = json!(context.others);
+        }
     } else if context.shared.iter().next().is_some() {
         situation["what_you_know"] = notes(context.shared, time_zone)?.into();
     }
@@ -1018,6 +1029,7 @@ mod tests {
                 colleague: None,
                 mission: &mission(),
                 missions: &[],
+                others: &[],
                 journal: &[],
                 memory: &Memory::default(),
                 shared: &Memory::default(),
@@ -1074,6 +1086,7 @@ mod tests {
                 colleague: None,
                 mission: &mission(),
                 missions: &[],
+                others: &[],
                 journal: &journal,
                 memory: &Memory::default(),
                 shared: &Memory::default(),
@@ -1124,6 +1137,7 @@ mod tests {
             colleague: None,
             mission: &mission(),
             missions: &[],
+            others: &[],
             journal,
             memory: &memory(Author::Human),
             shared: &Memory::default(),
@@ -1187,6 +1201,7 @@ mod tests {
                 colleague: None,
                 mission,
                 missions: &[],
+                others: &[],
                 journal: &[],
                 memory: &Memory::default(),
                 shared,
@@ -1242,6 +1257,7 @@ mod tests {
             colleague: Some(&ada),
             mission: &mission(),
             missions: &[],
+            others: &[],
             journal: &[],
             memory: &Memory::default(),
             shared: &Memory::default(),
@@ -1286,6 +1302,7 @@ mod tests {
             colleague: None,
             mission: &conversation.unwrap(),
             missions: std::slice::from_ref(&watch),
+            others: &["Bob".into()],
             journal: &[reported],
             memory: &Memory::default(),
             shared: &Memory::default(),
@@ -1306,6 +1323,7 @@ mod tests {
             "state": "sleeping until Thursday 1970-01-01 01:00 +00:00",
         }]);
         assert_eq!(situation["missions"], expected);
+        assert_eq!(situation["other_colleagues"], json!(["Bob"]));
         assert_eq!(situation["journal"][0]["event"], "mission_reported");
         assert_eq!(situation["journal"][0]["text"], "Rust 2 is out");
     }
@@ -1359,6 +1377,7 @@ mod tests {
                 colleague: None,
                 mission: &own,
                 missions: &[],
+                others: &[],
                 journal: &journal,
                 memory: &Memory::default(),
                 shared: &Memory::default(),
@@ -1420,6 +1439,7 @@ mod tests {
             colleague: None,
             mission: &mission(),
             missions: &[],
+            others: &[],
             journal: &[],
             memory: &Memory::default(),
             shared: &Memory::default(),
@@ -1463,6 +1483,7 @@ mod tests {
                 colleague: None,
                 mission: &mission(),
                 missions: &[],
+                others: &[],
                 journal: &[],
                 memory: &memory,
                 shared: &Memory::default(),
@@ -1506,6 +1527,7 @@ mod tests {
                 colleague: None,
                 mission,
                 missions: &[],
+                others: &[],
                 journal: &[],
                 memory: &Memory::default(),
                 shared: &Memory::default(),
@@ -1555,6 +1577,7 @@ mod tests {
                 colleague: None,
                 mission: &mission(),
                 missions: &[],
+                others: &[],
                 journal: &[],
                 memory,
                 shared: &Memory::default(),

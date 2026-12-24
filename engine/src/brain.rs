@@ -69,6 +69,9 @@ pub struct Context<'a> {
     pub mission: &'a Mission,
     /// In a conversation, the other missions of the colleague.
     pub missions: &'a [MissionBrief],
+    /// In a conversation, the names of the other colleagues that hear the human in the
+    /// general channel.
+    pub others: &'a [String],
     /// What happened so far, oldest first.
     pub journal: &'a [Entry],
     /// The notes to keep in mind.
