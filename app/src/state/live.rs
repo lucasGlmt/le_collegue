@@ -18,8 +18,11 @@ impl EventEmitter<Update> for Live {}
 impl Live {
     pub fn new(api: Arc<dyn Api>, cx: &mut Context<Self>) -> Self {
         let (sender, updates) = async_channel::unbounded();
-        // Not a background task, as it would keep one of their threads.
-        thread::spawn(move || follow(&*api, &sender));
+        // Tests have a simulated scheduler, that real threads must not wake.
+        if !cfg!(test) {
+            // Not a background task, as it would keep one of their threads.
+            thread::spawn(move || follow(&*api, &sender));
+        }
 
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
