@@ -195,10 +195,14 @@ impl Workspace {
         Ok(names.join("\n"))
     }
 
-    /// Reads a part of a file, from the character `start`.
+    /// Reads a part of a file, from the character `start`: a text, or what a PDF that an
+    /// agent made says.
     fn read(&self, path: &str, start: usize) -> Result<String, BoxError> {
-        let bytes = self.bytes(path, MAX_SIZE)?;
-        let text = String::from_utf8(bytes).map_err(|_| "this is not a text file")?;
+        let text = match is_pdf(&self.file(path)?) {
+            true => self.shown(path, 0)?.text,
+            false => String::from_utf8(self.bytes(path, MAX_SIZE)?)
+                .map_err(|_| "this is not a text file")?,
+        };
         Ok(part(&text, start))
     }
 
@@ -236,9 +240,13 @@ impl Workspace {
     ///
     /// Why it can't be shown.
     pub fn document(&self, path: &str) -> Result<Document, BoxError> {
+        self.shown(path, MAX_PAGES)
+    }
+
+    /// Same as [`document`](Self::document), with at most `max_pages` images.
+    fn shown(&self, path: &str, max_pages: usize) -> Result<Document, BoxError> {
         let file = self.file(path)?;
-        let is_pdf = file.extension().is_some_and(|extension| extension == "pdf");
-        if !is_pdf {
+        if !is_pdf(&file) {
             let text = String::from_utf8(self.bytes(path, MAX_SIZE)?);
             return Ok(Document {
                 path: readable(&file),
@@ -257,7 +265,7 @@ impl Workspace {
         if changed.modified()? > made {
             return Err("its document changed since: use create_pdf again".into());
         }
-        let shown = typeset::preview(Arc::new(self.clone()), &readable(&source), MAX_PAGES)?;
+        let shown = typeset::preview(Arc::new(self.clone()), &readable(&source), max_pages)?;
         Ok(Document {
             path: readable(&file),
             text: shown.text,
@@ -503,6 +511,10 @@ impl Skill for ListFiles {
     }
 }
 
+fn is_pdf(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "pdf")
+}
+
 struct ReadFile(Workspace);
 
 impl Skill for ReadFile {
@@ -511,7 +523,8 @@ impl Skill for ReadFile {
     }
 
     fn description(&self) -> &str {
-        "Reads a text file of the workspace. The input is its relative path. Long files are read \
+        "Reads a text file of the workspace, or the text of a PDF made with create_pdf, without \
+         its layout nor its images. The input is its relative path. Long files are read \
          in parts: the output then ends with the character to continue from, to be given alone on \
          a second line of the input."
     }
@@ -742,6 +755,9 @@ mod tests {
             ("a.pdf", "Total: 12")
         );
         assert_eq!(pdf.pages.len(), 1);
+        // Its author can check it too, as any other file.
+        assert_eq!(fixture.run("read_file", "a.pdf").unwrap(), "Total: 12");
+        assert_eq!(fixture.run("read_file", "a.pdf\n7").unwrap(), "12");
 
         fixture.run("replace_own_file", "a.typ\nTotal: 13").unwrap();
         assert!(
@@ -750,6 +766,8 @@ mod tests {
                 .to_string()
                 .contains("create_pdf again")
         );
+        let error = fixture.run("read_file", "a.pdf").unwrap_err();
+        assert!(error.contains("create_pdf again"), "{error}");
         fixture.write("other.pdf", "%PDF-");
         assert!(
             shown("other.pdf")
