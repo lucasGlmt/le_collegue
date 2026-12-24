@@ -9,6 +9,7 @@ mod cap_form;
 mod colleague_form;
 mod components;
 mod file_form;
+mod file_viewer;
 mod i18n;
 mod labels;
 mod login_form;

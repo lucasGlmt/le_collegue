@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,14 +17,15 @@ use gpui_kit_assets::IconName;
 use protocol::Colleague;
 
 use crate::colleague_form::{ColleagueForm, Created};
-use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast, toast_error, toast_warning};
+use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence};
+use crate::file_viewer::{FileViewer, save_and_open};
 use crate::i18n::{APP_NAME, tr};
 use crate::labels;
 use crate::route::{Navigate, Route};
 use crate::screens::{
     AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
 };
-use crate::state::{FileError, Live, Missions, News, Place, Seen, download, find, last_message};
+use crate::state::{Live, Missions, News, Place, Seen, find, is_previewable, last_message};
 use crate::theme::scaled;
 
 /// The frame around screens, which also decides which one is shown.
@@ -45,39 +45,6 @@ pub struct AppView {
     notified: HashMap<SharedString, Route>,
     /// Those already opened, to keep what is being written there.
     channels: HashMap<Place, Entity<ChannelScreen>>,
-}
-
-/// Saves a file given by a colleague, then shows it.
-fn open_file(api: &Arc<dyn Api>, path: &str, window: &mut Window, cx: &mut App) {
-    let saving = download(api, path, cx);
-    window
-        .spawn(cx, async move |cx| {
-            let saved = saving.await;
-            cx.update(|window, cx| match saved {
-                Ok(path) => {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    toast(tr!("file-saved", name = name.as_ref()), window, cx);
-                    show_file(&path, cx);
-                }
-                Err(FileError::Api(error)) => toast_error(&error, window, cx),
-                Err(FileError::Disk(error)) => {
-                    let reason = error.to_string();
-                    toast_warning(tr!("file-not-saved", reason = reason), window, cx);
-                }
-            })
-        })
-        .detach();
-}
-
-/// Only opens what can't run anything: a colleague may have been deceived.
-fn show_file(path: &Path, cx: &App) {
-    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
-    match extension.to_str() {
-        Some("pdf" | "png" | "jpg" | "jpeg" | "txt" | "md" | "typ") => {
-            cx.open_with_system(path);
-        }
-        _ => cx.reveal_path(path),
-    }
 }
 
 /// Emitted when the human wants to use another API.
@@ -100,9 +67,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let files = Arc::clone(&api);
-        cx.set_global(FileOpener(Rc::new(move |path, window, cx| {
-            open_file(&files, path, window, cx);
-        })));
+        cx.set_global(FileOpener(Rc::new(
+            move |path, window, cx| match is_previewable(path) {
+                true => FileViewer::open(Arc::clone(&files), path, window, cx),
+                false => save_and_open(&files, path, window, cx),
+            },
+        )));
         let missions = cx.new(|cx| Missions::new(Arc::clone(&api), &live, cx));
         cx.observe_in(&missions, window, |this, _, window, cx| {
             this.forget_deleted(window, cx);
@@ -578,6 +548,8 @@ impl Render for AppView {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use client::Demo;
     use gpui::{Modifiers, SystemNotificationResponse, TestAppContext, VisualTestContext};
     use gpui_component::{Root, WindowExt};
@@ -1009,6 +981,10 @@ mod tests {
         assert!(!saved.exists());
         cx.executor().allow_parking();
         click(cx, "file");
+        assert!(cx.debug_bounds("page-0").is_some());
+        // It is no text.
+        assert!(cx.debug_bounds("edit-shown").is_none());
+        click(cx, "save-shown");
         let content = std::fs::read(&saved).unwrap();
         let _ = std::fs::remove_file(&saved);
         assert_eq!(cx.opened_path(), Some(saved));
@@ -1126,15 +1102,69 @@ mod tests {
         let saved = crate::state::downloads().join("bilan-t4.pdf");
         cx.executor().allow_parking();
         click(cx, "file-0");
+        click(cx, "save-shown");
         let content = std::fs::read(&saved).unwrap();
         let _ = std::fs::remove_file(&saved);
         assert_eq!(cx.opened_path(), Some(saved));
         assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
 
         click(cx, "path-1");
         assert!(cx.debug_bounds("tab-history").is_some());
         click(cx, "path-0");
         assert!(cx.debug_bounds("project-1").is_some());
+    }
+
+    /// Shows a file as when the human clicks on it.
+    fn show(cx: &mut VisualTestContext, path: &str) {
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let FileOpener(open) = cx.global();
+            let open = Rc::clone(open);
+            open(path, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn files_are_shown_in_the_app(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        cx.executor().allow_parking();
+        let mut expect = |name: &str, content: &[u8], shown: &'static str| {
+            let path = format!("vues/{name}");
+            demo.save_file(&path, content, true).unwrap();
+            show(cx, &path);
+            assert!(cx.debug_bounds(shown).is_some(), "{name}");
+        };
+        expect("a.txt", b"Bonjour", "preview-text");
+        expect("a.csv", b"Produit;Ventes\nTh\xe9;800", "preview-table");
+        expect("vide.csv", b"", "preview-table");
+        expect("a.png", b"not an image", "preview-image");
+        let pdf = demo.file("ventes/bilan.pdf").unwrap();
+        expect("a.pdf", &pdf, "picture-0");
+        // It says what it can't show, and still saves it.
+        expect("abime.pdf", b"%PDF-", "save-shown");
+        assert!(cx.debug_bounds("preview-pages").is_none());
+
+        // A text is changed, then shown again.
+        demo.save_file("vues/a.md", b"# Un", true).unwrap();
+        show(cx, "vues/a.md");
+        assert!(cx.debug_bounds("preview-markdown").is_some());
+        click(cx, "edit-shown");
+        assert!(cx.debug_bounds("preview-markdown").is_none());
+        cx.simulate_input("Titre\n");
+        click(cx, "save-file");
+        assert_eq!(demo.file("vues/a.md").unwrap(), b"Titre\n# Un");
+        assert!(cx.debug_bounds("preview-markdown").is_some());
+
+        // Those of the server are only read.
+        demo.save_file("projets/a/sources/a.md", b"Un", true)
+            .unwrap();
+        show(cx, "projets/a/sources/a.md");
+        assert!(cx.debug_bounds("preview-markdown").is_some());
+        assert!(cx.debug_bounds("edit-shown").is_none());
     }
 
     #[gpui::test]

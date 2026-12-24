@@ -30,6 +30,7 @@ Ses routes sont documentées sur <http://127.0.0.1:3000/docs>. `cargo run -p app
 | `protocol`, `client` | Les types échangés, et de quoi appeler l'API |
 | `app` | L'app de bureau, avec gpui |
 | `typeset`, `chart` | Les PDF et les graphiques |
+| `documents` | La lecture des PDF, Word, Excel et PowerPoint |
 
 Le détail est dans le code : `cargo doc --workspace --no-deps --open`.
 

@@ -27,7 +27,6 @@ use uuid::Uuid;
 
 use typeset::Files;
 
-use crate::extract::{self, has_extension};
 use crate::projects::{draft_of, is_given, is_written, pdf_of};
 use crate::text::{part, split, split_start};
 
@@ -204,8 +203,9 @@ impl Workspace {
     fn read(&self, path: &str, start: usize) -> Result<String, BoxError> {
         let text = match is_document(&self.file(path)?) {
             true => self.shown(path, 0)?.text,
-            false => String::from_utf8(self.bytes(path, MAX_SIZE)?)
-                .map_err(|_| "this is neither a text, a PDF, a Word nor an Excel document")?,
+            false => documents::decode(&self.bytes(path, MAX_SIZE)?).ok_or(
+                "this is neither a text, nor a PDF, a Word, an Excel or a PowerPoint document",
+            )?,
         };
         Ok(part(&text, start))
     }
@@ -260,8 +260,9 @@ impl Workspace {
     fn shown(&self, path: &str, max_pages: usize) -> Result<Document, BoxError> {
         let file = self.file(path)?;
         let extract = match () {
-            () if has_extension(&file, "docx") => Some(extract::docx as fn(&[u8]) -> _),
-            () if has_extension(&file, "xlsx") => Some(extract::xlsx as _),
+            () if has_extension(&file, "docx") => Some(documents::docx as fn(&[u8]) -> _),
+            () if has_extension(&file, "xlsx") => Some(documents::xlsx as _),
+            () if has_extension(&file, "pptx") => Some(slides as _),
             () => None,
         };
         if let Some(extract) = extract {
@@ -272,10 +273,11 @@ impl Workspace {
             });
         }
         if !is_pdf(&file) {
-            let text = String::from_utf8(self.bytes(path, MAX_SIZE)?);
+            let text = documents::decode(&self.bytes(path, MAX_SIZE)?);
             return Ok(Document {
                 path: readable(&file),
-                text: text.map_err(|_| "only texts, PDF, Word and Excel files can be shown")?,
+                text: text
+                    .ok_or("only texts, PDF, Word, Excel and PowerPoint files can be shown")?,
                 ..Document::default()
             });
         }
@@ -288,7 +290,7 @@ impl Workspace {
             // It comes from elsewhere.
             return Ok(Document {
                 path: readable(&file),
-                text: extract::pdf(&self.bytes(path, MAX_BINARY_SIZE)?)?,
+                text: documents::pdf(&self.bytes(path, MAX_BINARY_SIZE)?)?,
                 ..Document::default()
             });
         };
@@ -576,13 +578,28 @@ impl Skill for ListFiles {
     }
 }
 
+fn has_extension(path: &Path, expected: &str) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+}
+
+/// The text of a PowerPoint document, slide after slide.
+fn slides(content: &[u8]) -> Result<String, BoxError> {
+    let slides = documents::pptx(content)?.into_iter().enumerate();
+    let slides = slides.map(|(index, text)| format!("----\nSLIDE {}\n{text}\n", index + 1));
+    Ok(slides.collect::<String>().trim().to_owned())
+}
+
 fn is_pdf(path: &Path) -> bool {
     has_extension(path, "pdf")
 }
 
 /// Whether [`Workspace::shown`] knows how to read it, although it is not a text.
 fn is_document(path: &Path) -> bool {
-    is_pdf(path) || has_extension(path, "docx") || has_extension(path, "xlsx")
+    is_pdf(path)
+        || ["docx", "xlsx", "pptx"]
+            .iter()
+            .any(|it| has_extension(path, it))
 }
 
 struct ReadFile(Workspace);
@@ -593,9 +610,9 @@ impl Skill for ReadFile {
     }
 
     fn description(&self) -> &str {
-        "Reads a text file of the workspace, or the text of a PDF, of a Word document (.docx) \
-         or of an Excel document (.xlsx: every sheet, with tabs between the cells), without its \
-         layout nor its images. The input is its relative path. Long files are read \
+        "Reads a text file of the workspace, or the text of a PDF, of a Word (.docx) or \
+         PowerPoint (.pptx) document, or of an Excel one (.xlsx: every sheet, with tabs between \
+         the cells), without its layout nor its images. The input is its relative path. Long files are read \
          in parts: the output then ends with the character to continue from, to be given alone on \
          a second line of the input."
     }
@@ -1054,9 +1071,13 @@ mod tests {
     #[test]
     fn unreadable_files_are_errors() {
         let mut fixture = Fixture::new();
-        fixture.write("image.png", [0xFF, 0xD8]);
+        fixture.write("image.png", [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
         fixture.write("big.txt", vec![b'a'; MAX_SIZE as usize + 1]);
         fs::create_dir(fixture.path("directory")).unwrap();
+
+        // As Excel saves a table in France.
+        fixture.write("ventes.csv", b"Th\xe9;800");
+        assert_eq!(fixture.run("read_file", "ventes.csv").unwrap(), "Thé;800");
 
         for path in ["image.png", "big.txt", "directory", "missing", "", "."] {
             assert!(fixture.run("read_file", path).is_err(), "{path}");

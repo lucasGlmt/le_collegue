@@ -1,14 +1,12 @@
-//! What documents made by other programs say.
-
 use std::io::{Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 
 use calamine::{DataRef, ExcelDateTime, Reader as _, SheetType, Xlsx};
-use engine::BoxError;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use serde_json::Value;
+
+use crate::Error;
 
 /// Longest content of a Word or Excel document, in bytes, once decompressed.
 const MAX_XML: u64 = 50 * 1024 * 1024;
@@ -16,9 +14,15 @@ const MAX_XML: u64 = 50 * 1024 * 1024;
 /// Longest text of an Excel document, in bytes: the same as for a text file.
 const MAX_TEXT: usize = 1024 * 1024;
 
-pub(crate) fn has_extension(path: &Path, expected: &str) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+/// The text of a file, even if an old program wrote it, or `None` if it is something else.
+pub fn decode(content: &[u8]) -> Option<String> {
+    if let Ok(text) = std::str::from_utf8(content) {
+        return Some(text.into());
+    }
+    let is_text = |byte: &u8| *byte >= b' ' || byte.is_ascii_whitespace();
+    // The encoding of Excel and of Windows in western Europe.
+    let text = || encoding_rs::WINDOWS_1252.decode_without_bom_handling(content);
+    content.iter().all(is_text).then(|| text().0.into_owned())
 }
 
 /// The text of a PDF, without its layout.
@@ -26,7 +30,7 @@ pub(crate) fn has_extension(path: &Path, expected: &str) -> bool {
 /// # Errors
 ///
 /// If it is damaged, protected, or only made of images.
-pub(crate) fn pdf(content: &[u8]) -> Result<String, BoxError> {
+pub fn pdf(content: &[u8]) -> Result<String, Error> {
     // The library may panic on unusual files.
     let read = catch_unwind(AssertUnwindSafe(|| {
         pdf_extract::extract_text_from_mem(content)
@@ -48,7 +52,7 @@ const MAX_CELLS: usize = 2_000_000;
 type Workbook<'a> = Xlsx<Cursor<&'a [u8]>>;
 
 /// Opens an Excel document, unless it is too big.
-fn open(content: &[u8]) -> Result<Workbook<'_>, BoxError> {
+fn open(content: &[u8]) -> Result<Workbook<'_>, Error> {
     // A small file can hide a huge one.
     let mut archive = zip::ZipArchive::new(Cursor::new(content))
         .map_err(|error| format!("this is not an Excel document: {error}"))?;
@@ -82,7 +86,7 @@ fn names(workbook: &Workbook<'_>) -> Vec<String> {
 /// # Errors
 ///
 /// If it is damaged, protected or too big.
-pub(crate) fn sheets(content: &[u8]) -> Result<Vec<String>, BoxError> {
+pub fn sheets(content: &[u8]) -> Result<Vec<String>, Error> {
     Ok(names(&open(content)?))
 }
 
@@ -91,7 +95,7 @@ pub(crate) fn sheets(content: &[u8]) -> Result<Vec<String>, BoxError> {
 /// # Errors
 ///
 /// If it is damaged, protected or too big.
-pub(crate) fn table(content: &[u8], sheet: &str) -> Result<Vec<Vec<Value>>, BoxError> {
+pub fn table(content: &[u8], sheet: &str) -> Result<Vec<Vec<Value>>, Error> {
     let mut workbook = open(content)?;
     let mut cells = workbook.worksheet_cells_reader(sheet)?;
     let mut rows: Vec<Vec<Value>> = Vec::new();
@@ -128,7 +132,7 @@ pub(crate) fn table(content: &[u8], sheet: &str) -> Result<Vec<Vec<Value>>, BoxE
 /// # Errors
 ///
 /// If it is damaged, protected or too big: a part of a table would lead to wrong totals.
-pub(crate) fn xlsx(content: &[u8]) -> Result<String, BoxError> {
+pub fn xlsx(content: &[u8]) -> Result<String, Error> {
     let mut workbook = open(content)?;
     let mut text = String::new();
     for name in names(&workbook) {
@@ -215,26 +219,74 @@ fn shown_date(date: &ExcelDateTime) -> String {
 /// # Errors
 ///
 /// If it is damaged or protected.
-pub(crate) fn docx(content: &[u8]) -> Result<String, BoxError> {
+pub fn docx(content: &[u8]) -> Result<String, Error> {
     let mut archive = zip::ZipArchive::new(Cursor::new(content))?;
-    let mut xml = String::new();
-    archive
+    let xml = archive
         .by_name("word/document.xml")
-        .map_err(|_| "this is not a Word document")?
-        // A small file can hide a huge one.
-        .take(MAX_XML)
-        .read_to_string(&mut xml)?;
+        .map_err(|_| "this is not a Word document")?;
+    let text = written(&unpacked(xml, MAX_XML)?)?;
+    match text.trim() {
+        "" => Err("this document holds no text".into()),
+        text => Ok(text.to_owned()),
+    }
+}
 
-    let mut reader = Reader::from_str(&xml);
+/// The text of each slide of a PowerPoint document (.pptx), without its layout.
+///
+/// # Errors
+///
+/// If it is damaged, protected or too big.
+pub fn pptx(content: &[u8]) -> Result<Vec<String>, Error> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(content))
+        .map_err(|error| format!("this is not a PowerPoint document: {error}"))?;
+    let number = |name: &str| -> Option<u32> {
+        let name = name.strip_prefix("ppt/slides/slide")?;
+        name.strip_suffix(".xml")?.parse().ok()
+    };
+    let mut slides = Vec::new();
+    for index in 0..archive.len() {
+        let file = archive.by_index_raw(index)?;
+        if let Some(number) = number(&file.name()?) {
+            slides.push((number, index));
+        }
+    }
+    if slides.is_empty() {
+        return Err("this is not a PowerPoint document".into());
+    }
+    // They are numbered in the order they are shown.
+    slides.sort_unstable();
+    let mut left = MAX_XML;
+    let mut texts = Vec::new();
+    for (_, index) in slides {
+        let xml = unpacked(archive.by_index(index)?, left)?;
+        left -= xml.len() as u64;
+        texts.push(written(&xml)?.trim().to_owned());
+    }
+    Ok(texts)
+}
+
+/// What a part of a document holds. A small file can hide a huge one.
+fn unpacked(part: impl Read, max: u64) -> Result<String, Error> {
+    let mut xml = String::new();
+    part.take(max + 1).read_to_string(&mut xml)?;
+    match xml.len() as u64 > max {
+        true => Err("this document is too big to be read".into()),
+        false => Ok(xml),
+    }
+}
+
+/// The text of a part of a Word (w:) or of a PowerPoint (a:) document.
+fn written(xml: &str) -> Result<String, Error> {
+    let mut reader = Reader::from_str(xml);
     let mut text = String::new();
     let mut is_text = false;
     loop {
         match reader.read_event()? {
-            Event::Start(tag) if tag.name().as_ref() == "w:t" => is_text = true,
+            Event::Start(tag) if matches!(tag.name().as_ref(), "w:t" | "a:t") => is_text = true,
             Event::End(tag) => match tag.name().as_ref() {
-                "w:t" => is_text = false,
-                "w:p" | "w:tr" => text.push('\n'),
-                "w:tc" => {
+                "w:t" | "a:t" => is_text = false,
+                "w:p" | "w:tr" | "a:p" | "a:tr" => text.push('\n'),
+                "w:tc" | "a:tc" => {
                     // Cells of a line stay on it.
                     text.truncate(text.trim_end_matches('\n').len());
                     text.push('\t');
@@ -242,7 +294,7 @@ pub(crate) fn docx(content: &[u8]) -> Result<String, BoxError> {
                 _ => {}
             },
             Event::Empty(tag) => match tag.name().as_ref() {
-                "w:br" | "w:cr" => text.push('\n'),
+                "w:br" | "w:cr" | "a:br" => text.push('\n'),
                 "w:tab" => text.push('\t'),
                 _ => {}
             },
@@ -258,13 +310,9 @@ pub(crate) fn docx(content: &[u8]) -> Result<String, BoxError> {
                     _ => "",
                 }),
             },
-            Event::Eof => break,
+            Event::Eof => return Ok(text),
             _ => {}
         }
-    }
-    match text.trim() {
-        "" => Err("this document holds no text".into()),
-        text => Ok(text.to_owned()),
     }
 }
 
@@ -300,6 +348,34 @@ mod tests {
         assert_eq!(docx(&content).unwrap(), "R&D ét\nTea\t800\t\nEnd");
         assert!(docx(&word("")).is_err());
         assert!(docx(b"not a document").is_err());
+    }
+
+    #[test]
+    fn slides_are_read_in_their_order() {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut add = |name: &str, texts: &[&str]| {
+            let options = SimpleFileOptions::default();
+            archive.start_file(name, options).unwrap();
+            let paragraph = |text: &&str| format!("<a:p><a:r><a:t>{text}</a:t></a:r></a:p>");
+            let texts: String = texts.iter().map(paragraph).collect();
+            write!(archive, "<p:sld><p:txBody>{texts}</p:txBody></p:sld>").unwrap();
+        };
+        add("ppt/slides/slide10.xml", &["Merci"]);
+        add("ppt/slides/slide2.xml", &["R&amp;D", "800"]);
+        add("ppt/slides/slide1.xml", &[]);
+        add("ppt/slides/_rels/slide1.xml.rels", &["no"]);
+        add("ppt/notesSlides/notesSlide1.xml", &["no"]);
+        let content = archive.finish().unwrap().into_inner();
+        assert_eq!(pptx(&content).unwrap(), ["", "R&D\n800", "Merci"]);
+        assert!(pptx(&word("")).is_err());
+        assert!(pptx(b"not a document").is_err());
+    }
+
+    #[test]
+    fn texts_of_old_programs_are_read() {
+        assert_eq!(decode("Été".as_bytes()).unwrap(), "Été");
+        assert_eq!(decode(b"\xc9t\xe9;\x80\r\n").unwrap(), "Été;€\r\n");
+        assert!(decode(b"\x89PNG\r\n\x1a\n\0").is_none());
     }
 
     /// A workbook whose sheets have these rows, with a date (1), a date with its time (2), a

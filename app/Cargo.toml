@@ -8,6 +8,7 @@ license.workspace = true
 chart = { path = "../chart" }
 async-channel = "2.5.0"
 client = { path = "../client" }
+documents = { path = "../documents" }
 dirs = "6.0.0"
 dotenvy = "0.15.7"
 gpui = "0.3.0"
@@ -16,6 +17,8 @@ gpui-kit-assets = "1.1.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 i18n-embed = { version = "0.16.0", features = ["fluent-system", "rust-embed"] }
 i18n-embed-fl = "0.10.1"
+# The one of gpui.
+image = { version = "0.25", default-features = false }
 jiff = "1.1.1"
 protocol = { path = "../protocol" }
 serde_json = "1.0.157"

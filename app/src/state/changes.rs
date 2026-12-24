@@ -79,6 +79,15 @@ pub fn change(
     })
 }
 
+/// Whether the human can change this file: the server writes some of those of projects.
+pub fn is_editable(path: &str) -> bool {
+    let names: Vec<_> = path.split('/').collect();
+    !matches!(
+        names[..],
+        ["projets", _, "projet.md"] | ["projets", _, "sources", ..]
+    )
+}
+
 /// Reads a text of the workspace, to change it.
 pub fn read_text(api: &Arc<dyn Api>, path: &str, cx: &App) -> Task<Result<String, Error>> {
     let path = path.to_owned();

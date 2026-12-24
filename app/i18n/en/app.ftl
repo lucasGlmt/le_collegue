@@ -505,6 +505,10 @@ size-bytes = { $size } B
 size-kilobytes = { $size } KB
 size-megabytes = { $size } MB
 folder-empty = No file
+preview-failed = No preview. Download the file to open it.
+preview-empty = This sheet is empty.
+preview-slide = Slide { $number }
+download = Download
 files-omitted = { $count ->
     [one] { $count } more item not shown
    *[other] { $count } more items not shown

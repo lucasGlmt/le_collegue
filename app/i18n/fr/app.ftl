@@ -508,6 +508,10 @@ size-bytes = { $size } o
 size-kilobytes = { $size } Ko
 size-megabytes = { $size } Mo
 folder-empty = Aucun fichier
+preview-failed = Aperçu impossible. Téléchargez le fichier pour l'ouvrir.
+preview-empty = Cette feuille est vide.
+preview-slide = Diapositive { $number }
+download = Télécharger
 files-omitted = { $count ->
     [one] { $count } autre élément non affiché
    *[other] { $count } autres éléments non affichés

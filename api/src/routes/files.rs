@@ -70,7 +70,7 @@ struct NewFile {
 ///
 /// The body is its content, of 20 MiB at most. Colleagues are told about those in the
 /// directory `ressources` of the folder of their project: they can read texts, PDF files,
-/// Word and Excel documents.
+/// Word, Excel and PowerPoint documents.
 #[utoipa::path(
     put,
     path = "/",

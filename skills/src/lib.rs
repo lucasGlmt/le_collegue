@@ -8,7 +8,6 @@
 
 #![warn(missing_docs)]
 
-mod extract;
 pub mod files;
 mod html;
 pub mod mail;

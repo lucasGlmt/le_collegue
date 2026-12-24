@@ -26,7 +26,9 @@ Un travail qui aboutit à un document a son projet, avec un dossier et un histor
 
 Déposez dans `ressources/` ce qui explique le projet. Les résultats arrivent dans `livrables/`.
 
-Vos collègues lisent les textes, les PDF, Word et Excel, mais pas les PDF scannés.
+Vos collègues lisent les textes, les PDF, Word, Excel et PowerPoint, mais ni les images ni les PDF scannés.
+
+Cliquez sur un fichier pour le voir. Word et PowerPoint n'affichent que leur texte : téléchargez-les pour la mise en page.
 
 ## Obtenir un document
 

@@ -17,7 +17,6 @@ use engine::{BoxError, Skill};
 use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Object, Runtime, Value};
 use serde::{Deserialize, Serialize};
 
-use crate::extract;
 use crate::files::{MAX_BINARY_SIZE, Workspace};
 use crate::text::MAX_CHARS;
 
@@ -185,7 +184,7 @@ impl Reader {
     }
 
     fn sheets(&self, path: &str) -> Result<String, BoxError> {
-        Ok(serde_json::to_string(&extract::sheets(
+        Ok(serde_json::to_string(&documents::sheets(
             &self.bytes(path)?,
         )?)?)
     }
@@ -193,14 +192,14 @@ impl Reader {
     /// The rows of a sheet, or of the only one if there is no name.
     fn sheet(&self, path: &str, name: &str) -> Result<String, BoxError> {
         let content = self.bytes(path)?;
-        let names = extract::sheets(&content)?;
+        let names = documents::sheets(&content)?;
         let name = match (name, names.as_slice()) {
             ("", [only]) => only,
             _ => names.iter().find(|known| *known == name).ok_or_else(|| {
                 format!("give one of these sheets, as in table(path, sheet): {names:?}")
             })?,
         };
-        Ok(serde_json::to_string(&extract::table(&content, name)?)?)
+        Ok(serde_json::to_string(&documents::table(&content, name)?)?)
     }
 
     fn files(&self, folder: &str) -> Result<String, BoxError> {

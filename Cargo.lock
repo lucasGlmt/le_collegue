@@ -178,6 +178,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "alloca"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -273,6 +288,7 @@ dependencies = [
  "chart",
  "client",
  "dirs",
+ "documents",
  "dotenvy",
  "fluent-syntax",
  "gpui",
@@ -281,6 +297,7 @@ dependencies = [
  "gpui_platform",
  "i18n-embed",
  "i18n-embed-fl",
+ "image",
  "jiff 1.1.1",
  "protocol",
  "rust-embed",
@@ -982,6 +999,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "brotli"
+version = "8.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "5.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -1942,6 +1980,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "documents"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "encoding_rs",
+ "hayro",
+ "pdf-extract",
+ "quick-xml 0.43.0",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]
@@ -3627,6 +3678,7 @@ version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06be914cba56425c59b792fcfbb8af6ffa1e9c75c8bdb0fbca56037459c182e3"
 dependencies = [
+ "brotli",
  "hayro-postscript",
 ]
 
@@ -7909,16 +7961,14 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 name = "skills"
 version = "0.1.0"
 dependencies = [
- "calamine",
  "cap-std",
+ "documents",
  "encoding_rs",
  "engine",
  "html5gum",
  "imap",
  "lettre",
  "mail-parser",
- "pdf-extract",
- "quick-xml 0.43.0",
  "rquickjs",
  "rustls",
  "serde",
