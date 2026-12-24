@@ -8,7 +8,12 @@ use gpui::{
     px, relative, size,
 };
 
-const DURATION: Duration = Duration::from_millis(320);
+use super::slow_down;
+
+const DURATION: Duration = Duration::from_millis(420);
+
+/// Between things that come together.
+const STEP: Duration = Duration::from_millis(70);
 
 /// When something came on the screen.
 #[derive(Clone)]
@@ -19,9 +24,12 @@ pub struct Arrival {
 }
 
 impl Arrival {
-    pub fn now() -> Self {
+    /// The one of something that comes with others, `rank` of them before it.
+    pub fn nth(rank: usize) -> Self {
+        // Nobody waits for the last ones.
+        let rank = u32::try_from(rank.min(5)).unwrap_or(0);
         Self {
-            at: Instant::now(),
+            at: Instant::now() + STEP * rank,
             height: Rc::default(),
         }
     }
@@ -29,18 +37,24 @@ impl Arrival {
     /// From 0 to 1, fast then slower and slower.
     fn progress(&self) -> f32 {
         let time = self.at.elapsed().as_secs_f32() / DURATION.as_secs_f32();
-        1.0 - (1.0 - time.min(1.0)).powi(4)
+        slow_down(time)
     }
 }
 
 /// Makes room for `child` little by little while it appears, so that what is
-/// around slides instead of jumping. The view is drawn again until this ends.
-pub fn entrance(arrival: Option<&Arrival>, child: AnyElement, cx: &App) -> AnyElement {
+/// around slides instead of jumping. It comes from `side`, and from below. The view is drawn again until this ends.
+pub fn entrance(
+    arrival: Option<&Arrival>,
+    side: Pixels,
+    child: AnyElement,
+    cx: &App,
+) -> AnyElement {
     match arrival {
         Some(arrival) if arrival.progress() < 1.0 && !cx.reduce_motion() => {
             let progress = arrival.progress();
             Entrance {
                 progress,
+                side,
                 height: Rc::clone(&arrival.height),
                 child: div()
                     .w_full()
@@ -56,6 +70,7 @@ pub fn entrance(arrival: Option<&Arrival>, child: AnyElement, cx: &App) -> AnyEl
 
 struct Entrance {
     progress: f32,
+    side: Pixels,
     height: Rc<Cell<Pixels>>,
     child: AnyElement,
 }
@@ -102,7 +117,8 @@ impl Element for Entrance {
         window.request_animation_frame();
 
         let mut origin = bounds.origin;
-        origin.y += px(10.0) * (1.0 - self.progress);
+        origin.x += self.side * (1.0 - self.progress);
+        origin.y += px(24.0) * (1.0 - self.progress);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.child.prepaint_at(origin, window, cx);
         });

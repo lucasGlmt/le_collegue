@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -7,7 +8,7 @@ use uuid::Uuid;
 
 use crate::google::{Key, Tokens};
 use crate::i18n::problem;
-use crate::{Answer, File, Manifest, Problem};
+use crate::{Answer, File, Manifest, Problem, Reply, Request};
 
 /// Longer than what plugins wait for.
 const TIMEOUT: Duration = Duration::from_secs(45);
@@ -70,7 +71,8 @@ impl Network {
         let token = access
             .map(|(key, scope)| self.tokens.get(&self.agent, key, scope))
             .transpose()?
-            .map(|token| format!("Bearer {token}"));
+            .map(|token| ("authorization".to_owned(), format!("Bearer {token}")));
+        let headers: Vec<_> = headers(manifest, settings).chain(token).collect();
 
         // Only for the site that the human chose.
         let is_plain = url.scheme() == "http";
@@ -79,8 +81,8 @@ impl Network {
             Some(body) => {
                 let request = self.agent.post(url.as_str());
                 let mut request = request.config().https_only(!is_plain).build();
-                if let Some(token) = token {
-                    request = request.header("authorization", token);
+                for (name, value) in headers {
+                    request = request.header(name, value);
                 }
                 match body {
                     Body::Json(body) => request.send_json(body),
@@ -95,8 +97,8 @@ impl Network {
             None => {
                 let request = self.agent.get(url.as_str());
                 let mut request = request.config().https_only(!is_plain).build();
-                if let Some(token) = token {
-                    request = request.header("authorization", token);
+                for (name, value) in headers {
+                    request = request.header(name, value);
                 }
                 request.call()
             }
@@ -116,6 +118,65 @@ impl Network {
         })
     }
 
+    /// Does [`Host::exchange`](crate::Host::exchange).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`ask`](Self::ask).
+    pub fn exchange(
+        &self,
+        manifest: &Manifest,
+        settings: &BTreeMap<String, String>,
+        request: &Request<'_>,
+    ) -> Result<Reply, Problem> {
+        let (host, url) = address(manifest, settings, request.url)?;
+        let own = request.headers.iter();
+        let own = own.map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
+        let headers: Vec<_> = headers(manifest, settings).chain(own).collect();
+        let is_plain = url.scheme() == "http";
+        let answered = match request.body {
+            Some(body) => {
+                let sent = self.agent.post(url.as_str()).config();
+                let sent = sent.https_only(!is_plain);
+                let mut sent = sent.timeout_global(Some(request.timeout)).build();
+                for (name, value) in headers {
+                    sent = sent.header(name, value);
+                }
+                sent.send_json(body)
+            }
+            None => {
+                let sent = self.agent.delete(url.as_str()).config();
+                let sent = sent.https_only(!is_plain);
+                let mut sent = sent.timeout_global(Some(request.timeout)).build();
+                for (name, value) in headers {
+                    sent = sent.header(name, value);
+                }
+                sent.call()
+            }
+        };
+        let no_answer = || problem!("error-no-answer", host = host.as_str());
+        // The details may hold the address, and so a secret.
+        let mut response = answered.map_err(|_| no_answer())?;
+        let header = |name| response.headers().get(name)?.to_str().ok();
+        let session = header("mcp-session-id").map(str::to_owned);
+        let is_stream =
+            header("content-type").is_some_and(|kind| kind.starts_with("text/event-stream"));
+        let reader = response.body_mut().as_reader().take(MAX_SIZE);
+        let id = request.body.map_or(&Value::Null, |body| &body["id"]);
+        let body = match is_stream {
+            // Nothing is awaited.
+            true if id.is_null() => Value::Null,
+            // An answer that never comes must not look like an empty one.
+            true => event(BufReader::new(reader), id).ok_or_else(no_answer)?,
+            false => serde_json::from_reader(reader).unwrap_or_default(),
+        };
+        Ok(Reply {
+            status: response.status().as_u16(),
+            body,
+            session,
+        })
+    }
+
     /// Does [`Host::account`](crate::Host::account).
     ///
     /// # Errors
@@ -128,6 +189,27 @@ impl Network {
         let name = manifest.google.as_ref().map_or("", |google| &google.key);
         Ok(Key::parse(key(settings, name))?.client_email)
     }
+}
+
+/// Waits for the answer to a request of JSON-RPC among events. The stream may stay open
+/// after it.
+fn event(reader: impl BufRead, id: &Value) -> Option<Value> {
+    let mut data = String::new();
+    for line in reader.lines() {
+        let line = line.ok()?;
+        if let Some(part) = line.strip_prefix("data:") {
+            data.push_str(part.strip_prefix(' ').unwrap_or(part));
+            data.push('\n');
+        } else if line.is_empty() {
+            let message: Value = serde_json::from_str(&data).unwrap_or_default();
+            // Servers can ask things too, with their own ids.
+            if message["id"] == *id && message.get("method").is_none() {
+                return Some(message);
+            }
+            data.clear();
+        }
+    }
+    None
 }
 
 /// Writes a form. The boundary must not be in what it holds.
@@ -164,6 +246,11 @@ fn address(
     url: &str,
 ) -> Result<(String, Url), Problem> {
     if let Some(site) = &manifest.site
+        && url == format!("{{{site}}}")
+    {
+        return checked(key(settings, site));
+    }
+    if let Some(site) = &manifest.site
         && let Some(path) = url.strip_prefix(&format!("{{{site}}}/"))
     {
         return chosen(key(settings, site), &fill(path, settings));
@@ -193,15 +280,40 @@ fn address(
 }
 
 fn fill(url: &str, settings: &BTreeMap<String, String>) -> String {
-    let mut filled = url.to_owned();
+    replace(url, settings, encoded)
+}
+
+/// The headers of a plugin, filled in. Those that need a missing setting are left out.
+fn headers<'a>(
+    manifest: &'a Manifest,
+    settings: &'a BTreeMap<String, String>,
+) -> impl Iterator<Item = (String, String)> + 'a {
+    let is_missing = |value: &str| {
+        let mut all = manifest.settings.iter();
+        all.any(|s| !settings.contains_key(&s.key) && value.contains(&format!("{{{}}}", s.key)))
+    };
+    let filled = manifest.headers.iter();
+    let filled = filled.filter(move |(_, value)| !is_missing(value));
+    filled.map(|(name, value)| {
+        let value = replace(value, settings, str::to_owned);
+        (name.clone(), value)
+    })
+}
+
+fn replace(
+    text: &str,
+    settings: &BTreeMap<String, String>,
+    write: impl Fn(&str) -> String,
+) -> String {
+    let mut filled = text.to_owned();
     for (key, value) in settings {
-        filled = filled.replace(&format!("{{{key}}}"), &encoded(value));
+        filled = filled.replace(&format!("{{{key}}}"), &write(value));
     }
     filled
 }
 
-/// The address of a path in the site that the human chose. Returns its host too.
-fn chosen(site: &str, path: &str) -> Result<(String, Url), Problem> {
+/// The address of the site that the human chose. Returns its host too.
+fn checked(site: &str) -> Result<(String, Url), Problem> {
     let invalid = || problem!("error-invalid-address");
     let site = Url::parse(site).map_err(|_| invalid())?;
     let is_valid = matches!(site.scheme(), "http" | "https")
@@ -210,13 +322,20 @@ fn chosen(site: &str, path: &str) -> Result<(String, Url), Problem> {
         && site.query().is_none()
         && site.fragment().is_none();
     let host = site.host_str().filter(|_| is_valid).ok_or_else(invalid)?;
+    Ok((host.to_owned(), site))
+}
+
+/// The address of a path in this site. Returns its host too.
+fn chosen(site: &str, path: &str) -> Result<(String, Url), Problem> {
+    let invalid = || problem!("error-invalid-address");
+    let (host, site) = checked(site)?;
     let base = format!("{}/", site.as_str().trim_end_matches('/'));
     let url = Url::parse(&format!("{base}{path}")).map_err(|_| invalid())?;
     // The path must not leave the site.
     if !url.as_str().starts_with(&base) {
         return Err(invalid());
     }
-    Ok((host.to_owned(), url))
+    Ok((host, url))
 }
 
 /// Escapes what has a meaning in an address.
@@ -277,6 +396,8 @@ mod tests {
             ("http://[fd00::1]:9090", "http://[fd00::1]:9090/api?a=%7B"),
         ] {
             assert_eq!(address(site, "{url}/api?a=%7B").unwrap().1, full);
+            let alone = address(site, "{url}").unwrap().1;
+            assert_eq!(alone.trim_end_matches('/'), site.trim_end_matches('/'));
         }
         for wrong in [
             "",
@@ -288,6 +409,7 @@ mod tests {
             "http://10.8.0.1/#a",
         ] {
             assert!(address(wrong, "{url}/api").is_err(), "{wrong}");
+            assert!(address(wrong, "{url}").is_err(), "{wrong}");
         }
         let site = "http://10.8.0.1/metrics";
         for wrong in [
@@ -317,6 +439,21 @@ mod tests {
     }
 
     #[test]
+    fn secrets_are_written_in_headers() {
+        let manifest = crate::Manifest {
+            headers: vec![("authorization".into(), "Bearer {url}".into())],
+            ..Prometheus.manifest()
+        };
+        let settings = [("url".to_owned(), "a/b c".to_owned())].into();
+        let headers: Vec<_> = super::headers(&manifest, &settings).collect();
+        assert_eq!(
+            headers,
+            [("authorization".to_owned(), "Bearer a/b c".to_owned())]
+        );
+        assert_eq!(super::headers(&manifest, &[].into()).count(), 0);
+    }
+
+    #[test]
     fn a_chosen_site_is_reached_without_encryption() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let site = format!("http://{}", server.local_addr().unwrap());
@@ -334,6 +471,15 @@ mod tests {
             .unwrap();
         assert_eq!((answer.status, answer.body), (200, json!(42)));
         assert!(answering.join().unwrap().starts_with("GET /api HTTP/1.1"));
+    }
+
+    #[test]
+    fn answers_are_found_among_events() {
+        let events = |text: &str| super::event(text.as_bytes(), &json!(1));
+        let stream = "event: message\ndata: {\"method\":\"ping\",\"id\":1}\n\n: comment\n\n\
+             data: {\"id\":2,\"result\":0}\n\ndata: {\"id\":1,\r\ndata:\"result\":7}\r\n\r\nrest";
+        assert_eq!(events(stream), Some(json!({ "id": 1, "result": 7 })));
+        assert_eq!(events("data: {\"id\":2}\n\n"), None);
     }
 
     #[test]

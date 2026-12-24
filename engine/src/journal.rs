@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::review::Finding;
-use crate::{Project, Sprint};
+use crate::{Project, Promise, PromiseChange, Sprint};
 
 /// A dated [`Event`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +107,16 @@ pub enum Event {
     NoteRejected { title: String, error: String },
     /// A sprint started, progressed or ended. This is how it is now.
     SprintChanged { sprint: Sprint },
+    /// The agent promised something to the human, or ended a promise.
+    PromiseChanged {
+        title: String,
+        change: PromiseChange,
+        /// All those that are left to keep, the oldest first.
+        open: Vec<Promise>,
+    },
+    /// The agent looks by itself at what could help the human. It can only read, and
+    /// write a single message.
+    RoundStarted,
     /// The agent works on this project from now on.
     ProjectOpened { project: Project },
     /// The agent explained something to those who work on its project.

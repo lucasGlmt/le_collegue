@@ -5,12 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use engine::project::Action;
-use engine::{Activity, BoxError, Engine, Entry, Event};
+use engine::{Activity, BoxError, Engine, Entry, Event, Project};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use protocol::Update;
 use skills::files::Workspace;
-use skills::projects::folder;
 use store::{ProjectOverview, Store, StoreError};
 use uuid::Uuid;
 
@@ -62,7 +61,7 @@ pub(super) fn fill_folder(
     let Some(overview) = logged(lock(store).project(project)) else {
         return;
     };
-    let path = folder(&overview.project);
+    let path = workspace.project_folder(&overview.project);
     let warn = |error: BoxError| tracing::warn!(%error, folder = path, "can't fill the folder");
     for entry in new {
         if let Event::SkillSucceeded { skill, input, .. } = &entry.event
@@ -71,18 +70,33 @@ pub(super) fn fill_folder(
             workspace.keep_source(&path, input).unwrap_or_else(warn);
         }
     }
-    let history = logged(lock(store).project_history(project, 0, MAX_READ));
-    let sheet = sheet(
-        &overview.project.name,
-        &history,
-        &workspace.deliverables(&path),
-    );
-    workspace.write_sheet(&path, &sheet).unwrap_or_else(warn);
+    write_sheet(store, workspace, &overview.project);
+}
+
+/// Tells in the folder of a project what it is about. Failures are only logged.
+fn write_sheet(store: &Mutex<Store>, workspace: &Workspace, project: &Project) {
+    let path = workspace.project_folder(project);
+    let history = logged(lock(store).project_history(project.id, 0, MAX_READ));
+    let inside = format!("{path}/");
+    let resources = workspace.resources(&path).into_iter();
+    let resources: Vec<_> = resources
+        .map(|path| path.strip_prefix(&inside).unwrap_or(&path).to_owned())
+        .collect();
+    let deliverables = workspace.deliverables(&path);
+    let sheet = sheet(&project.name, &history, &resources, &deliverables);
+    if let Err(error) = workspace.write_sheet(&path, &sheet) {
+        tracing::warn!(%error, folder = path, "can't write what a project is about");
+    }
 }
 
 /// What a project is about, for the human as well as for agents. Their notes are left out:
 /// a reviewer, which may read this, must not know them.
-fn sheet(name: &str, history: &[Activity], deliverables: &[String]) -> String {
+fn sheet(
+    name: &str,
+    history: &[Activity],
+    resources: &[String],
+    deliverables: &[String],
+) -> String {
     let mut sources: Vec<&str> = Vec::new();
     let mut requests = String::new();
     for activity in history {
@@ -109,10 +123,12 @@ fn sheet(name: &str, history: &[Activity], deliverables: &[String]) -> String {
     }
     let list =
         |items: &[&str]| -> String { items.iter().map(|item| format!("- {item}\n")).collect() };
+    let resources: Vec<_> = resources.iter().map(String::as_str).collect();
     let deliverables: Vec<_> = deliverables.iter().map(String::as_str).collect();
     let mut sheet = format!("# {name}\n");
     for (title, content) in [
         ("Demandes", requests.trim_start().to_owned()),
+        ("Ressources", list(&resources)),
         ("Sources", list(&sources)),
         ("Livrables", list(&deliverables)),
     ] {
@@ -139,8 +155,9 @@ impl Supervisor {
     pub(super) fn with_projects(&self, engine: Engine) -> Engine {
         let store = || Arc::clone(&self.store);
         let (list, open, reviewed, read) = (store(), store(), store(), store());
-        let (shown, sources) = (self.factory.workspace(), self.factory.workspace());
-        let has_folder = shown.is_some();
+        let find = store();
+        let workspace = || self.factory.workspace();
+        let (shown, sources, held) = (workspace(), workspace(), workspace());
         engine
             .with_projects(
                 move || {
@@ -149,9 +166,14 @@ impl Supervisor {
                 },
                 move |id| {
                     let mut project = logged(lock(&open).open_project(id, SHOWN))?;
-                    project.folder = has_folder.then(|| folder(&project.project));
+                    if let Some(workspace) = &held {
+                        let folder = workspace.project_folder(&project.project);
+                        project.resources = workspace.resources(&folder);
+                        project.folder = Some(folder);
+                    }
                     Some(project)
                 },
+                move |name| Ok(lock(&find).find_or_create_project(name, SystemTime::now())?),
             )
             .with_reviews(
                 move |id| logged(lock(&reviewed).project_history(id, 0, MAX_READ)),
@@ -159,7 +181,7 @@ impl Supervisor {
                 move |id, path| {
                     let project = logged(lock(&read).project(id)).ok_or("unknown project")?;
                     let workspace = sources.as_ref().ok_or(NO_WORKSPACE)?;
-                    workspace.source(&folder(&project.project), path)
+                    workspace.source(&workspace.project_folder(&project.project), path)
                 },
             )
     }
@@ -186,7 +208,8 @@ impl Supervisor {
     }
 
     fn with_folder(&self, overview: ProjectOverview) -> (ProjectOverview, Option<String>) {
-        let folder = self.factory.workspace().map(|_| folder(&overview.project));
+        let workspace = self.factory.workspace();
+        let folder = workspace.map(|workspace| workspace.project_folder(&overview.project));
         (overview, folder)
     }
 
@@ -204,6 +227,49 @@ impl Supervisor {
     ) -> Result<Vec<Activity>, SupervisorError> {
         self.project(id)?;
         Ok(self.store().project_history(id, from, limit)?)
+    }
+
+    /// Creates a project, which colleagues join when their work needs it.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Store`], notably if the name is invalid or taken.
+    pub fn create_project(
+        &self,
+        name: &str,
+    ) -> Result<(ProjectOverview, Option<String>), SupervisorError> {
+        let project = self.store().create_project(name, SystemTime::now())?;
+        self.publish(Update::Everything);
+        self.project(project.id)
+    }
+
+    /// Gives another name to a project. Its folder stays where it is.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownProject`], or [`SupervisorError::Store`], notably if the
+    /// name is invalid or taken.
+    pub fn rename_project(
+        &self,
+        id: Uuid,
+        name: &str,
+    ) -> Result<(ProjectOverview, Option<String>), SupervisorError> {
+        if !self.store().rename_project(id, name)? {
+            return Err(SupervisorError::UnknownProject(id));
+        }
+        let renamed = self.project(id)?;
+        // It names the project, if it was already written.
+        if renamed.0.history_len > 0 {
+            self.describe(&renamed.0.project);
+        }
+        self.publish(Update::Everything);
+        Ok(renamed)
+    }
+
+    pub(super) fn describe(&self, project: &Project) {
+        if let Some(workspace) = self.factory.workspace() {
+            write_sheet(&self.store, &workspace, project);
+        }
     }
 
     /// Deletes a project and its history, and its folder if `with_files`. Agents that

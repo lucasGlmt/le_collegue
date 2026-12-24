@@ -57,6 +57,7 @@ impl Config {
     /// - `WEB_SITES`: domains separated by commas, none by default;
     /// - `MAIL_ADDRESS`, `MAIL_PASSWORD`, `MAIL_IMAP` and `MAIL_SMTP`: all or
     ///   none, and `MAIL_USER`, the address by default. See [`Account`].
+    ///   Only used the first time, see [`serve`](crate::serve).
     ///
     /// # Errors
     ///

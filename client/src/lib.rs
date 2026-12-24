@@ -16,9 +16,10 @@ mod http;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use jiff::civil::Time;
 use protocol::{
-    Action, Administration, Colleague, Delivery, Folder, GeneralMessage, HistoryPage, JournalPage,
-    Mission, Note, Project, Text, Update,
+    AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralMessage,
+    HistoryPage, JournalPage, Mission, NewAccount, Note, Project, Text, ToolChoice, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -68,6 +69,10 @@ pub trait Api: Send + Sync {
 
     /// Replaces the role of a colleague and how to behave.
     fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error>;
+
+    /// Chooses when a colleague looks by itself at what could help the human, to the minute.
+    /// `None` for never.
+    fn set_round(&self, id: Uuid, at: Option<Time>) -> Result<Colleague, Error>;
 
     /// Deletes a colleague and its conversation. Its missions are kept, without
     /// any colleague.
@@ -119,10 +124,19 @@ pub trait Api: Send + Sync {
     /// Makes agents ask again before reading a site.
     fn distrust_site(&self, domain: &str) -> Result<(), Error>;
 
-    /// Fills in the settings of a plugin and starts it.
+    /// Fills in the settings of an account, or of the first one of a plugin, and starts it.
     fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error>;
 
-    /// Stops a plugin and forgets its settings.
+    /// Adds an account to a plugin and starts it.
+    fn add_account(&self, plugin: &str, new: &NewAccount) -> Result<(), Error>;
+
+    /// Renames an account and chooses who can use it.
+    fn change_account(&self, id: &str, new: &AccountDetails) -> Result<(), Error>;
+
+    /// Chooses the tools of an account that colleagues can use, and how.
+    fn choose_tools(&self, id: &str, new: &ToolChoice) -> Result<(), Error>;
+
+    /// Stops an account, or the first one of a plugin, and forgets its settings.
     fn remove_plugin(&self, id: &str) -> Result<(), Error>;
 
     /// Checks that a plugin works and says what it did: with these settings,
@@ -140,6 +154,27 @@ pub trait Api: Send + Sync {
 
     /// A page of the history of a project, from the position `from`.
     fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error>;
+
+    /// Creates a project.
+    fn create_project(&self, name: &str) -> Result<Project, Error>;
+
+    /// Gives another name to a project.
+    fn rename_project(&self, id: Uuid, name: &str) -> Result<Project, Error>;
+
+    /// Deletes a project and its history, and its folder if `with_files`.
+    fn delete_project(&self, id: Uuid, with_files: bool) -> Result<(), Error>;
+
+    /// Saves a file. It replaces another one only if `replace`.
+    fn save_file(&self, path: &str, content: &[u8], replace: bool) -> Result<(), Error>;
+
+    /// Creates a folder.
+    fn create_folder(&self, path: &str) -> Result<(), Error>;
+
+    /// Moves or renames a file or a folder, without replacing anything.
+    fn move_file(&self, from: &str, to: &str) -> Result<(), Error>;
+
+    /// Deletes a file, or a folder with all it holds.
+    fn delete_file(&self, path: &str) -> Result<(), Error>;
 
     /// Watches what changes. The first update comes at once, then each one blocks
     /// until something changes. It ends when the API stops.

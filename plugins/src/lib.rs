@@ -14,6 +14,8 @@
 mod calendar;
 mod google;
 mod i18n;
+mod mail;
+mod mcp;
 mod network;
 mod prometheus;
 mod rich;
@@ -21,11 +23,14 @@ mod telegram;
 
 use std::error::Error;
 use std::fmt;
+use std::time::Duration;
 
 use protocol::{PluginStatus, SettingKind, Text};
 use serde_json::Value;
 
 pub use calendar::Calendar;
+pub use mail::{Mail, MailRequest, MailTrouble};
+pub use mcp::Mcp;
 pub use network::{Body, Network};
 pub use prometheus::Prometheus;
 pub use telegram::Telegram;
@@ -70,8 +75,9 @@ pub trait Plugin: Send + Sync {
         None
     }
 
-    /// What it lets colleagues do. This never changes.
-    fn tools(&self) -> Vec<Tool> {
+    /// What it lets colleagues do. This reaches nothing, and only changes with what is
+    /// kept for it.
+    fn tools(&self, _host: &dyn Host) -> Vec<Tool> {
         Vec::new()
     }
 
@@ -98,7 +104,7 @@ pub trait Plugin: Send + Sync {
     /// # Errors
     ///
     /// Why it would fail, for the colleague.
-    fn check(&self, _tool: &str, _input: &str) -> Result<(), Problem> {
+    fn check(&self, _host: &dyn Host, _tool: &str, _input: &str) -> Result<(), Problem> {
         Ok(())
     }
 
@@ -121,6 +127,8 @@ pub struct Tool {
     pub description: String,
     /// Whether the human must approve each use.
     pub requires_approval: bool,
+    /// The JSON schema of its input, unless the description says it all.
+    pub input: Option<Value>,
 }
 
 /// Something that a plugin looks for.
@@ -167,6 +175,25 @@ pub trait Messenger: Send + Sync {
     /// Any failure. This is tried again later.
     fn send(&self, host: &dyn Host, message: &Outgoing<'_>) -> Result<(), Problem>;
 
+    /// Asks the human to approve something, in a way that lets them reply at once. Returns
+    /// what identifies this message, to [settle](Self::settle) it. Only called once
+    /// [ready](PluginStatus::On).
+    ///
+    /// All that is asked must be shown, or no way to approve it be given.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is tried again later.
+    fn ask(&self, host: &dyn Host, approval: &Approval<'_>) -> Result<String, Problem>;
+
+    /// Shows what became of what was [asked](Self::ask), which can't be replied to
+    /// anymore. The message may have been deleted meanwhile: this is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Any failure. This is tried again later.
+    fn settle(&self, host: &dyn Host, message: &str, outcome: Outcome) -> Result<(), Problem>;
+
     /// Tells something to the human about a conversation, in the language that they use
     /// there. `thread` is the same as in [`Outgoing`].
     ///
@@ -198,13 +225,58 @@ pub struct Outgoing<'a> {
     pub thread: Option<&'a str>,
 }
 
-/// What the human writes.
+/// What a colleague can't do without the human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Approval<'a> {
+    /// Identifies it, in 40 characters or a few more. It is given back with the reply.
+    pub id: &'a str,
+    /// The name of the colleague.
+    pub author: &'a str,
+    /// The name of what it wants to use.
+    pub skill: &'a str,
+    /// The account that this is for, if there are several.
+    pub account: Option<&'a str>,
+    /// The mission that this would change, in a few words.
+    pub mission: Option<&'a str>,
+    /// What it would do exactly.
+    pub text: &'a str,
+    /// As in [`Outgoing`].
+    pub thread: &'a str,
+}
+
+/// What became of an [`Approval`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The human agreed, from anywhere.
+    Approved,
+    /// They refused.
+    Denied,
+    /// It does not wait for them anymore.
+    Outdated,
+}
+
+/// What comes from the human.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Incoming {
-    /// What they say.
-    pub text: String,
-    /// The one of the message that they reply to, if it was private.
-    pub thread: Option<String>,
+pub enum Incoming {
+    /// They write something.
+    Message {
+        /// What they say.
+        text: String,
+        /// The one of the message that they reply to, if it was private.
+        thread: Option<String>,
+    },
+    /// They agree to an [`Approval`].
+    Approved {
+        /// Its id. Nothing says that it still waits for them.
+        id: String,
+    },
+    /// They refuse it.
+    Denied {
+        /// Its id.
+        id: String,
+        /// Told to the colleague, in the language of the human.
+        reason: String,
+    },
 }
 
 /// What a plugin is, and all that it needs.
@@ -221,8 +293,16 @@ pub struct Manifest {
     /// The setting that holds the address of one more site, chosen by the human. It may
     /// be private, and over HTTP.
     pub site: Option<String>,
-    /// What the human has to fill in. All are required.
+    /// Whether it uses a mailbox, see [`Host::mail`]. Its settings are then `address`,
+    /// `password`, `imap`, `smtp`, and `user` if it is not the address.
+    pub mail: bool,
+    /// Whether it is not known in advance what its tools do. Each account then has a name,
+    /// and the human chooses which of its tools can be used, and how.
+    pub has_choice: bool,
+    /// What the human has to fill in.
     pub settings: Vec<Setting>,
+    /// Sent with all its requests: names, and values where `{key}` stands for a setting.
+    pub headers: Vec<(String, String)>,
     /// How its requests are signed for Google, if they are.
     pub google: Option<Google>,
 }
@@ -247,6 +327,8 @@ pub struct Setting {
     pub help: Text,
     /// What it holds.
     pub kind: SettingKind,
+    /// Whether it can be left out.
+    pub is_optional: bool,
 }
 
 /// What a plugin can do outside.
@@ -281,6 +363,16 @@ pub trait Host {
         file: &File<'_>,
     ) -> Result<Answer, Problem>;
 
+    /// Sends something to one of the sites of the [`Manifest`], for protocols that need more
+    /// than [`post`](Self::post).
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn exchange(&self, _request: &Request<'_>) -> Result<Reply, Problem> {
+        Err(Problem(Text::untranslated("this is not supported")))
+    }
+
     /// The content of a file of the workspace of colleagues, `None` if it can't be read.
     fn file(&self, path: &str) -> Option<Vec<u8>>;
 
@@ -290,6 +382,24 @@ pub trait Host {
     ///
     /// If there is none, or its key is invalid.
     fn account(&self) -> Result<String, Problem>;
+
+    /// Uses the mailbox of the settings, see [`Manifest::mail`].
+    ///
+    /// # Errors
+    ///
+    /// If there is none, or this fails.
+    fn mail(&self, _request: MailRequest<'_>) -> Result<String, Problem> {
+        Err(Problem(Text::untranslated("there is no mailbox")))
+    }
+
+    /// The mails received since a position, `None` the first time.
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn new_mails(&self, _since: Option<&str>) -> Result<News, Problem> {
+        Err(Problem(Text::untranslated("there is no mailbox")))
+    }
 
     /// A value kept for the plugin, until its settings change.
     ///
@@ -317,6 +427,30 @@ pub struct File<'a> {
     pub kind: &'static str,
     /// What it holds.
     pub content: Vec<u8>,
+}
+
+/// Something precise to send to a site.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    /// As in [`Host::post`]. It can also be the [`Manifest::site`] alone.
+    pub url: &'a str,
+    /// Sent besides those of the [`Manifest`].
+    pub headers: &'a [(&'a str, &'a str)],
+    /// Sent as JSON. Without any, this is a request to delete.
+    pub body: Option<&'a Value>,
+    /// How long to wait for the whole answer.
+    pub timeout: Duration,
+}
+
+/// What a site answers to a [`Request`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    /// The status of HTTP.
+    pub status: u16,
+    /// What JSON-RPC answers, even if it comes as events. Null if there is none.
+    pub body: Value,
+    /// The session of MCP that was opened, if there is one.
+    pub session: Option<String>,
 }
 
 /// What a site answers.

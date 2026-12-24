@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::slice;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
@@ -9,7 +10,7 @@ use engine::{
     Snapshot, Sprint, State, project::Action,
 };
 use rusqlite::Connection;
-use store::{Expense, GeneralMessage, Spending, Store, StoreError};
+use store::{Account, Expense, GeneralMessage, Spending, Store, StoreError};
 use uuid::Uuid;
 
 /// A database deleted at the end of the test.
@@ -241,8 +242,113 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v9, expected);
     let v10 = check_fixture(include_str!("fixtures/v10.sql"), new_events.clone());
     assert_eq!(v10, expected);
-    let v11 = check_fixture(include_str!("fixtures/v11.sql"), new_events);
+    let v11 = check_fixture(include_str!("fixtures/v11.sql"), new_events.clone());
     assert_eq!(v11, expected);
+    let v12 = check_fixture(include_str!("fixtures/v12.sql"), new_events.clone());
+    assert_eq!(v12, expected);
+    let v13 = check_fixture(include_str!("fixtures/v13.sql"), new_events.clone());
+    assert_eq!(v13, expected);
+    let v14 = check_fixture(include_str!("fixtures/v14.sql"), new_events);
+    assert_eq!(v14, expected);
+}
+
+#[test]
+fn rounds_and_promises_are_kept() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v14.sql"));
+    let mut store = database.open();
+    let colleague = Uuid::from_u128(12);
+    assert!(store.rounds().unwrap().is_empty());
+    store.save_round(colleague, Some(540), None).unwrap();
+    store.round_done(colleague, "2026-12-24").unwrap();
+    let round = store::Round {
+        at: 540,
+        last: Some("2026-12-24".into()),
+    };
+    assert_eq!(store.rounds().unwrap(), [(colleague, round)].into());
+    store.save_round(colleague, None, None).unwrap();
+    assert!(store.rounds().unwrap().is_empty());
+
+    let id = Uuid::from_u128(5);
+    let (mission, state, mut journal) = {
+        let snapshot = store.load(id).unwrap().unwrap();
+        let journal = snapshot.journal().to_vec();
+        (
+            snapshot.mission().clone(),
+            snapshot.state().clone(),
+            journal,
+        )
+    };
+    let promise = engine::Promise {
+        title: "Bilan".into(),
+        start: at(9, 0),
+        due: at(10, 0),
+    };
+    for (change, open) in [
+        (engine::PromiseChange::Made, vec![promise]),
+        (engine::PromiseChange::Kept, vec![]),
+    ] {
+        journal.push(Entry {
+            at: at(5, 0),
+            event: Event::PromiseChanged {
+                title: "Bilan".into(),
+                change,
+                open: open.clone(),
+            },
+        });
+        let snapshot = Snapshot::new(mission.clone(), state.clone(), journal.clone());
+        store.save(&snapshot).unwrap();
+        assert_eq!(store.mission(id).unwrap().unwrap().promises, open);
+    }
+}
+
+#[test]
+fn projects_have_different_names() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v13.sql"));
+    let names = |store: &Store| {
+        let mut projects: Vec<_> = store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .map(|it| (it.project.id.as_u128(), it.project.name))
+            .collect();
+        projects.sort();
+        projects
+    };
+    let mut store = database.open();
+    // The first one keeps its name, and nobody takes the one of another.
+    let expected = [
+        (0xf1, "Site"),
+        (0xf2, "été"),
+        (0xf3, "ÉTÉ ³"),
+        (0xf4, "Été ²"),
+        (0xf5, "Été ⁴"),
+    ]
+    .map(|(id, name)| (id, name.to_owned()));
+    assert_eq!(names(&store), expected);
+    drop(store);
+    store = database.open();
+    assert_eq!(names(&store), expected);
+
+    let mut find = |name: &str| store.find_or_create_project(name, at(9, 0));
+    assert_eq!(find(" ÉTÉ ").unwrap().id, Uuid::from_u128(0xf2));
+    let menu = find("Menu").unwrap();
+    assert_eq!(find("menu").unwrap(), menu);
+    assert!(matches!(find(" "), Err(StoreError::Project(_))));
+    let taken = store.create_project("MENU", at(9, 0));
+    assert!(matches!(taken, Err(StoreError::NameTaken)));
+    let cards = store.create_project("Cards", at(9, 0)).unwrap();
+    let taken = store.rename_project(cards.id, "Menu");
+    assert!(matches!(taken, Err(StoreError::NameTaken)));
+    assert!(store.rename_project(cards.id, " CARDS ").unwrap());
+    let renamed = store.project(cards.id).unwrap().unwrap();
+    assert_eq!(renamed.project.name, "CARDS");
+    assert!(!store.rename_project(Uuid::nil(), "Other").unwrap());
+    // Its name is free again.
+    assert!(store.delete_project(menu.id).unwrap());
+    let other = store.find_or_create_project("Menu", at(9, 0)).unwrap();
+    assert_ne!(other.id, menu.id);
 }
 
 #[test]
@@ -562,30 +668,66 @@ fn trusted_sites_are_kept() {
 }
 
 #[test]
-fn plugins_forget_everything_with_other_settings() {
+fn accounts_keep_what_plugins_had() {
     let database = Database::new();
-    database.create(include_str!("fixtures/v10.sql"));
+    database.create(include_str!("fixtures/v12.sql"));
     let mut store = database.open();
     let settings = |token: &str| [("token".to_owned(), token.to_owned())].into();
-    assert_eq!(
-        store.plugin_settings("telegram").unwrap(),
-        settings("12:ab")
-    );
-    let chat = |store: &Store| store.plugin_state("telegram", "chat").unwrap();
-    assert_eq!(chat(&store).as_deref(), Some("7"));
+    let telegram = Account {
+        id: "telegram".into(),
+        plugin: "telegram".into(),
+        name: String::new(),
+        access: None,
+    };
+    assert_eq!(store.accounts().unwrap(), slice::from_ref(&telegram));
+    let token = |store: &Store, id: &str| store.account_settings(id).unwrap();
+    assert_eq!(token(&store, "telegram"), settings("12:ab"));
+    let chat = |store: &Store, id: &str| store.plugin_state(id, "chat").unwrap();
+    assert_eq!(chat(&store, "telegram").as_deref(), Some("7"));
     store.save_plugin_state("telegram", "chat", "8").unwrap();
-    assert_eq!(chat(&store).as_deref(), Some("8"));
+    assert_eq!(chat(&store, "telegram").as_deref(), Some("8"));
 
-    store
-        .save_plugin_settings("telegram", &settings("13:cd"))
-        .unwrap();
-    assert_eq!(
-        store.plugin_settings("telegram").unwrap(),
-        settings("13:cd")
+    // Another one, for some colleagues only.
+    let (ada, bob) = (
+        Colleague::new("Ada").unwrap(),
+        Colleague::new("Bob").unwrap(),
     );
-    assert_eq!(chat(&store), None);
-    store.save_plugin_settings("telegram", &[].into()).unwrap();
-    assert!(store.plugin_settings("telegram").unwrap().is_empty());
+    store.save_colleague(&ada).unwrap();
+    store.save_colleague(&bob).unwrap();
+    let mut work = Account {
+        id: "telegram__work".into(),
+        name: "Work".into(),
+        access: Some(vec![ada.id(), bob.id()]),
+        ..telegram.clone()
+    };
+    store.save_account(&work, Some(&settings("13:cd"))).unwrap();
+    store
+        .save_plugin_state("telegram__work", "chat", "9")
+        .unwrap();
+    store.delete_colleague(bob.id()).unwrap();
+    work.access = Some(vec![ada.id()]);
+    assert_eq!(store.accounts().unwrap(), [telegram.clone(), work.clone()]);
+
+    // Its details change alone.
+    work.name = "Office".into();
+    work.access = None;
+    store.save_account(&work, None).unwrap();
+    assert_eq!(store.accounts().unwrap(), [telegram.clone(), work.clone()]);
+    assert_eq!(token(&store, "telegram__work"), settings("13:cd"));
+    assert_eq!(chat(&store, "telegram__work").as_deref(), Some("9"));
+    store.save_account(&work, Some(&settings("14:ef"))).unwrap();
+    assert_eq!(token(&store, "telegram__work"), settings("14:ef"));
+    assert_eq!(chat(&store, "telegram__work"), None);
+
+    work.access = Some(vec![bob.id()]);
+    work.name = "Lost".into();
+    assert!(store.save_account(&work, None).is_err());
+    assert_eq!(store.accounts().unwrap()[1].name, "Office");
+
+    store.delete_account("telegram__work").unwrap();
+    assert_eq!(store.accounts().unwrap(), [telegram]);
+    assert!(token(&store, "telegram__work").is_empty());
+    assert_eq!(token(&store, "telegram"), settings("12:ab"));
 }
 
 #[test]

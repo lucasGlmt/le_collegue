@@ -666,6 +666,8 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
         | Event::NoteRejected { .. }
         | Event::Slept { .. }
         | Event::Idled
+        | Event::PromiseChanged { .. }
+        | Event::RoundStarted
         | Event::Followed { .. }
         | Event::ProjectOpened { .. }
         | Event::ProjectNoted { .. }

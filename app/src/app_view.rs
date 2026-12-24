@@ -1,14 +1,14 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, ExternalPaths, FontWeight,
+    InputEvent, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, SystemNotification,
+    Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
@@ -17,13 +17,15 @@ use gpui_kit_assets::IconName;
 use protocol::Colleague;
 
 use crate::colleague_form::{ColleagueForm, Created};
-use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast, toast_error, toast_warning};
+use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence};
+use crate::file_viewer::{FileViewer, save_and_open};
 use crate::i18n::{APP_NAME, tr};
+use crate::labels;
 use crate::route::{Navigate, Route};
 use crate::screens::{
     AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
 };
-use crate::state::{FileError, Live, Missions, Place, download};
+use crate::state::{Live, Missions, News, Place, Seen, find, is_previewable, last_message};
 use crate::theme::scaled;
 
 /// The frame around screens, which also decides which one is shown.
@@ -37,41 +39,12 @@ pub struct AppView {
     screen: AnyView,
     /// Listens to the screen.
     _navigation: Subscription,
+    /// `None` until something is known: what is already there at the start is no news.
+    seen: Option<Seen>,
+    /// Where each notification of the system leads, by its tag.
+    notified: HashMap<SharedString, Route>,
     /// Those already opened, to keep what is being written there.
     channels: HashMap<Place, Entity<ChannelScreen>>,
-}
-
-/// Saves a file given by a colleague, then shows it.
-fn open_file(api: &Arc<dyn Api>, path: &str, window: &mut Window, cx: &mut App) {
-    let saving = download(api, path, cx);
-    window
-        .spawn(cx, async move |cx| {
-            let saved = saving.await;
-            cx.update(|window, cx| match saved {
-                Ok(path) => {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    toast(tr!("file-saved", name = name.as_ref()), window, cx);
-                    show_file(&path, cx);
-                }
-                Err(FileError::Api(error)) => toast_error(&error, window, cx),
-                Err(FileError::Disk(error)) => {
-                    let reason = error.to_string();
-                    toast_warning(tr!("file-not-saved", reason = reason), window, cx);
-                }
-            })
-        })
-        .detach();
-}
-
-/// Only opens what can't run anything: a colleague may have been deceived.
-fn show_file(path: &Path, cx: &App) {
-    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
-    match extension.to_str() {
-        Some("pdf" | "png" | "jpg" | "jpeg" | "txt" | "md" | "typ") => {
-            cx.open_with_system(path);
-        }
-        _ => cx.reveal_path(path),
-    }
 }
 
 /// Emitted when the human wants to use another API.
@@ -79,6 +52,9 @@ pub struct SignOut;
 
 /// Emitted when the human chose another language.
 pub struct LanguageChanged;
+
+/// Longest text of a notification of the system, in characters.
+const MAX_NOTIFICATION: usize = 200;
 
 impl EventEmitter<SignOut> for AppView {}
 
@@ -91,15 +67,27 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let files = Arc::clone(&api);
-        cx.set_global(FileOpener(Rc::new(move |path, window, cx| {
-            open_file(&files, path, window, cx);
-        })));
+        cx.set_global(FileOpener(Rc::new(
+            move |path, window, cx| match is_previewable(path) {
+                true => FileViewer::open(Arc::clone(&files), path, window, cx),
+                false => save_and_open(&files, path, window, cx),
+            },
+        )));
         let missions = cx.new(|cx| Missions::new(Arc::clone(&api), &live, cx));
         cx.observe_in(&missions, window, |this, _, window, cx| {
             this.forget_deleted(window, cx);
+            this.tell_news(window, cx);
             cx.notify();
         })
         .detach();
+
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        cx.on_system_notification_response(move |response, cx| {
+            // Fails if the window was closed.
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.open_notified(&response.tag, window, cx))
+            });
+        });
 
         let general = cx.new(|cx| {
             let api = Arc::clone(&api);
@@ -115,6 +103,8 @@ impl AppView {
             route: Route::Channel(Place::General),
             screen,
             _navigation: navigation,
+            seen: None,
+            notified: HashMap::new(),
             channels: HashMap::from([(Place::General, general)]),
         }
     }
@@ -137,6 +127,111 @@ impl AppView {
         };
         if !is_open {
             self.navigate(Route::Channel(Place::General), window, cx);
+        }
+    }
+
+    /// Notifies the human of what is new, unless the app is in front.
+    fn tell_news(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let missions = self.missions.read(cx);
+        let Some(seen) = Seen::of(missions) else {
+            return;
+        };
+        let Some(before) = self.seen.replace(seen.clone()) else {
+            return;
+        };
+        // They were read, maybe elsewhere.
+        let is_clear = |tag: &SharedString| seen.is_clear(tag.parse().ok(), missions);
+        let read: Vec<_> = self
+            .notified
+            .keys()
+            .filter(|tag| is_clear(tag))
+            .cloned()
+            .collect();
+        let news = seen.since(&before, missions);
+        for tag in read {
+            self.notified.remove(&tag);
+            cx.dismiss_system_notification(&tag).detach();
+        }
+        if window.is_window_active() {
+            return;
+        }
+        for news in news {
+            self.tell(news, cx);
+        }
+    }
+
+    fn tell(&mut self, news: News, cx: &mut Context<Self>) {
+        let missions = self.missions.read(cx);
+        match news {
+            News::Message(place) => {
+                let last = last_message(&self.api, place, missions, cx);
+                cx.spawn(async move |this, cx| {
+                    let Some((author, text)) = last.await else {
+                        return;
+                    };
+                    // Fails if the app was closed.
+                    let _ = this.update(cx, |this, cx| {
+                        let name = labels::name(this.missions.read(cx).colleague_name(author));
+                        let (tag, title) = match place {
+                            Place::General => {
+                                ("general".into(), tr!("notification-general", name = name))
+                            }
+                            Place::Private { colleague, .. } => (colleague.to_string(), name),
+                        };
+                        this.notify(tag, title, &text, Route::Channel(place), cx);
+                    });
+                })
+                .detach();
+            }
+            News::Waiting(id) => {
+                let Some(mission) = find(missions, id) else {
+                    return;
+                };
+                let colleague = mission.colleague_id.and_then(|id| missions.colleague(id));
+                let title = labels::name(colleague.map(|colleague| colleague.name.as_str()));
+                let state = labels::state(mission).unwrap_or_default();
+                let is_conversation = colleague.is_some_and(|it| it.conversation.id == id);
+                let (text, route) = match colleague {
+                    Some(colleague) if is_conversation => {
+                        (state, Route::Channel(private(colleague)))
+                    }
+                    _ => {
+                        let mission = labels::mission(&mission.objective);
+                        (format!("{mission}\n{state}"), Route::Mission(id))
+                    }
+                };
+                // The same as its messages: a single notification for each colleague.
+                let tag = mission.colleague_id.unwrap_or(id).to_string();
+                self.notify(tag, title, &text, route, cx);
+            }
+        }
+    }
+
+    /// Shows a notification of the system, instead of the one with the same tag.
+    fn notify(&mut self, tag: String, title: String, text: &str, route: Route, cx: &mut App) {
+        let tag = SharedString::from(tag);
+        // It is not drawn as in the app.
+        let text = text.replace("**", "").replace('`', "");
+        let mut body: String = text.trim().chars().take(MAX_NOTIFICATION).collect();
+        if body.len() < text.trim().len() {
+            body.push('…');
+        }
+        self.notified.insert(tag.clone(), route);
+        cx.show_system_notification(SystemNotification {
+            tag,
+            title: title.into(),
+            body: body.into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// Shows what a notification is about.
+    fn open_notified(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        cx.activate(true);
+        window.activate_window();
+        // It may come from before the app was started again.
+        if let Some(route) = self.notified.remove(tag) {
+            self.navigate(route, window, cx);
         }
     }
 
@@ -419,6 +514,23 @@ fn show<S: Render + EventEmitter<Navigate>>(
     (screen.into(), navigation)
 }
 
+/// While the last thing used is the keyboard, nothing reacts to the mouse, and files dropped from
+/// another program are ignored: dragging them only counts as a move of the mouse if it is sent
+/// again.
+fn wake_mouse(window: &mut Window, cx: &mut App) {
+    if !window.last_input_was_keyboard() {
+        return;
+    }
+    window.defer(cx, |window, cx| {
+        let moved = MouseMoveEvent {
+            position: window.mouse_position(),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: window.modifiers(),
+        };
+        window.dispatch_event(moved.to_platform_input(), cx);
+    });
+}
+
 impl Render for AppView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font_size = cx.theme().font_size;
@@ -428,6 +540,7 @@ impl Render for AppView {
             .text_size(font_size)
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_drag_move::<ExternalPaths>(|_, window, cx| wake_mouse(window, cx))
             .child(self.sidebar(cx))
             .child(div().flex_1().min_w_0().h_full().child(self.screen.clone()))
     }
@@ -435,10 +548,12 @@ impl Render for AppView {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use client::Demo;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, SystemNotificationResponse, TestAppContext, VisualTestContext};
     use gpui_component::{Root, WindowExt};
-    use protocol::State;
+    use protocol::{Action, State};
 
     use super::*;
 
@@ -753,6 +868,67 @@ mod tests {
     }
 
     #[gpui::test]
+    fn news_are_notified_unless_the_app_is_in_front(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_app_identity("test", "Test"));
+        let (demo, view, cx) = open_app(cx);
+        let marcel = demo.colleagues().unwrap()[1].clone();
+        let say = |text: &str, cx: &mut VisualTestContext| {
+            let text = text.into();
+            demo.act(marcel.conversation.id, &Action::Say { text })
+                .unwrap();
+            let live = view.read_with(cx, |view, _| view.live.clone());
+            live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+            cx.run_until_parked();
+        };
+        // What was already there is not news.
+        assert!(cx.shown_system_notifications().is_empty());
+        say("Tu es là ?", cx);
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].title.as_ref(), "Marcel");
+        assert_eq!(shown[0].body.as_ref(), "Bien reçu, je m'en occupe.");
+
+        // It asks for an approval, without a message.
+        say("https://example.com", cx);
+        let delivered = cx.delivered_system_notifications();
+        assert_eq!(delivered.len(), 1, "the previous one is replaced");
+        assert_eq!(delivered[0].body.as_ref(), tr!("state-approval"));
+
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: delivered[0].tag.clone(),
+            action_id: None,
+        });
+        cx.run_until_parked();
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Channel(private(&marcel)));
+
+        let count = cx.shown_system_notifications().len();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        demo.announce("Du nouveau ?").unwrap();
+        say("Merci", cx);
+        assert_eq!(cx.shown_system_notifications().len(), count);
+    }
+
+    #[gpui::test]
+    fn failures_are_explained_on_demand(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        // Lines out of sight are not drawn.
+        cx.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(2000.0)));
+        click(cx, "channel-1");
+        let is_shown = |cx: &mut VisualTestContext| cx.debug_bounds("reason-2-1").is_some();
+        assert!(!is_shown(cx));
+        click(cx, "failure-2");
+        assert!(is_shown(cx) && cx.debug_bounds("reason-2-0").is_some());
+        click(cx, "failure-2");
+        assert!(!is_shown(cx));
+
+        // What succeeded has nothing to explain.
+        click(cx, "general");
+        assert!(cx.debug_bounds("failure-2").is_none());
+    }
+
+    #[gpui::test]
     fn a_new_colleague_can_be_written_to_at_once(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         click(cx, "add-colleague");
@@ -805,10 +981,104 @@ mod tests {
         assert!(!saved.exists());
         cx.executor().allow_parking();
         click(cx, "file");
+        assert!(cx.debug_bounds("page-0").is_some());
+        // It is no text.
+        assert!(cx.debug_bounds("edit-shown").is_none());
+        click(cx, "save-shown");
         let content = std::fs::read(&saved).unwrap();
         let _ = std::fs::remove_file(&saved);
         assert_eq!(cx.opened_path(), Some(saved));
         assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
+    }
+
+    /// Drops a file of this computer on what has this selector.
+    fn drop_on(cx: &mut VisualTestContext, selector: &'static str, file: &Path) {
+        let position = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position,
+            paths: gpui::ExternalPaths(std::iter::once(file.to_owned()).collect()),
+        });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn files_go_with_messages(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        cx.executor().allow_parking();
+        let name = format!("app-attached-{}.txt", std::process::id());
+        let given = std::env::temp_dir().join(&name);
+        std::fs::write(&given, "one").unwrap();
+        let said = || {
+            let id = demo.colleagues().unwrap()[1].conversation.id;
+            let entries = demo.journal(id, 0).unwrap().entries.into_iter().rev();
+            let mut said = entries.filter_map(|entry| match entry.event {
+                protocol::Event::HumanSaid { text, .. } => Some(text),
+                _ => None,
+            });
+            said.next().unwrap_or_default()
+        };
+        let block = |name: &str| format!("```file\npieces-jointes/{name}\n```");
+
+        // Anywhere in the conversation, the text field included. Once is enough.
+        drop_on(cx, "channel", &given);
+        drop_on(cx, "draft", &given);
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        assert!(cx.debug_bounds("attachment-1").is_none());
+        cx.simulate_input("Résume ce fichier");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(said(), format!("Résume ce fichier\n\n{}", block(&name)));
+        assert!(cx.debug_bounds("attachment-0").is_none());
+        let path = format!("pieces-jointes/{name}");
+        assert_eq!(demo.file(&path).unwrap(), b"one");
+
+        // Another one of the same name replaces nothing, and needs no text.
+        std::fs::write(&given, "two").unwrap();
+        drop_on(cx, "channel", &given);
+        click(cx, "send");
+        let copy = name.replace(".txt", " (1).txt");
+        assert_eq!(said(), block(&copy));
+        assert_eq!(demo.file(&path).unwrap(), b"one");
+
+        // Nothing is lost if a file can't be sent.
+        drop_on(cx, "channel", &given);
+        std::fs::remove_file(&given).unwrap();
+        cx.simulate_input("Et là ?");
+        click(cx, "send");
+        assert_eq!(said(), block(&copy));
+        click(cx, "detach-0");
+        assert!(cx.debug_bounds("attachment-0").is_none());
+        click(cx, "send");
+        assert_eq!(said(), "Et là ?");
+    }
+
+    /// The API refuses this message: its file is already there, and stays with it.
+    #[gpui::test]
+    fn files_of_refused_messages_are_kept(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        cx.executor().allow_parking();
+        let name = format!("app-refused-{}.txt", std::process::id());
+        let given = std::env::temp_dir().join(&name);
+        std::fs::write(&given, "one").unwrap();
+        drop_on(cx, "channel", &given);
+        // Much quicker than typing it.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("a".repeat(4_000)));
+        cx.simulate_keystrokes("secondary-v");
+        click(cx, "send");
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        assert_eq!(demo.folder("pieces-jointes").unwrap().entries.len(), 1);
+        std::fs::remove_file(&given).unwrap();
+        // The text alone would be accepted.
+        click(cx, "detach-0");
+        click(cx, "send");
+        let id = demo.colleagues().unwrap()[1].conversation.id;
+        let entries = demo.journal(id, 0).unwrap().entries;
+        assert!(entries.iter().any(|entry| {
+            matches!(&entry.event, protocol::Event::HumanSaid { text, .. } if *text == "a".repeat(4_000))
+        }));
     }
 
     #[gpui::test]
@@ -832,14 +1102,129 @@ mod tests {
         let saved = crate::state::downloads().join("bilan-t4.pdf");
         cx.executor().allow_parking();
         click(cx, "file-0");
+        click(cx, "save-shown");
         let content = std::fs::read(&saved).unwrap();
         let _ = std::fs::remove_file(&saved);
         assert_eq!(cx.opened_path(), Some(saved));
         assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
 
         click(cx, "path-1");
         assert!(cx.debug_bounds("tab-history").is_some());
         click(cx, "path-0");
+        assert!(cx.debug_bounds("project-1").is_some());
+    }
+
+    /// Shows a file as when the human clicks on it.
+    fn show(cx: &mut VisualTestContext, path: &str) {
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let FileOpener(open) = cx.global();
+            let open = Rc::clone(open);
+            open(path, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn files_are_shown_in_the_app(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        cx.executor().allow_parking();
+        let mut expect = |name: &str, content: &[u8], shown: &'static str| {
+            let path = format!("vues/{name}");
+            demo.save_file(&path, content, true).unwrap();
+            show(cx, &path);
+            assert!(cx.debug_bounds(shown).is_some(), "{name}");
+        };
+        expect("a.txt", b"Bonjour", "preview-text");
+        expect("a.csv", b"Produit;Ventes\nTh\xe9;800", "preview-table");
+        expect("vide.csv", b"", "preview-table");
+        expect("a.png", b"not an image", "preview-image");
+        let pdf = demo.file("ventes/bilan.pdf").unwrap();
+        expect("a.pdf", &pdf, "picture-0");
+        // It says what it can't show, and still saves it.
+        expect("abime.pdf", b"%PDF-", "save-shown");
+        assert!(cx.debug_bounds("preview-pages").is_none());
+
+        // A text is changed, then shown again.
+        demo.save_file("vues/a.md", b"# Un", true).unwrap();
+        show(cx, "vues/a.md");
+        assert!(cx.debug_bounds("preview-markdown").is_some());
+        click(cx, "edit-shown");
+        assert!(cx.debug_bounds("preview-markdown").is_none());
+        cx.simulate_input("Titre\n");
+        click(cx, "save-file");
+        assert_eq!(demo.file("vues/a.md").unwrap(), b"Titre\n# Un");
+        assert!(cx.debug_bounds("preview-markdown").is_some());
+
+        // Those of the server are only read.
+        demo.save_file("projets/a/sources/a.md", b"Un", true)
+            .unwrap();
+        show(cx, "projets/a/sources/a.md");
+        assert!(cx.debug_bounds("preview-markdown").is_some());
+        assert!(cx.debug_bounds("edit-shown").is_none());
+    }
+
+    #[gpui::test]
+    fn the_human_manages_projects_and_files(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1300.0), gpui::px(1600.0)));
+        click(cx, "workspace");
+        assert!(cx.debug_bounds("delete-folder").is_none());
+        click(cx, "new-project");
+        cx.simulate_input("Refonte de la carte");
+        click(cx, "save-file");
+        // Its name is taken: the dialog stays open.
+        assert_eq!(demo.projects().unwrap().len(), 2);
+        cx.simulate_input(" 2");
+        click(cx, "save-file");
+        let project = demo.projects().unwrap()[0].clone();
+        assert_eq!(project.name, "Refonte de la carte 2");
+
+        // It is open. What is dropped there explains it.
+        let given = std::env::temp_dir().join(format!("app-given-{}.md", std::process::id()));
+        std::fs::write(&given, "Blue").unwrap();
+        cx.executor().allow_parking();
+        let drop_file = |cx: &mut VisualTestContext| drop_on(cx, "files", &given);
+        drop_file(cx);
+        let folder = format!("{}/ressources", project.folder.unwrap());
+        let names = || {
+            let entries = demo.folder(&folder).unwrap().entries.into_iter();
+            entries.map(|entry| entry.name).collect::<Vec<_>>()
+        };
+        let name = given.file_name().unwrap().to_str().unwrap();
+        assert_eq!(names(), [name]);
+
+        // The folder of resources is now shown. Nothing is replaced without asking.
+        std::fs::write(&given, "Red").unwrap();
+        drop_file(cx);
+        let path = format!("{folder}/{name}");
+        assert_eq!(demo.file(&path).unwrap(), b"Blue");
+        click(cx, "confirm");
+        assert_eq!(demo.file(&path).unwrap(), b"Red");
+        std::fs::remove_file(&given).unwrap();
+
+        click(cx, "edit-file-0");
+        cx.simulate_input("Dark ");
+        demo.save_file(&path, b"Green", true).unwrap();
+        click(cx, "save-file");
+        assert_eq!(demo.file(&path).unwrap(), b"Green");
+        click(cx, "cancel-file");
+        click(cx, "new-text");
+        cx.simulate_input("a");
+        click(cx, "save-file");
+        assert_eq!(names()[0], "a.md");
+        click(cx, "delete-file-0");
+        click(cx, "confirm");
+        assert_eq!(names(), [name]);
+
+        // The project itself.
+        click(cx, "path-1");
+        click(cx, "delete-folder");
+        click(cx, "confirm");
+        assert_eq!(demo.projects().unwrap().len(), 2);
         assert!(cx.debug_bounds("project-1").is_some());
     }
 
@@ -901,6 +1286,28 @@ mod tests {
         assert_ne!(after, before);
         assert!(after.contains("Oui.") && !after.contains("Non."));
         assert_eq!(after.replace("Oui.", "").trim(), before);
+    }
+
+    #[gpui::test]
+    fn the_daily_round_is_scheduled(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let round = |index: usize| demo.colleagues().unwrap()[index].round;
+        let at = |hour| Some(jiff::civil::time(hour, 0, 0, 0));
+        assert_eq!((round(0), round(1)), (at(9), None));
+        // Ada: what is not touched stays.
+        click(cx, "channel-0");
+        assert!(cx.debug_bounds("promise-1").is_some());
+        click(cx, "actions");
+        click(cx, "configure");
+        click(cx, "save-colleague");
+        assert_eq!(round(0), at(9));
+
+        click(cx, "actions");
+        click(cx, "configure");
+        click(cx, "round");
+        cx.simulate_keystrokes("down enter");
+        click(cx, "save-colleague");
+        assert_eq!(round(0), at(10));
     }
 
     #[gpui::test]
@@ -1089,6 +1496,108 @@ mod tests {
         click(cx, "remove-0");
         click(cx, "confirm");
         assert!(is_off());
+    }
+
+    #[gpui::test]
+    fn an_account_is_added_then_given_to_some_colleagues(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let accounts = || demo.administration().unwrap().plugins.remove(2).accounts;
+        let url = "http://10.0.0.1:9090";
+        click(cx, "administration");
+        click(cx, "tab-connectors");
+        click(cx, "set-up-2");
+        assert!(cx.debug_bounds("account-name").is_none());
+        click(cx, "setting-url");
+        cx.simulate_input(url);
+        click(cx, "save-plugin");
+        assert_eq!(accounts().len(), 1);
+
+        click(cx, "add-account-2");
+        click(cx, "setting-url");
+        cx.simulate_input(url);
+        // It needs a name.
+        click(cx, "save-plugin");
+        assert_eq!(accounts().len(), 1);
+        click(cx, "account-name");
+        cx.simulate_input("Home");
+        click(cx, "save-plugin");
+        assert_eq!(accounts()[1].name, "Home");
+        assert_eq!(accounts()[1].colleagues, None);
+
+        click(cx, "change-account-2-1");
+        assert!(cx.debug_bounds("for-colleague-0").is_none());
+        click(cx, "for-all");
+        click(cx, "for-colleague-0");
+        click(cx, "account-name");
+        cx.simulate_input("2");
+        click(cx, "save-account");
+        assert!(cx.debug_bounds("save-account").is_none());
+        let known = demo.colleagues().unwrap();
+        let allowed = accounts()[1].colleagues.clone().unwrap();
+        assert_eq!(accounts()[1].name, "Home2");
+        assert_eq!(allowed.len(), known.len() - 1);
+        assert!(!allowed.contains(&known[0].id));
+
+        click(cx, "remove-2-1");
+        click(cx, "confirm");
+        assert_eq!(accounts().len(), 1);
+    }
+
+    #[gpui::test]
+    fn an_optional_setting_can_be_left_out(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "administration");
+        click(cx, "tab-connectors");
+        click(cx, "set-up-3");
+        for (setting, value) in [
+            ("setting-address", "ada@example.com"),
+            ("setting-password", "secret"),
+            ("setting-imap", "imap.example.com"),
+        ] {
+            click(cx, setting);
+            cx.simulate_input(value);
+        }
+        click(cx, "save-plugin");
+        let accounts = || demo.administration().unwrap().plugins.remove(3).accounts;
+        assert!(accounts().is_empty());
+        click(cx, "setting-smtp");
+        cx.simulate_input("smtp.example.com");
+        click(cx, "save-plugin");
+        assert_eq!(accounts().len(), 1);
+    }
+
+    #[gpui::test]
+    fn tools_are_chosen_one_by_one(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "administration");
+        click(cx, "tab-connectors");
+        click(cx, "set-up-4");
+        click(cx, "setting-url");
+        cx.simulate_input("https://example.com/mcp");
+        // Even the first account needs a name.
+        click(cx, "save-plugin");
+        let plugin = || demo.administration().unwrap().plugins.remove(4);
+        assert!(plugin().accounts.is_empty());
+        click(cx, "account-name");
+        cx.simulate_input("GitHub");
+        click(cx, "save-plugin");
+        assert_eq!(plugin().accounts[0].name, "GitHub");
+
+        click(cx, "choose-tools-4");
+        click(cx, "tool-0");
+        click(cx, "tool-1");
+        click(cx, "tool-free-0");
+        click(cx, "save-tools");
+        let access = || -> Vec<_> {
+            let tools = plugin().accounts.remove(0).tools;
+            tools.into_iter().map(|tool| tool.access).collect()
+        };
+        use protocol::ToolAccess::{Always, Ask, Off};
+        assert_eq!(access(), [Always, Ask, Off]);
+        click(cx, "choose-tools-4");
+        click(cx, "tool-0");
+        click(cx, "save-tools");
+        assert_eq!(access(), [Off, Ask, Off]);
     }
 
     #[gpui::test]

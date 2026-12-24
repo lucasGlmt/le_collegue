@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::review::{Dossier, ReviewDecision};
 use crate::{
-    BoxError, Channel, Colleague, Entry, Memory, Mission, OpenProject, Project, SignalInfo,
-    SkillInfo, Sprint, State,
+    BoxError, Channel, Colleague, Entry, Memory, Mission, OpenProject, Project, Promise,
+    SignalInfo, SkillInfo, Sprint, State,
 };
 
 /// Chooses what an agent does next, typically by asking an LLM.
@@ -69,6 +69,9 @@ pub struct Context<'a> {
     pub mission: &'a Mission,
     /// In a conversation, the other missions of the colleague.
     pub missions: &'a [MissionBrief],
+    /// In a conversation, the names of the other colleagues that hear the human in the
+    /// general channel.
+    pub others: &'a [String],
     /// What happened so far, oldest first.
     pub journal: &'a [Entry],
     /// The notes to keep in mind.
@@ -85,6 +88,11 @@ pub struct Context<'a> {
     pub followed: &'a [String],
     /// The sprint that is running, if any.
     pub sprint: Option<&'a Sprint>,
+    /// What the agent promised to the human and has yet to do, the oldest first.
+    pub promises: &'a [Promise],
+    /// Whether nobody asked for anything: the agent looks by itself at what could help
+    /// the human. It can only read, write notes and send one message.
+    pub is_round: bool,
     /// The projects of all colleagues, the latest active first.
     pub projects: &'a [Project],
     /// The one that the agent works on, if any.
@@ -148,6 +156,22 @@ pub enum Decision {
     FinishStep,
     /// Give up the sprint.
     StopSprint,
+    /// Promise something to the human. This replaces the promise with the same title.
+    Promise {
+        /// What to do.
+        title: String,
+        /// When to be woken up to work on it.
+        start: SystemTime,
+        /// When it must be done.
+        due: SystemTime,
+    },
+    /// End a promise.
+    EndPromise {
+        /// Its title.
+        title: String,
+        /// Whether it is done, or else given up.
+        is_kept: bool,
+    },
     /// Work on a project from now on. It is created if none has this name.
     OpenProject {
         /// Its name.

@@ -1,0 +1,53 @@
+# Utiliser
+
+## Parler à vos collègues
+
+Le bouton « + » ajoute un collègue, avec son rôle et ses consignes. Écrivez-lui dans son canal, ou à tous dans « Général ». Là, `@Ada` ne s'adresse qu'à Ada.
+
+Demandez les choses simplement :
+
+- « Chaque lundi, fais-moi un point sur les ventes »
+- « Préviens-moi quand Paul m'écrit »
+- « Mets cette mission en pause »
+
+Ce qu'il doit retenir, dites-le-lui aussi. Vous pouvez relire et corriger sa mémoire depuis son canal.
+
+Pour lui donner un fichier, déposez-le dans la conversation ou cliquez sur le trombone. Il est rangé dans `pieces-jointes/`, 20 Mo au maximum.
+
+## Donner votre accord
+
+Un collègue vous demande avant d'envoyer un mail, de créer une mission, de remplacer un fichier qui n'est pas de lui ou de lire un site inconnu. Un point orange signale qu'il attend. Vous voyez exactement ce qu'il veut faire.
+
+Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver », dans l'app ou sur Telegram. « Toujours autoriser » vaut pour un site, et se retire dans Administration.
+
+## Travailler sur un projet
+
+Un travail qui aboutit à un document a son projet, avec un dossier et un historique. Vos collègues l'ouvrent eux-mêmes. Écrivez `/` suivi de son nom pour en parler : « continue /Bilan des ventes ».
+
+Déposez dans `ressources/` ce qui explique le projet. Les résultats arrivent dans `livrables/`.
+
+Vos collègues lisent les textes, les PDF, Word, Excel et PowerPoint, mais ni les images ni les PDF scannés.
+
+Cliquez sur un fichier pour le voir. Word et PowerPoint n'affichent que leur texte : téléchargez-les pour la mise en page.
+
+## Obtenir un document
+
+« Prépare le bilan du trimestre en PDF à partir de `ventes.xlsx`. »
+
+Un autre agent relit le document et compare les chiffres aux données avant qu'il vous soit rendu. Ce qui reste douteux vous est signalé. Pour un modèle à votre image, ajoutez un document [Typst](https://typst.app) au workspace, et vos polices dans `fonts/`.
+
+## Les laisser agir
+
+Un collègue choisit quand il se réveille. Il peut aussi réagir à un mail, à un rendez-vous ou à une alerte, une fois le [connecteur](connecter.md) configuré.
+
+S'il vous promet quelque chose pour jeudi, il le note et s'y tient. Ses engagements sont affichés dans son canal.
+
+Pour qu'il propose de lui-même, choisissez l'heure de son point du jour dans « Configurer ». Du lundi au vendredi, il regarde où en est le travail, et ne vous écrit que s'il a une idée utile.
+
+## Maîtriser les dépenses
+
+Administration montre le coût estimé par jour, par collègue et par mission. Donnez un plafond mensuel à un collègue : une fois atteint, il vous prévient et s'arrête. Suivre une boîte mail très remplie coûte plus cher, car chaque mail le réveille.
+
+## Ce qui sort de votre serveur
+
+Ce que vos collègues lisent est envoyé au fournisseur du modèle : fichiers, mails, pages web et réponses des connecteurs. Le reste ne quitte pas votre serveur, sauf ce qui passe par vos connecteurs.

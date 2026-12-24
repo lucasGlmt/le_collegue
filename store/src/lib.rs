@@ -33,9 +33,11 @@
 
 #![warn(missing_docs)]
 
+mod backups;
 mod migrations;
 mod plugins;
 mod projects;
+mod rounds;
 mod sites;
 mod spending;
 
@@ -44,13 +46,18 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
-use engine::{Colleague, Entry, Memory, Mission, MissionStatus, Note, Snapshot, Sprint, State};
+use engine::{
+    Colleague, Entry, Memory, Mission, MissionStatus, Note, Promise, Snapshot, Sprint, State,
+};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use backups::back_up;
+pub use plugins::Account;
 pub use projects::ProjectOverview;
+pub use rounds::Round;
 pub use spending::{Expense, Spending};
 
 /// Errors returned by a [`Store`].
@@ -79,6 +86,12 @@ pub enum StoreError {
     /// A migration left references to missing rows, and was cancelled.
     #[error("a migration broke references between tables")]
     BrokenMigration,
+    /// A project can't be created.
+    #[error(transparent)]
+    Project(#[from] engine::ProjectError),
+    /// Another project has this name.
+    #[error("another project has this name")]
+    NameTaken,
     /// The stored journal has entries that the saved one does not: the same
     /// mission is also being run elsewhere. Nothing was saved.
     #[error("mission {0} was changed by someone else")]
@@ -99,6 +112,8 @@ pub struct MissionOverview {
     pub pending_request: Option<usize>,
     /// The sprint that is running, see [`Engine::sprint`](engine::Engine::sprint).
     pub sprint: Option<Sprint>,
+    /// See [`Engine::promises`](engine::Engine::promises).
+    pub promises: Vec<Promise>,
 }
 
 /// A message read by the human and all colleagues, see [`Store::general`].
@@ -131,6 +146,7 @@ impl Store {
 
         let mut connection = Connection::open(path)?;
         migrations::run(&mut connection, path, migrations::ALL)?;
+        projects::name_apart(&mut connection)?;
         // Lets others read while we write.
         connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         connection.pragma_update(None, "foreign_keys", true)?;
@@ -550,6 +566,9 @@ const SELECT_MISSION: &str = "SELECT id, colleague_id, objective, status, state,
     ) END,
     (SELECT json_extract(event, '$.sprint_changed.sprint') FROM journal
         WHERE mission_id = missions.id AND kind = 'sprint_changed'
+        ORDER BY position DESC LIMIT 1),
+    (SELECT json_extract(event, '$.promise_changed.open') FROM journal
+        WHERE mission_id = missions.id AND kind = 'promise_changed'
         ORDER BY position DESC LIMIT 1) FROM missions";
 
 fn journal(
@@ -604,7 +623,12 @@ fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
         Some(sprint) if !mission.status().is_terminal() => serde_json::from_str(&sprint)?,
         _ => None,
     };
+    let promises = match row.get::<_, Option<String>>(9)? {
+        Some(promises) if !mission.status().is_terminal() => serde_json::from_str(&promises)?,
+        _ => Vec::new(),
+    };
     Ok(MissionOverview {
+        promises,
         sprint: sprint.filter(Sprint::is_running),
         mission,
         state,

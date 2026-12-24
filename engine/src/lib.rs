@@ -10,6 +10,7 @@
 //! - an [`Engine`] ties them together: it wakes up, asks the brain, runs skills,
 //!   logs everything in a journal and goes back to sleep;
 //! - a [`Sprint`] shows the steps of a long task to the human;
+//! - a [`Promise`] wakes it up in time for what it told the human;
 //! - a [`Project`] gathers what several agents do, and tells who did what;
 //! - a [review] gives a second look at what an agent made;
 //! - a [`Memory`] holds the notes it always keeps in mind;
@@ -46,6 +47,7 @@ pub mod journal;
 pub mod memory;
 pub mod mission;
 pub mod project;
+pub mod promise;
 pub mod review;
 pub mod skill;
 pub mod snapshot;
@@ -59,6 +61,7 @@ pub use journal::{Channel, Entry, Event, Report};
 pub use memory::{Author, Memory, MemoryError, Note};
 pub use mission::{Mission, MissionError, MissionStatus};
 pub use project::{Activity, Member, OpenProject, Project, ProjectError};
+pub use promise::{Promise, PromiseChange, PromiseError};
 pub use skill::{Skill, SkillInfo};
 pub use snapshot::Snapshot;
 pub use sprint::{Sprint, SprintError, Step, StepStatus};

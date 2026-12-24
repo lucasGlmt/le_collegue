@@ -3,12 +3,15 @@ use std::mem;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use jiff::civil::Time;
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Channel, Colleague, ColleagueSpending, DaySpending, Delivery,
-    Entry, Event, Folder, GeneralMessage, HistoryPage, JournalPage, MAX_CAP, MAX_INSTRUCTIONS,
-    Mission, MissionSpending, MissionStatus, Note, Plugin, PluginSetting, PluginStatus, Price,
-    Project, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, Update,
+    Account, AccountDetails, AccountTool, Action, Administration, Author, Channel, Colleague,
+    ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage,
+    JournalPage, MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
+    MissionStatus, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Promise,
+    PromiseChange, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text,
+    ToolAccess, ToolChoice, Update,
 };
 use uuid::Uuid;
 
@@ -35,8 +38,8 @@ struct World {
     /// The last ones, today being the last.
     days: Vec<Spent>,
     sites: BTreeSet<String>,
-    /// The plugins whose settings are filled in, by id.
-    plugged: BTreeSet<String>,
+    /// Those of all plugins. The id of each one starts with its plugin.
+    accounts: Vec<Account>,
     watchers: Vec<Sender<Update>>,
     files: Files,
 }
@@ -46,6 +49,7 @@ struct Member {
     id: Uuid,
     name: String,
     instructions: String,
+    round: Option<Time>,
     conversation: Simulated,
     read: Timestamp,
     /// Since the start of the month, its missions excluded.
@@ -75,6 +79,7 @@ impl Member {
             id: self.id,
             name: self.name.clone(),
             instructions: self.instructions.clone(),
+            round: self.round,
             unread: self.unread(),
             conversation: self.conversation.mission.clone(),
         }
@@ -120,7 +125,10 @@ impl Demo {
         world.announce("Bonjour à tous ! Qui peut préparer la réunion de jeudi ?");
         world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
 
+        world.members[0].round = Some(Time::constant(9, 0, 0, 0));
         let conversation = &mut world.members[0].conversation;
+        conversation.promise("Préparer l'ordre du jour de jeudi", 26);
+        conversation.promise("Relancer le traiteur", -3);
         conversation.note(
             "Style des mails",
             "Des mails courts, qui vont droit au but. Signer « Lucie ».",
@@ -147,6 +155,11 @@ impl Demo {
 
         let conversation = &mut world.members[1].conversation;
         conversation.hear("Tu as fini le bilan des ventes ?", Channel::Private);
+        conversation.log(Event::SkillFailed {
+            skill: "read_file".into(),
+            input: "ventes/decembre.csv".into(),
+            error: "No such file or directory (os error 2)".into(),
+        });
         conversation.say(
             "Presque : il me manque les chiffres de décembre. Tu les as ?\n\n\
              ```chart\n{\"type\": \"bar\", \"title\": \"Ventes du semestre\", \"unit\": \"€\", \
@@ -279,6 +292,14 @@ impl Demo {
         Self(Mutex::new(world))
     }
 
+    /// Tells that files or projects changed, if they did.
+    fn tell<T>(&self, change: Result<T, Error>) -> Result<T, Error> {
+        if change.is_ok() {
+            self.world().publish(Update::Everything);
+        }
+        change
+    }
+
     fn world(&self) -> MutexGuard<'_, World> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -299,6 +320,7 @@ impl World {
             id,
             name: name.into(),
             instructions: instructions.into(),
+            round: None,
             conversation,
             read: Timestamp::UNIX_EPOCH,
             spent: Spent::default(),
@@ -352,6 +374,31 @@ impl World {
             .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))
     }
 
+    fn accounts_of(&self, plugin: &str) -> Vec<Account> {
+        let accounts = self.accounts.iter();
+        let own = accounts.filter(|account| plugin_of(&account.id) == plugin);
+        own.cloned().collect()
+    }
+
+    /// Checks that this is an account, or a plugin.
+    fn check_account(&self, id: &str) -> Result<(), Error> {
+        match self.accounts.iter().any(|account| account.id == id) {
+            true => Ok(()),
+            false => check_plugin(id),
+        }
+    }
+
+    /// Checks that no other account of the plugin has this name.
+    fn check_account_name(&self, plugin: &str, id: Option<&str>, name: &str) -> Result<(), Error> {
+        let accounts = self.accounts_of(plugin);
+        let mut others = accounts.iter().filter(|a| Some(a.id.as_str()) != id);
+        let is_taken = others.any(|other| other.name.to_lowercase() == name.to_lowercase());
+        if is_taken || name.chars().count() > MAX_ACCOUNT_NAME {
+            return Err(refused("invalid_account", "invalid account"));
+        }
+        Ok(())
+    }
+
     fn find(&mut self, id: Uuid) -> Result<&mut Simulated, Error> {
         let conversations = self.members.iter_mut().map(|m| &mut m.conversation);
         self.missions
@@ -384,6 +431,7 @@ impl Simulated {
                 running: true,
                 journal_len: 0,
                 sprint: None,
+                promises: Vec::new(),
             },
             is_conversation: false,
             suspended: None,
@@ -428,6 +476,18 @@ impl Simulated {
         });
         self.rest();
         Some(reply)
+    }
+
+    /// Promises something to do in this many hours, or that is late if it is negative.
+    fn promise(&mut self, title: &str, hours: i64) {
+        self.log(Event::PromiseChanged {
+            title: title.into(),
+            change: PromiseChange::Made,
+        });
+        self.mission.promises.push(Promise {
+            title: title.into(),
+            due: Timestamp::now() + SignedDuration::from_hours(hours),
+        });
     }
 
     fn say(&mut self, text: &str) {
@@ -707,7 +767,7 @@ fn succeeded(skill: &str, input: &str, output: &str) -> Event {
     }
 }
 
-fn refused(code: &str, message: &str) -> Error {
+pub(crate) fn refused(code: &str, message: &str) -> Error {
     Error::Refused {
         code: code.into(),
         message: message.into(),
@@ -732,6 +792,41 @@ impl Api for Demo {
     fn project_history(&self, id: Uuid, from: usize) -> Result<HistoryPage, Error> {
         let history = self.world().files.history(id, from);
         history.ok_or_else(|| refused("unknown_project", "unknown project"))
+    }
+
+    fn create_project(&self, name: &str) -> Result<Project, Error> {
+        let created = self.world().files.create_project(name);
+        self.tell(created)
+    }
+
+    fn rename_project(&self, id: Uuid, name: &str) -> Result<Project, Error> {
+        let renamed = self.world().files.rename_project(id, name);
+        self.tell(renamed)
+    }
+
+    fn delete_project(&self, id: Uuid, with_files: bool) -> Result<(), Error> {
+        let deleted = self.world().files.delete_project(id, with_files);
+        self.tell(deleted)
+    }
+
+    fn save_file(&self, path: &str, content: &[u8], replace: bool) -> Result<(), Error> {
+        let saved = self.world().files.save(path, content, replace);
+        self.tell(saved)
+    }
+
+    fn create_folder(&self, path: &str) -> Result<(), Error> {
+        let created = self.world().files.create_folder(path);
+        self.tell(created)
+    }
+
+    fn move_file(&self, from: &str, to: &str) -> Result<(), Error> {
+        let moved = self.world().files.rename(from, to);
+        self.tell(moved)
+    }
+
+    fn delete_file(&self, path: &str) -> Result<(), Error> {
+        let deleted = self.world().files.delete(path);
+        self.tell(deleted)
     }
 
     fn colleagues(&self) -> Result<Vec<Colleague>, Error> {
@@ -759,10 +854,26 @@ impl Api for Demo {
         Ok(colleague)
     }
 
+    fn set_round(&self, id: Uuid, at: Option<Time>) -> Result<Colleague, Error> {
+        let mut world = self.world();
+        let member = world.member(id)?;
+        member.round = at.map(|at| Time::constant(at.hour(), at.minute(), 0, 0));
+        let colleague = member.describe();
+        world.publish(Update::Everything);
+        Ok(colleague)
+    }
+
     fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {
         let mut world = self.world();
         world.member(id)?;
         world.members.retain(|member| member.id != id);
+        for colleagues in world
+            .accounts
+            .iter_mut()
+            .filter_map(|a| a.colleagues.as_mut())
+        {
+            colleagues.retain(|colleague| *colleague != id);
+        }
         world.general.retain(|message| message.author != Some(id));
         for simulated in &mut world.missions {
             if simulated.mission.colleague_id != Some(id) {
@@ -918,9 +1029,11 @@ impl Api for Demo {
             version: env!("CARGO_PKG_VERSION").into(),
             sites: world.sites.iter().cloned().collect(),
             plugins: vec![
-                telegram(world.plugged.contains("telegram")),
-                calendar(world.plugged.contains("google-calendar")),
-                prometheus(world.plugged.contains("prometheus")),
+                telegram(world.accounts_of("telegram")),
+                calendar(world.accounts_of("google-calendar")),
+                prometheus(world.accounts_of("prometheus")),
+                mail(world.accounts_of("mail")),
+                mcp(world.accounts_of("mcp")),
             ],
             setup: Setup {
                 provider: "openai".into(),
@@ -930,7 +1043,6 @@ impl Api for Demo {
                     output: 500_000,
                 }),
                 web_sites: vec!["rust-lang.org".into(), "lemonde.fr".into()],
-                mail: Some("equipe@example.com".into()),
             },
             month,
             days,
@@ -963,32 +1075,112 @@ impl Api for Demo {
     }
 
     fn set_up_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<(), Error> {
-        check_settings(id, values)?;
         let mut world = self.world();
-        world.plugged.insert(id.to_owned());
+        world.check_account(id)?;
+        if id == "mcp" {
+            return Err(refused("invalid_account", "invalid account"));
+        }
+        check_settings(plugin_of(id), values)?;
+        if world.accounts.iter().all(|account| account.id != id) {
+            world.accounts.push(Account {
+                id: id.into(),
+                name: String::new(),
+                colleagues: None,
+                status: set_up_status(id),
+                tools: Vec::new(),
+            });
+        }
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn add_account(&self, plugin: &str, new: &NewAccount) -> Result<(), Error> {
+        check_plugin(plugin)?;
+        let name = new.name.trim();
+        let slug = name
+            .to_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let id = format!("{plugin}__{slug}");
+        let mut world = self.world();
+        if name.is_empty() || plugin == "telegram" {
+            return Err(refused("invalid_account", "invalid account"));
+        }
+        check_settings(plugin, &new.values)?;
+        world.check_account_name(plugin, None, name)?;
+        world.accounts.push(Account {
+            id,
+            name: name.into(),
+            colleagues: None,
+            status: set_up_status(plugin),
+            tools: match plugin {
+                "mcp" => tools(),
+                _ => Vec::new(),
+            },
+        });
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn change_account(&self, id: &str, new: &AccountDetails) -> Result<(), Error> {
+        let mut world = self.world();
+        if world.accounts.iter().all(|account| account.id != id) {
+            return Err(refused("unknown_plugin", "there is no such plugin"));
+        }
+        if id == "telegram" {
+            return Err(refused("invalid_account", "invalid account"));
+        }
+        for colleague in new.colleagues.iter().flatten() {
+            world.member(*colleague)?;
+        }
+        let name = new.name.trim();
+        world.check_account_name(plugin_of(id), Some(id), name)?;
+        if let Some(account) = world.accounts.iter_mut().find(|account| account.id == id) {
+            account.name = name.into();
+            account.colleagues.clone_from(&new.colleagues);
+        }
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn choose_tools(&self, id: &str, new: &ToolChoice) -> Result<(), Error> {
+        let mut world = self.world();
+        let account = world.accounts.iter_mut().find(|account| account.id == id);
+        let account =
+            account.ok_or_else(|| refused("unknown_plugin", "there is no such plugin"))?;
+        let is_known = |name: &String| account.tools.iter().any(|tool| tool.name == *name);
+        if !new.tools.keys().all(is_known) {
+            return Err(refused("invalid_settings", "invalid settings"));
+        }
+        for tool in &mut account.tools {
+            tool.access = new.tools.get(&tool.name).copied().unwrap_or_default();
+        }
         world.publish(Update::Everything);
         Ok(())
     }
 
     fn remove_plugin(&self, id: &str) -> Result<(), Error> {
-        check_plugin(id)?;
         let mut world = self.world();
-        world.plugged.remove(id);
+        world.check_account(id)?;
+        world.accounts.retain(|account| account.id != id);
         world.publish(Update::Everything);
         Ok(())
     }
 
     /// Only a value with a colon, as real ones have, is accepted.
     fn test_plugin(&self, id: &str, values: &BTreeMap<String, String>) -> Result<Text, Error> {
-        check_plugin(id)?;
-        if values.is_empty() && self.world().plugged.contains(id) {
-            return Ok(works(id));
+        let world = self.world();
+        world.check_account(id)?;
+        let plugin = plugin_of(id);
+        if values.is_empty() && world.accounts.iter().any(|account| account.id == id) {
+            return Ok(works(plugin));
         }
-        check_settings(id, values)?;
-        if id == "google-calendar" || values.values().all(|value| value.contains(':')) {
-            return Ok(works(id));
+        check_settings(plugin, values)?;
+        if matches!(plugin, "google-calendar" | "mail" | "mcp")
+            || values.values().all(|value| value.contains(':'))
+        {
+            return Ok(works(plugin));
         }
-        Err(Error::Plugin(match id {
+        Err(Error::Plugin(match plugin {
             "prometheus" => text("invalid address", "adresse invalide"),
             _ => text(
                 "Telegram rejected the bot token",
@@ -1037,12 +1229,134 @@ fn works(id: &str) -> Text {
             "Access to the calendar \"Demo\"",
             "Accès à l'agenda « Démo »",
         ),
+        "mcp" => text("Connected, 3 tools offered", "Connecté, 3 outils proposés"),
+        "mail" => text("Connected to the mailbox", "Connecté à la boîte"),
         "prometheus" => text("Prometheus 3.8.1 is responding", "Prometheus 3.8.1 répond"),
         _ => text("@demo_bot is responding.", "@demo_bot répond."),
     }
 }
 
-fn prometheus(is_plugged: bool) -> Plugin {
+/// What an account of MCP offers.
+fn tools() -> Vec<AccountTool> {
+    [
+        ("list_issues", "Lists the issues of a repository."),
+        ("create_issue", "Creates an issue in a repository."),
+        ("send_report", "Sends the weekly report to the team."),
+    ]
+    .map(|(name, description)| AccountTool {
+        name: name.into(),
+        description: description.into(),
+        access: ToolAccess::Off,
+    })
+    .into()
+}
+
+fn mcp(accounts: Vec<Account>) -> Plugin {
+    Plugin {
+        id: "mcp".into(),
+        name: "MCP".into(),
+        description: text(
+            "Your colleagues use the tools of another service, such as n8n or GitHub.",
+            "Vos collègues utilisent les outils d'un autre service, comme n8n ou GitHub.",
+        ),
+        hosts: Vec::new(),
+        settings: vec![
+            PluginSetting {
+                key: "url".into(),
+                label: text("Address of the MCP server", "Adresse du serveur MCP"),
+                help: text(
+                    "For example https://api.githubcopilot.com/mcp/",
+                    "Par exemple https://api.githubcopilot.com/mcp/",
+                ),
+                kind: SettingKind::Text,
+                is_optional: false,
+            },
+            PluginSetting {
+                key: "token".into(),
+                label: text("Token", "Jeton"),
+                help: text(
+                    "Sent to the server as “Bearer”.",
+                    "Envoyé au serveur comme « Bearer ».",
+                ),
+                kind: SettingKind::Secret,
+                is_optional: true,
+            },
+        ],
+        status: first_status(&accounts),
+        has_many: true,
+        has_choice: true,
+        accounts,
+    }
+}
+
+fn mail(accounts: Vec<Account>) -> Plugin {
+    let setting = |key: &str, en: &str, fr: &str, help: Text| PluginSetting {
+        key: key.into(),
+        label: text(en, fr),
+        help,
+        kind: match key {
+            "password" => SettingKind::Secret,
+            _ => SettingKind::Text,
+        },
+        is_optional: key == "user",
+    };
+    Plugin {
+        id: "mail".into(),
+        name: "E-mail".into(),
+        description: text(
+            "Your colleagues read your emails, and send some with your approval.",
+            "Vos collègues lisent vos e-mails et en envoient avec votre accord.",
+        ),
+        hosts: Vec::new(),
+        settings: vec![
+            setting(
+                "address",
+                "Email address",
+                "Adresse e-mail",
+                text(
+                    "Emails are sent from this address.",
+                    "Les e-mails sont envoyés depuis cette adresse.",
+                ),
+            ),
+            setting(
+                "password",
+                "Password",
+                "Mot de passe",
+                text(
+                    "Gmail requires an app password.",
+                    "Gmail exige un mot de passe d'application.",
+                ),
+            ),
+            setting(
+                "imap",
+                "Incoming server (IMAP)",
+                "Serveur de réception (IMAP)",
+                text("For example imap.gmail.com", "Par exemple imap.gmail.com"),
+            ),
+            setting(
+                "smtp",
+                "Outgoing server (SMTP)",
+                "Serveur d'envoi (SMTP)",
+                text("For example smtp.gmail.com", "Par exemple smtp.gmail.com"),
+            ),
+            setting(
+                "user",
+                "Username",
+                "Identifiant",
+                text(
+                    "If it is not the address.",
+                    "S'il est différent de l'adresse.",
+                ),
+            ),
+        ],
+        status: first_status(&accounts),
+        has_many: true,
+        has_choice: false,
+        accounts,
+    }
+}
+
+fn prometheus(accounts: Vec<Account>) -> Plugin {
     Plugin {
         id: "prometheus".into(),
         name: "Prometheus".into(),
@@ -1059,18 +1373,16 @@ fn prometheus(is_plugged: bool) -> Plugin {
                 "Par exemple http://10.0.0.1:9090",
             ),
             kind: SettingKind::Text,
+            is_optional: false,
         }],
-        status: if is_plugged {
-            PluginStatus::On {
-                text: works("prometheus"),
-            }
-        } else {
-            PluginStatus::Off
-        },
+        status: first_status(&accounts),
+        has_many: true,
+        has_choice: false,
+        accounts,
     }
 }
 
-fn calendar(is_plugged: bool) -> Plugin {
+fn calendar(accounts: Vec<Account>) -> Plugin {
     Plugin {
         id: "google-calendar".into(),
         name: "Google Calendar".into(),
@@ -1088,6 +1400,7 @@ fn calendar(is_plugged: bool) -> Plugin {
                     "Votre adresse Gmail, pour votre agenda principal.",
                 ),
                 kind: SettingKind::Text,
+                is_optional: false,
             },
             PluginSetting {
                 key: "key".into(),
@@ -1097,19 +1410,17 @@ fn calendar(is_plugged: bool) -> Plugin {
                     "Le contenu du fichier JSON téléchargé depuis Google Cloud.",
                 ),
                 kind: SettingKind::Secret,
+                is_optional: false,
             },
         ],
-        status: if is_plugged {
-            PluginStatus::On {
-                text: works("google-calendar"),
-            }
-        } else {
-            PluginStatus::Off
-        },
+        status: first_status(&accounts),
+        has_many: true,
+        has_choice: false,
+        accounts,
     }
 }
 
-fn telegram(is_plugged: bool) -> Plugin {
+fn telegram(accounts: Vec<Account>) -> Plugin {
     Plugin {
         id: "telegram".into(),
         name: "Telegram".into(),
@@ -1126,24 +1437,43 @@ fn telegram(is_plugged: bool) -> Plugin {
                 "Envoyez /newbot à @BotFather sur Telegram pour l'obtenir.",
             ),
             kind: SettingKind::Secret,
+            is_optional: false,
         }],
-        status: if is_plugged {
-            PluginStatus::ToLink {
-                text: text(
-                    "Open @demo_bot and press Start",
-                    "Ouvrez @demo_bot et appuyez sur Démarrer",
-                ),
-                url: "https://t.me/demo_bot?start=demo".into(),
-            }
-        } else {
-            PluginStatus::Off
+        status: first_status(&accounts),
+        has_many: false,
+        has_choice: false,
+        accounts,
+    }
+}
+
+fn first_status(accounts: &[Account]) -> PluginStatus {
+    let first = accounts.first();
+    first.map_or(PluginStatus::Off, |account| account.status.clone())
+}
+
+/// The status of an account once its settings are filled in.
+fn set_up_status(plugin: &str) -> PluginStatus {
+    match plugin {
+        "telegram" => PluginStatus::ToLink {
+            text: text(
+                "Open @demo_bot and press Start",
+                "Ouvrez @demo_bot et appuyez sur Démarrer",
+            ),
+            url: "https://t.me/demo_bot?start=demo".into(),
+        },
+        _ => PluginStatus::On {
+            text: works(plugin),
         },
     }
 }
 
+fn plugin_of(account: &str) -> &str {
+    account.split("__").next().unwrap_or_default()
+}
+
 fn check_plugin(id: &str) -> Result<(), Error> {
     match id {
-        "telegram" | "google-calendar" | "prometheus" => Ok(()),
+        "telegram" | "google-calendar" | "prometheus" | "mail" | "mcp" => Ok(()),
         _ => Err(refused("unknown_plugin", "there is no such plugin")),
     }
 }
@@ -1152,7 +1482,8 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
     check_plugin(id)?;
     let keys: &[&str] = match id {
         "google-calendar" => &["calendar", "key"],
-        "prometheus" => &["url"],
+        "prometheus" | "mcp" => &["url"],
+        "mail" => &["address", "password", "imap", "smtp"],
         _ => &["token"],
     };
     let is_filled = |key: &&str| {
@@ -1160,7 +1491,12 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
             .get(*key)
             .is_some_and(|value| !value.trim().is_empty())
     };
-    if !keys.iter().all(is_filled) || values.len() > keys.len() {
+    if !keys.iter().all(is_filled)
+        || values.keys().any(|key| {
+            !keys.contains(&key.as_str())
+                && !matches!((id, key.as_str()), ("mail", "user") | ("mcp", "token"))
+        })
+    {
         return Err(refused("invalid_settings", "invalid settings"));
     }
     Ok(())

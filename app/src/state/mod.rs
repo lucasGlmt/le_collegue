@@ -2,12 +2,15 @@
 //! background so that the window never freezes.
 
 mod administration;
+mod changes;
 mod connection;
 mod explorer;
 mod files;
 mod live;
 mod missions;
+mod news;
 mod open_mission;
+mod preview;
 mod projects;
 mod thread;
 
@@ -19,6 +22,7 @@ use protocol::{Action, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 pub use administration::Overview;
+pub use changes::{FileChange, Sent, attach, change, is_editable, join, name_of, read_text, send};
 pub use connection::{Connect, Credentials, connect, forget, load, save};
 pub use explorer::{Explorer, View};
 #[cfg(test)]
@@ -26,7 +30,9 @@ pub use files::downloads;
 pub use files::{FileError, download};
 pub use live::Live;
 pub use missions::Missions;
+pub use news::{News, Seen, find, last_message};
 pub use open_mission::{Change, Changed, OpenMission};
+pub use preview::{Preview, PreviewError, Sheet, is_previewable, preview};
 pub use projects::Projects;
 pub use thread::{Line, Notice, Place, Thread, Unsent, is_waiting};
 

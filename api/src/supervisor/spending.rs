@@ -39,6 +39,7 @@ impl Supervisor {
         let known = store.colleagues()?;
         let missions = store.missions()?;
         let sites = store.sites()?;
+        let accounts = store.accounts()?;
         drop(store);
 
         let mut days: BTreeMap<Date, Spent> = BTreeMap::new();
@@ -101,7 +102,7 @@ impl Supervisor {
             version: env!("CARGO_PKG_VERSION").into(),
             setup: self.factory.setup(),
             sites,
-            plugins: self.plugins.describe(),
+            plugins: self.plugins.describe(&accounts),
             month: rounded(Some(month)),
             days: days
                 .into_iter()

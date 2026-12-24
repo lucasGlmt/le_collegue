@@ -6,6 +6,9 @@
 //! from the app. The same goes for those who got what the human wrote in the general
 //! channel with a plugin: they may answer in private.
 //!
+//! What needs an approval is asked there too, whoever asks. The first reply counts, from
+//! there or from the app.
+//!
 //! Other plugins give tools to colleagues, who only see them once they are set up.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -15,13 +18,17 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use ::plugins::{
-    Answer, Body, File, Host, Incoming, Manifest, Messenger, Network, Outgoing, Plugin, Problem,
-    Signal, Tool,
+    Answer, Approval, Body, File, Host, Incoming, MailRequest, MailTrouble, Manifest, Messenger,
+    Network, Outcome, Outgoing, Plugin, Problem, Reply, Request, Signal, Tool,
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
-use protocol::{PluginSetting, PluginStatus, Text, Update};
+use protocol::{
+    AccountDetails, AccountTool, NewAccount, PluginSetting, PluginStatus, Text, ToolAccess, Update,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use store::Store;
+use skills::mail::{Account as MailAccount, Mail, Trouble};
+use store::{Account, Store};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
@@ -30,6 +37,9 @@ use super::{Action, ColleagueView, Supervisor, SupervisorError, lock, missions};
 
 const MIN_PAUSE: Duration = Duration::from_secs(5);
 const MAX_PAUSE: Duration = Duration::from_secs(60);
+/// The same, for what does not carry messages: servers may block those who insist with a
+/// wrong password.
+const MAX_CHECK_PAUSE: Duration = Duration::from_secs(15 * 60);
 /// How often a pause checks whether the plugin is stopped.
 const PAUSE_STEP: Duration = Duration::from_millis(200);
 /// How often it is checked whether a colleague prepares a reply.
@@ -42,6 +52,11 @@ const LAST_MESSAGES: usize = 200;
 const PAGE: usize = 100;
 /// Length of what is recalled of a notification when the human replies to it.
 const MAX_QUOTE: usize = 300;
+/// Starts what tells the tools and signals of an account from those of the others.
+const SEPARATOR: &str = "__";
+/// How many characters of the name of an account are kept in its id: models refuse long
+/// names of tools.
+const MAX_SLUG: usize = 20;
 
 /// Told to the human who wrote from a plugin.
 fn unheard() -> Text {
@@ -57,21 +72,25 @@ fn refused() -> Text {
         .with("fr", "Message non distribué : il est peut-être trop long.")
 }
 
-/// Told to them when a colleague that they write to from there is stuck.
-fn needs_approval(author: &str) -> Text {
-    Text::untranslated(format!("{author} needs your approval in the app.")).with(
-        "fr",
-        format!("{author} a besoin de votre accord dans l'app."),
-    )
-}
+/// Where the tools chosen by the human are kept.
+const CHOICE: &str = "tool-access";
+/// Where the approvals that were asked and have no reply yet are kept.
+const ASKED: &str = "asked";
+/// How many characters of the objective of a mission name it.
+const MAX_OBJECTIVE: usize = 50;
+/// How long names of tools can be for models.
+const MAX_TOOL_NAME: usize = 64;
+/// How many characters of the description of a tool are shown to the human.
+const MAX_SUMMARY: usize = 200;
 
+type Choice = BTreeMap<String, ToolAccess>;
 type Settings = BTreeMap<String, String>;
 
 /// The plugins of the server.
 pub(super) struct Plugins {
     all: Vec<Arc<dyn Plugin>>,
     network: Network,
-    /// Those whose settings are filled in, by id.
+    /// The accounts whose settings are filled in, by id.
     running: Mutex<HashMap<String, Arc<Runner>>>,
 }
 
@@ -103,26 +122,50 @@ impl Plugins {
         let running = lock(&self.running);
         let mut watches = Vec::new();
         // Always in the same order.
-        for plugin in &self.all {
-            if let Some(runner) = running.get(&plugin.manifest().id) {
-                watches.extend(plugin.signals().into_iter().map(|signal| PluginWatch {
-                    runner: Arc::clone(runner),
-                    signal,
-                }));
-            }
+        for runner in sorted(&running) {
+            let signals = runner.plugin.signals().into_iter();
+            watches.extend(signals.map(|signal| PluginWatch {
+                info: SignalInfo {
+                    name: runner.host.named(&signal.name),
+                    description: runner.about(&signal.description),
+                },
+                runner: Arc::clone(runner),
+                signal,
+            }));
         }
         watches
     }
 
-    /// Describes all plugins.
-    pub(super) fn describe(&self) -> Vec<protocol::Plugin> {
-        let running = lock(&self.running);
-        let describe = |plugin: &Arc<dyn Plugin>| {
-            let manifest = plugin.manifest();
-            let status = match running.get(&manifest.id) {
+    /// No account is for this colleague anymore, if it is for some only.
+    pub(super) fn forget_colleague(&self, colleague: Uuid) {
+        for runner in lock(&self.running).values() {
+            if let Some(access) = &mut lock(&runner.details).access {
+                access.retain(|id| *id != colleague);
+            }
+        }
+    }
+
+    /// Describes all plugins, with their accounts.
+    pub(super) fn describe(&self, accounts: &[Account]) -> Vec<protocol::Plugin> {
+        // Not locked while the store is read.
+        let running = lock(&self.running).clone();
+        let describe_account = |account: &Account| protocol::Account {
+            id: account.id.clone(),
+            name: account.name.clone(),
+            colleagues: account.access.clone(),
+            status: match running.get(&account.id) {
                 Some(runner) => lock(&runner.status).clone(),
                 None => PluginStatus::Off,
-            };
+            },
+            tools: running
+                .get(&account.id)
+                .map_or_else(Vec::new, |runner| runner.choice()),
+        };
+        let describe = |plugin: &Arc<dyn Plugin>| {
+            let manifest = plugin.manifest();
+            let own = accounts.iter().filter(|a| a.plugin == manifest.id);
+            let accounts: Vec<_> = own.map(describe_account).collect();
+            let first = accounts.first();
             protocol::Plugin {
                 id: manifest.id,
                 name: manifest.name,
@@ -136,67 +179,240 @@ impl Plugins {
                         label: setting.label,
                         help: setting.help,
                         kind: setting.kind,
+                        is_optional: setting.is_optional,
                     })
                     .collect(),
-                status,
+                status: first.map_or(PluginStatus::Off, |account| account.status.clone()),
+                accounts,
+                has_many: has_many(&**plugin),
+                has_choice: manifest.has_choice,
             }
         };
         self.all.iter().map(describe).collect()
     }
 }
 
+/// Always in the same order.
+fn sorted(running: &HashMap<String, Arc<Runner>>) -> Vec<&Arc<Runner>> {
+    let mut runners: Vec<_> = running.values().collect();
+    runners.sort_by(|a, b| a.host.account.cmp(&b.host.account));
+    runners
+}
+
+/// Messengers are for the human, not for some colleagues.
+fn has_many(plugin: &dyn Plugin) -> bool {
+    plugin.messenger().is_none()
+}
+
+/// An id for a new account of a plugin, readable by models.
+fn new_id(plugin: &str, name: &str, accounts: &[Account]) -> String {
+    let mut slug = String::new();
+    for c in name.to_lowercase().chars() {
+        let c = match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c if c.is_ascii_alphanumeric() => c,
+            _ => '_',
+        };
+        if slug.len() < MAX_SLUG && !(c == '_' && (slug.is_empty() || slug.ends_with('_'))) {
+            slug.push(c);
+        }
+    }
+    let slug = slug.trim_end_matches('_');
+    let slug = if slug.is_empty() { "account" } else { slug };
+    let id = format!("{plugin}{SEPARATOR}{slug}");
+    let is_free = |id: &String| accounts.iter().all(|account| account.id != *id);
+    let others = (2..).map(|number| format!("{id}{number}"));
+    let mut ids = std::iter::once(id.clone()).chain(others);
+    ids.find(is_free).unwrap_or(id)
+}
+
+/// Checks that the name of an account tells it from the other ones of its plugin.
+fn check_name(account: &Account, accounts: &[Account]) -> Result<(), SupervisorError> {
+    if account.name.chars().count() > protocol::MAX_ACCOUNT_NAME {
+        return Err(SupervisorError::InvalidAccount("the name is too long"));
+    }
+    let name = account.name.to_lowercase();
+    let is_taken = accounts.iter().any(|other| {
+        other.plugin == account.plugin
+            && other.id != account.id
+            && other.name.to_lowercase() == name
+    });
+    match is_taken {
+        true => Err(SupervisorError::InvalidAccount("the name is taken")),
+        false => Ok(()),
+    }
+}
+
 impl Supervisor {
+    /// Finds an account, or the first one that a plugin would have.
+    fn account(&self, id: &str) -> Result<(&Arc<dyn Plugin>, Account), SupervisorError> {
+        let known = self.store().accounts()?.into_iter().find(|a| a.id == id);
+        let account = known.unwrap_or_else(|| Account {
+            id: id.into(),
+            plugin: id.into(),
+            name: String::new(),
+            access: None,
+        });
+        let plugin = self.plugins.find(&account.plugin);
+        let plugin = plugin.map_err(|_| SupervisorError::UnknownPlugin(id.into()))?;
+        Ok((plugin, account))
+    }
+
     /// Starts the plugins whose settings are filled in.
     pub(super) fn start_plugins(&self) -> Result<(), SupervisorError> {
-        for plugin in &self.plugins.all {
-            let manifest = plugin.manifest();
-            let settings = self.store().plugin_settings(&manifest.id)?;
+        let accounts = self.store().accounts()?;
+        for account in accounts {
+            // Another version may have had other plugins.
+            let Ok(plugin) = self.plugins.find(&account.plugin) else {
+                continue;
+            };
+            let settings = self.store().account_settings(&account.id)?;
             // A new version may need something more.
-            if check(&manifest, &settings).is_ok() {
-                self.run_plugin(plugin, manifest, settings);
+            if check(&plugin.manifest(), &settings).is_ok() {
+                self.run_plugin(plugin, account, settings);
             }
         }
         Ok(())
     }
 
-    /// Fills in the settings of a plugin and starts it. If it already ran, it
-    /// starts again from nothing.
+    /// Fills in the settings of an account, or those of the first one of a plugin, and
+    /// starts it. If it already ran, it starts again from nothing.
     ///
     /// # Errors
     ///
     /// [`SupervisorError::UnknownPlugin`], [`SupervisorError::InvalidSettings`] or
     /// [`SupervisorError::Store`].
     pub fn set_up_plugin(&self, id: &str, values: Settings) -> Result<(), SupervisorError> {
-        let plugin = self.plugins.find(id)?;
-        let manifest = plugin.manifest();
-        let values = trimmed(values);
-        check(&manifest, &values)?;
-
         // One change at a time.
         let _changing = lock(&self.assigning);
-        self.stop_plugin(id);
-        self.store().save_plugin_settings(id, &values)?;
-        self.run_plugin(plugin, manifest, values);
+        let (plugin, account) = self.account(id)?;
+        if plugin.manifest().has_choice && account.id == account.plugin {
+            return Err(SupervisorError::InvalidAccount("it needs a name"));
+        }
+        self.save_account(plugin, account, values)
+    }
+
+    /// Adds an account to a plugin and starts it. All colleagues can use it.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::InvalidAccount`], or the same as
+    /// [`set_up_plugin`](Self::set_up_plugin).
+    pub fn add_account(&self, plugin: &str, new: NewAccount) -> Result<(), SupervisorError> {
+        let plugin = self.plugins.find(plugin)?;
+        let name = new.name.trim();
+        if name.is_empty() {
+            return Err(SupervisorError::InvalidAccount("the name is blank"));
+        }
+        if !has_many(&**plugin) {
+            return Err(SupervisorError::InvalidAccount("there can be only one"));
+        }
+        let _changing = lock(&self.assigning);
+        let accounts = self.store().accounts()?;
+        let id = plugin.manifest().id;
+        let account = Account {
+            id: new_id(&id, name, &accounts),
+            plugin: id,
+            name: name.into(),
+            access: None,
+        };
+        self.save_account(plugin, account, new.values)
+    }
+
+    fn save_account(
+        &self,
+        plugin: &Arc<dyn Plugin>,
+        account: Account,
+        values: Settings,
+    ) -> Result<(), SupervisorError> {
+        let values = trimmed(values);
+        check(&plugin.manifest(), &values)?;
+        check_name(&account, &self.store().accounts()?)?;
+        self.stop_plugin(&account.id);
+        self.store().save_account(&account, Some(&values))?;
+        self.run_plugin(plugin, account, values);
         self.publish(Update::Everything);
         Ok(())
     }
 
-    /// Stops a plugin and forgets its settings. Does nothing if it has none.
+    /// Renames an account, and chooses who can use it. This takes effect at once.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownPlugin`] if it is not set up,
+    /// [`SupervisorError::UnknownColleague`], [`SupervisorError::InvalidAccount`] or
+    /// [`SupervisorError::Store`].
+    pub fn change_account(&self, id: &str, new: AccountDetails) -> Result<(), SupervisorError> {
+        let _changing = lock(&self.assigning);
+        let accounts = self.store().accounts()?;
+        let known = accounts.iter().find(|account| account.id == id);
+        let known = known.ok_or_else(|| SupervisorError::UnknownPlugin(id.into()))?;
+        if !has_many(&**self.plugins.find(&known.plugin)?) {
+            return Err(SupervisorError::InvalidAccount("there can be only one"));
+        }
+        for colleague in new.colleagues.iter().flatten() {
+            self.find_colleague(*colleague)?;
+        }
+        let account = Account {
+            name: new.name.trim().into(),
+            access: new.colleagues,
+            ..known.clone()
+        };
+        check_name(&account, &accounts)?;
+        self.store().save_account(&account, None)?;
+        if let Some(runner) = lock(&self.plugins.running).get(id) {
+            *lock(&runner.details) = account;
+        }
+        self.publish(Update::Everything);
+        Ok(())
+    }
+
+    /// Chooses the tools of an account that colleagues can use, and how. This takes effect
+    /// at once.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::UnknownPlugin`] if it is not set up,
+    /// [`SupervisorError::InvalidSettings`] if one of them does not exist or if there is
+    /// nothing to choose, or [`SupervisorError::Store`].
+    pub fn choose_tools(&self, id: &str, new: &Choice) -> Result<(), SupervisorError> {
+        let _changing = lock(&self.assigning);
+        let runner = lock(&self.plugins.running).get(id).cloned();
+        let runner = runner.ok_or_else(|| SupervisorError::UnknownPlugin(id.into()))?;
+        let known = runner.choice();
+        for name in new.keys() {
+            if known.iter().all(|tool| tool.name != *name) {
+                return Err(SupervisorError::InvalidSettings(format!("unknown: {name}")));
+            }
+        }
+        let text = serde_json::to_string(new).expect("names are texts");
+        self.store().save_plugin_state(id, CHOICE, &text)?;
+        self.publish(Update::Everything);
+        Ok(())
+    }
+
+    /// Stops an account, or the first one of a plugin, and forgets its settings. Does
+    /// nothing if it has none.
     ///
     /// # Errors
     ///
     /// [`SupervisorError::UnknownPlugin`] or [`SupervisorError::Store`].
     pub fn remove_plugin(&self, id: &str) -> Result<(), SupervisorError> {
-        self.plugins.find(id)?;
         // One change at a time.
         let _changing = lock(&self.assigning);
+        self.account(id)?;
         self.stop_plugin(id);
-        self.store().save_plugin_settings(id, &Settings::new())?;
+        self.store().delete_account(id)?;
         self.publish(Update::Everything);
         Ok(())
     }
 
-    /// Checks that a plugin works, and tells what it did: with these settings
+    /// Checks that a plugin, or one of its accounts, works, and tells what it did: with these settings
     /// without keeping them, or with its own ones if there are none.
     ///
     /// # Errors
@@ -204,14 +420,15 @@ impl Supervisor {
     /// [`SupervisorError::Plugin`] with the reason if it does not, or the same as
     /// [`set_up_plugin`](Self::set_up_plugin).
     pub fn test_plugin(&self, id: &str, values: Settings) -> Result<Text, SupervisorError> {
-        let plugin = self.plugins.find(id)?;
+        let (plugin, account) = self.account(id)?;
         let manifest = plugin.manifest();
-        let values = trimmed(values);
+        let has_choice = manifest.has_choice;
         let is_trial = !values.is_empty();
+        let values = trimmed(values);
         let settings = if is_trial {
             values
         } else {
-            self.store().plugin_settings(id)?
+            self.store().account_settings(id)?
         };
         check(&manifest, &settings)?;
         let host = PluginHost {
@@ -219,12 +436,18 @@ impl Supervisor {
             store: Arc::clone(&self.store),
             network: self.plugins.network.clone(),
             manifest,
+            account: account.id,
             settings,
             // What was kept is about other settings.
             keeps: !is_trial,
             is_stopped: Arc::default(),
         };
-        plugin.test(&host).map_err(SupervisorError::Plugin)
+        let tested = plugin.test(&host).map_err(SupervisorError::Plugin)?;
+        if has_choice && !is_trial {
+            // Its tools may have changed.
+            self.publish(Update::Everything);
+        }
+        Ok(tested)
     }
 
     fn stop_plugin(&self, id: &str) {
@@ -235,16 +458,17 @@ impl Supervisor {
         }
     }
 
-    fn run_plugin(&self, plugin: &Arc<dyn Plugin>, manifest: Manifest, settings: Settings) {
+    fn run_plugin(&self, plugin: &Arc<dyn Plugin>, account: Account, settings: Settings) {
         // Already stopping.
         let Some(updates) = self.subscribe() else {
             return;
         };
-        let id = manifest.id.clone();
+        let id = account.id.clone();
         let is_stopped = Arc::new(AtomicBool::new(false));
         let runner = Arc::new(Runner {
             supervisor: self.itself.clone(),
             plugin: Arc::clone(plugin),
+            details: Mutex::new(account),
             status: Mutex::new(PluginStatus::Starting),
             followed: Mutex::default(),
             is_stopped: Arc::clone(&is_stopped),
@@ -252,7 +476,8 @@ impl Supervisor {
                 supervisor: self.itself.clone(),
                 store: Arc::clone(&self.store),
                 network: self.plugins.network.clone(),
-                manifest,
+                manifest: plugin.manifest(),
+                account: id.clone(),
                 settings,
                 keeps: true,
                 is_stopped,
@@ -288,9 +513,11 @@ impl Supervisor {
     }
 }
 
+/// Leaves out what is blank.
 fn trimmed(values: Settings) -> Settings {
     let trim = |(key, value): (String, String)| (key, value.trim().to_owned());
-    values.into_iter().map(trim).collect()
+    let values = values.into_iter().map(trim);
+    values.filter(|(_, value)| !value.is_empty()).collect()
 }
 
 /// Checks that nothing is missing, nor unknown.
@@ -300,7 +527,7 @@ fn check(manifest: &Manifest, settings: &Settings) -> Result<(), SupervisorError
         return Err(SupervisorError::InvalidSettings(format!("unknown: {key}")));
     }
     for setting in &manifest.settings {
-        if settings.get(&setting.key).is_none_or(String::is_empty) {
+        if !setting.is_optional && !settings.contains_key(&setting.key) {
             let missing = format!("missing: {}", setting.key);
             return Err(SupervisorError::InvalidSettings(missing));
         }
@@ -308,12 +535,14 @@ fn check(manifest: &Manifest, settings: &Settings) -> Result<(), SupervisorError
     Ok(())
 }
 
-/// A plugin at work. A messenger has three threads: one waits for messages, another
+/// An account of a plugin at work. A messenger has three threads: one waits for messages, another
 /// sends them, and the last one shows that some are coming.
 struct Runner {
     supervisor: Weak<Supervisor>,
     plugin: Arc<dyn Plugin>,
     host: PluginHost,
+    /// Its name and who can use it may change.
+    details: Mutex<Account>,
     status: Mutex<PluginStatus>,
     /// The conversations where the human last wrote with this plugin, by id.
     followed: Mutex<HashMap<Uuid, Followed>>,
@@ -334,10 +563,38 @@ struct Followed {
     is_unanswered: bool,
 }
 
-/// Something to send from a conversation.
-enum News {
-    Said(String),
-    NeedsApproval,
+/// An approval that was asked with a plugin.
+#[derive(Serialize, Deserialize)]
+struct Asked {
+    /// Position of the request in the journal of the mission.
+    request: usize,
+    /// Identifies the message for the plugin.
+    message: String,
+}
+
+/// Those without a reply yet, by mission.
+type AllAsked = BTreeMap<Uuid, Asked>;
+
+/// An approval that a mission waits for.
+struct Pending {
+    request: usize,
+    colleague: Uuid,
+    author: String,
+    skill: String,
+    account: Option<String>,
+    /// The mission that it would change, in a few words.
+    mission: Option<String>,
+    text: String,
+}
+
+/// Identifies a request among those of all missions.
+fn approval_id(mission: Uuid, request: usize) -> String {
+    format!("{}-{request}", mission.simple())
+}
+
+fn read_approval_id(id: &str) -> Option<(Uuid, usize)> {
+    let (mission, request) = id.split_once('-')?;
+    Some((mission.parse().ok()?, request.parse().ok()?))
 }
 
 /// What a private message is about, given back by plugins with the replies to it: the
@@ -365,6 +622,76 @@ fn reply(thread: &str, text: &str) -> Option<(Uuid, String)> {
 }
 
 impl Runner {
+    fn is_for(&self, colleague: Option<Uuid>) -> bool {
+        match &lock(&self.details).access {
+            Some(access) => colleague.is_some_and(|id| access.contains(&id)),
+            None => true,
+        }
+    }
+
+    /// Its tools with the names that colleagues see, and how they can use them.
+    fn tools(&self) -> Vec<(Tool, String, ToolAccess)> {
+        let has_choice = self.host.manifest.has_choice;
+        // Without the choice of the human, none can be used.
+        let choice: Choice = match has_choice {
+            true => {
+                let kept = self.host.load(CHOICE).ok().flatten();
+                kept.and_then(|kept| serde_json::from_str(&kept).ok())
+                    .unwrap_or_default()
+            }
+            false => Choice::new(),
+        };
+        let mut names = HashSet::new();
+        let mut tools = Vec::new();
+        for tool in self.plugin.tools(&self.host) {
+            let access = match (has_choice, tool.requires_approval) {
+                (true, _) => choice.get(&tool.name).copied().unwrap_or_default(),
+                (false, true) => ToolAccess::Ask,
+                (false, false) => ToolAccess::Always,
+            };
+            // Those of a service may only differ by what models don't accept.
+            let others = (2..).map(|number| format!("{number}_{}", tool.name));
+            let mut candidates = std::iter::once(tool.name.clone())
+                .chain(others)
+                .map(|name| self.host.named(&name));
+            let name = candidates.find(|name| !names.contains(name));
+            let name = name.unwrap_or_default();
+            names.insert(name.clone());
+            tools.push((tool, name, access));
+        }
+        tools
+    }
+
+    /// The tools that the human can choose.
+    fn choice(&self) -> Vec<AccountTool> {
+        if !self.host.manifest.has_choice {
+            return Vec::new();
+        }
+        let summary = |text: &str| {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            match text.char_indices().nth(MAX_SUMMARY) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text,
+            }
+        };
+        let tools = self.tools().into_iter();
+        tools
+            .map(|(tool, _, access)| AccountTool {
+                description: summary(&tool.description),
+                name: tool.name,
+                access,
+            })
+            .collect()
+    }
+
+    /// Completes the description of a tool or signal with the name of the account.
+    fn about(&self, description: &str) -> String {
+        match lock(&self.details).name.as_str() {
+            "" => description.into(),
+            name => format!("{description} This one is for the account {name:?}."),
+        }
+    }
+
     fn is_stopped(&self) -> bool {
         self.is_stopped.load(Ordering::Acquire)
     }
@@ -377,7 +704,7 @@ impl Runner {
                 Ok(text) => return self.set_status(PluginStatus::On { text }),
                 Err(error) => {
                     self.failed(&error);
-                    self.pause(&mut pause);
+                    self.pause(&mut pause, MAX_CHECK_PAUSE);
                 }
             }
         }
@@ -390,7 +717,7 @@ impl Runner {
                 Ok(()) => pause = MIN_PAUSE,
                 Err(error) => {
                     self.failed(&error);
-                    self.pause(&mut pause);
+                    self.pause(&mut pause, MAX_PAUSE);
                 }
             }
         }
@@ -398,13 +725,24 @@ impl Runner {
 
     fn receive_once(&self, messenger: &dyn Messenger) -> Result<(), Problem> {
         self.set_status(messenger.status(&self.host)?);
-        for Incoming { text, thread } in messenger.receive(&self.host)? {
+        for incoming in messenger.receive(&self.host)? {
             let Some(supervisor) = self.supervisor.upgrade() else {
                 return Ok(());
             };
             if self.is_stopped() {
                 return Ok(());
             }
+            let (text, thread) = match incoming {
+                Incoming::Message { text, thread } => (text, thread),
+                Incoming::Approved { id } => {
+                    self.decide(supervisor, &id, |request| Action::Approve { request })?;
+                    continue;
+                }
+                Incoming::Denied { id, reason } => {
+                    self.decide(supervisor, &id, |request| Action::Deny { request, reason })?;
+                    continue;
+                }
+            };
             let is_heard = match &thread {
                 Some(thread) => self.hear_in_private(&supervisor, thread, &text),
                 None => self.hear_in_general(&supervisor, &text),
@@ -443,10 +781,135 @@ impl Runner {
         Ok(!heard?.is_empty())
     }
 
+    /// Replies to a request for approval, if it still waits for that, and follows what
+    /// comes out of it. What became of the request is shown by [`review`](Self::review).
+    fn decide(
+        &self,
+        supervisor: Arc<Supervisor>,
+        id: &str,
+        action: impl FnOnce(usize) -> Action,
+    ) -> Result<(), SupervisorError> {
+        let Some((mission, request)) = read_approval_id(id) else {
+            return Ok(());
+        };
+        let view = match supervisor.mission(mission) {
+            Ok(view) => view,
+            Err(SupervisorError::UnknownMission(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if view.pending_request() != Some(request) {
+            return Ok(());
+        }
+        if let Some(colleague) = view.overview.mission.colleague_id() {
+            let colleague = supervisor.colleague(colleague)?;
+            // Before replying: the outcome may come at once.
+            self.followed(&colleague, |followed| {
+                if colleague.conversation.overview.mission.id() == mission {
+                    followed.is_unanswered = true;
+                } else {
+                    followed.asked.insert(mission);
+                }
+            });
+        }
+        let action = action(request);
+        // What is approved is done at once, which may be long: others must be heard.
+        thread::spawn(move || {
+            if let Err(error) = supervisor.act(mission, action) {
+                tracing::info!(%mission, %error, "a reply to a request came too late");
+            }
+        });
+        Ok(())
+    }
+
+    /// Asks for the approval that a mission waits for, and shows what became of the one
+    /// that it waited for before.
+    fn review(&self, messenger: &dyn Messenger, mission: Uuid, asked: &mut AllAsked) {
+        // Not kept while sending.
+        let state = self.supervisor.upgrade().map(|supervisor| {
+            let pending = supervisor.pending_approval(mission)?;
+            let known = asked.get(&mission).map(|known| known.request);
+            let outcome = match known {
+                Some(known) if pending.as_ref().map(|it| it.request) != Some(known) => {
+                    Some(supervisor.outcome(mission, known)?)
+                }
+                _ => None,
+            };
+            Ok::<_, SupervisorError>((pending, outcome))
+        });
+        let (pending, outcome) = match state {
+            Some(Ok(state)) => state,
+            Some(Err(error)) => {
+                tracing::error!(%mission, %error, "can't read what a mission waits for");
+                return;
+            }
+            None => return,
+        };
+        if let Some(outcome) = outcome
+            && let Some(known) = asked.remove(&mission)
+        {
+            self.insist(|| messenger.settle(&self.host, &known.message, outcome));
+            self.keep(asked);
+        }
+        let Some(pending) = pending.filter(|_| !asked.contains_key(&mission)) else {
+            return;
+        };
+        // Otherwise, this is looked at again once it works.
+        if !matches!(*lock(&self.status), PluginStatus::On { .. }) {
+            return;
+        }
+        let approval = Approval {
+            id: &approval_id(mission, pending.request),
+            author: &pending.author,
+            skill: &pending.skill,
+            account: pending.account.as_deref(),
+            mission: pending.mission.as_deref(),
+            text: &pending.text,
+            thread: &thread(pending.colleague, None),
+        };
+        if let Some(message) = self.insist(|| messenger.ask(&self.host, &approval)) {
+            let request = pending.request;
+            asked.insert(mission, Asked { request, message });
+            self.keep(asked);
+        }
+    }
+
+    /// Same as [`review`](Self::review), for all missions.
+    fn review_all(&self, messenger: &dyn Messenger, asked: &mut AllAsked) {
+        let waiting = self.supervisor.upgrade().map(|it| it.store().missions());
+        let mut missions: Vec<_> = asked.keys().copied().collect();
+        match waiting {
+            Some(Ok(all)) => {
+                let waiting = all.iter().filter(|it| it.pending_request.is_some());
+                missions.extend(waiting.map(|it| it.mission.id()));
+            }
+            Some(Err(error)) => tracing::error!(%error, "can't read what missions wait for"),
+            None => return,
+        }
+        for mission in missions {
+            self.review(messenger, mission, asked);
+        }
+    }
+
+    /// Remembers what was asked, not to do it again after a restart.
+    fn keep(&self, asked: &AllAsked) {
+        let kept = serde_json::to_string(asked).map_err(Problem::from);
+        if let Err(error) = kept.and_then(|kept| self.host.save(ASKED, &kept)) {
+            tracing::warn!(%error, "can't remember which approvals were asked");
+        }
+    }
+
     /// Follows a conversation, where the human is about to write this.
     fn follow(&self, view: &ColleagueView, written: &str) {
+        self.followed(view, |followed| {
+            followed.written.push_back(written.to_owned());
+        });
+    }
+
+    /// Follows a conversation from now on, if it is not yet, and changes what is known.
+    fn followed(&self, view: &ColleagueView, change: impl FnOnce(&mut Followed)) {
         let overview = &view.conversation.overview;
-        lock(&self.followed)
+        let mut followed = lock(&self.followed);
+        let followed = followed
             .entry(overview.mission.id())
             .or_insert_with(|| Followed {
                 colleague: view.colleague.id(),
@@ -455,9 +918,8 @@ impl Runner {
                 written: VecDeque::new(),
                 asked: HashSet::new(),
                 is_unanswered: false,
-            })
-            .written
-            .push_back(written.to_owned());
+            });
+        change(followed);
     }
 
     /// Writes to a colleague in private, and follows the conversation from there.
@@ -505,28 +967,20 @@ impl Runner {
     fn relay(&self, messenger: &dyn Messenger, conversation: Uuid) {
         while let Some((colleague, author, news)) = self.news(conversation) {
             let thread = thread(colleague, None);
-            for news in news {
-                self.insist(|| match &news {
-                    News::Said(text) => {
-                        let message = Outgoing {
-                            author: &author,
-                            text,
-                            thread: Some(&thread),
-                        };
-                        messenger.send(&self.host, &message)
-                    }
-                    News::NeedsApproval => {
-                        let text = needs_approval(&author);
-                        messenger.tell(&self.host, &text, Some(&thread))
-                    }
-                });
+            for text in news {
+                let message = Outgoing {
+                    author: &author,
+                    text: &text,
+                    thread: Some(&thread),
+                };
+                self.insist(|| messenger.send(&self.host, &message));
             }
         }
     }
 
     /// The colleague of a conversation, its name, and what is new there. `None` once
     /// there is nothing more.
-    fn news(&self, conversation: Uuid) -> Option<(Uuid, String, Vec<News>)> {
+    fn news(&self, conversation: Uuid) -> Option<(Uuid, String, Vec<String>)> {
         let mut followed = lock(&self.followed);
         let known = followed.get_mut(&conversation)?;
         let supervisor = self.supervisor.upgrade()?;
@@ -559,8 +1013,7 @@ impl Runner {
                     text,
                     channel: Channel::Private,
                 }
-                | Event::HumanAsked { question: text } => news.push(News::Said(text)),
-                Event::ApprovalRequested { .. } => news.push(News::NeedsApproval),
+                | Event::HumanAsked { question: text } => news.push(text),
                 Event::SkillSucceeded { skill, input, .. } if skill == missions::RUN => {
                     let mission = input.lines().next().unwrap_or_default();
                     known.asked.extend(mission.trim().parse::<Uuid>());
@@ -573,14 +1026,13 @@ impl Runner {
                         Report::Said { text }
                         | Report::Asked { question: text }
                         | Report::Completed { summary: text } => text,
-                        Report::NeedsApproval { .. } => {
-                            news.push(News::NeedsApproval);
-                            continue;
-                        }
-                        Report::OutOfBudget { .. } | Report::Sprint { .. } => continue,
+                        // Approvals are asked apart.
+                        Report::NeedsApproval { .. }
+                        | Report::OutOfBudget { .. }
+                        | Report::Sprint { .. } => continue,
                     };
                     known.asked.remove(&mission);
-                    news.push(News::Said(answer));
+                    news.push(answer);
                 }
                 Event::HumanSaid { text, .. } => {
                     if known.written.front() != Some(&text) {
@@ -638,20 +1090,31 @@ impl Runner {
         // By time and author: a message may be older than one already sent, if its
         // author was slower.
         let mut seen = HashSet::new();
+        let kept = self.host.load(ASKED).ok().flatten();
+        let mut asked: AllAsked = kept
+            .and_then(|kept| serde_json::from_str(&kept).ok())
+            .unwrap_or_default();
         loop {
             match updates.blocking_recv() {
                 Ok(_) if self.is_stopped() => return,
                 Ok(Update::General) => {}
                 Ok(Update::Mission { id }) => {
                     self.relay(messenger, id);
+                    self.review(messenger, id, &mut asked);
                     continue;
                 }
-                Ok(Update::Everything | Update::Project { .. }) => continue,
+                // Among others, the plugin may work again.
+                Ok(Update::Everything) => {
+                    self.review_all(messenger, &mut asked);
+                    continue;
+                }
+                Ok(Update::Project { .. }) => continue,
                 Err(RecvError::Lagged(_)) => {
                     let followed: Vec<_> = lock(&self.followed).keys().copied().collect();
                     followed
                         .into_iter()
                         .for_each(|id| self.relay(messenger, id));
+                    self.review_all(messenger, &mut asked);
                 }
                 Err(RecvError::Closed) => return,
             }
@@ -684,22 +1147,23 @@ impl Runner {
         }
     }
 
-    /// Tries to send something until it works.
-    fn insist(&self, send: impl Fn() -> Result<(), Problem>) {
+    /// Tries to send something until it works. `None` if the plugin was stopped before.
+    fn insist<T>(&self, send: impl Fn() -> Result<T, Problem>) -> Option<T> {
         let mut pause = MIN_PAUSE;
         while !self.is_stopped() {
             match send() {
-                Ok(()) => return,
+                Ok(sent) => return Some(sent),
                 Err(error) => {
                     self.failed(&error);
-                    self.pause(&mut pause);
+                    self.pause(&mut pause, MAX_PAUSE);
                 }
             }
         }
+        None
     }
 
     fn failed(&self, error: &Problem) {
-        let plugin = &self.host.manifest.id;
+        let plugin = &self.host.account;
         tracing::warn!(plugin, %error, "a plugin failed: trying again later");
         self.set_status(PluginStatus::Failed {
             error: error.0.clone(),
@@ -720,17 +1184,77 @@ impl Runner {
     }
 
     /// Waits, for longer each time.
-    fn pause(&self, pause: &mut Duration) {
+    fn pause(&self, pause: &mut Duration, max: Duration) {
         let mut left = *pause;
         while !left.is_zero() && !self.is_stopped() {
             thread::sleep(PAUSE_STEP);
             left = left.saturating_sub(PAUSE_STEP);
         }
-        *pause = (*pause * 2).min(MAX_PAUSE);
+        *pause = (*pause * 2).min(max);
     }
 }
 
 impl Supervisor {
+    /// The approval that a mission waits for, if it does.
+    fn pending_approval(&self, mission: Uuid) -> Result<Option<Pending>, SupervisorError> {
+        let Some(overview) = self.store().mission(mission)? else {
+            return Ok(None);
+        };
+        let (State::AwaitingApproval { skill, input }, Some(request), Some(colleague)) = (
+            overview.state,
+            overview.pending_request,
+            overview.mission.colleague_id(),
+        ) else {
+            return Ok(None);
+        };
+        let author = self.find_colleague(colleague)?.name().to_owned();
+        let input = input.trim();
+        let (id, rest) = input.split_once('\n').unwrap_or((input, ""));
+        let changed = match (missions::changes(&skill), id.trim().parse()) {
+            (true, Ok(id)) => self.store().mission(id)?,
+            _ => None,
+        };
+        let changed = changed.map(|overview| overview.mission.objective().to_owned());
+        // As in the app.
+        let text = match &changed {
+            Some(_) if skill == "change_mission" => rest.trim().to_owned(),
+            Some(objective) => objective.clone(),
+            None => input.to_owned(),
+        };
+        let (skill, account) = match skill.rsplit_once(SEPARATOR) {
+            Some((skill, account)) => (skill.to_owned(), Some(account.replace('_', " "))),
+            None => (skill, None),
+        };
+        Ok(Some(Pending {
+            request,
+            colleague,
+            author,
+            skill,
+            account,
+            mission: changed.map(|objective| {
+                let line = objective.lines().next().unwrap_or_default();
+                match line.char_indices().nth(MAX_OBJECTIVE) {
+                    Some((end, _)) => format!("{}…", line[..end].trim_end()),
+                    None => line.to_owned(),
+                }
+            }),
+            text,
+        }))
+    }
+
+    /// What became of a request for approval that a mission does not wait for anymore.
+    fn outcome(&self, mission: Uuid, request: usize) -> Result<Outcome, SupervisorError> {
+        // Notes may be written before the reply.
+        let entries = self.store().journal(mission, request + 1, PAGE)?;
+        let outcome = entries.iter().find_map(|entry| match entry.event {
+            Event::ApprovalGranted { .. } => Some(Outcome::Approved),
+            Event::ApprovalDenied { .. } => Some(Outcome::Denied),
+            Event::ApprovalRequested { .. } => Some(Outcome::Outdated),
+            _ => None,
+        });
+        Ok(outcome.unwrap_or(Outcome::Outdated))
+    }
+
     /// The messages of colleagues that are not in `seen`, with the name of their
     /// author, oldest first. They are added to it.
     fn new_messages(
@@ -827,16 +1351,31 @@ impl Supervisor {
 }
 
 impl Supervisor {
-    /// The tools of all plugins. Colleagues only see those that are set up.
-    pub(super) fn plugin_skills(&self) -> Vec<Box<dyn Skill>> {
+    /// The tools of the plugins that a colleague can use for now.
+    pub(super) fn plugin_skills(&self, colleague: Uuid) -> Vec<Box<dyn Skill>> {
+        // Not locked while the store is read.
+        let running = lock(&self.plugins.running).clone();
         let mut skills: Vec<Box<dyn Skill>> = Vec::new();
-        for plugin in &self.plugins.all {
-            let id = plugin.manifest().id;
-            for tool in plugin.tools() {
+        let mut runners = sorted(&running);
+        runners.retain(|runner| runner.is_for(Some(colleague)));
+        for runner in runners {
+            for (tool, name, access) in runner.tools() {
+                if access == ToolAccess::Off {
+                    continue;
+                }
+                let description = match &tool.input {
+                    Some(schema) => format!(
+                        "{}\nThe input is a JSON object that follows this schema: {schema}\n",
+                        tool.description
+                    ),
+                    None => tool.description,
+                };
                 skills.push(Box::new(PluginSkill {
-                    supervisor: self.itself.clone(),
-                    plugin: id.clone(),
-                    tool,
+                    name,
+                    description: runner.about(&description),
+                    runner: Arc::clone(runner),
+                    tool: tool.name,
+                    requires_approval: access == ToolAccess::Ask,
                 }));
             }
         }
@@ -848,14 +1387,17 @@ impl Supervisor {
 pub(super) struct PluginWatch {
     runner: Arc<Runner>,
     signal: Signal,
+    /// What colleagues see of it.
+    info: SignalInfo,
 }
 
 impl PluginWatch {
     pub(super) fn info(&self) -> SignalInfo {
-        SignalInfo {
-            name: self.signal.name.clone(),
-            description: self.signal.description.clone(),
-        }
+        self.info.clone()
+    }
+
+    pub(super) fn is_for(&self, colleague: Option<Uuid>) -> bool {
+        self.runner.is_for(colleague)
     }
 
     /// Finds what happened since this position.
@@ -886,48 +1428,39 @@ impl PluginWatch {
     }
 }
 
-/// A tool of a plugin.
+/// A tool of an account.
 struct PluginSkill {
-    supervisor: Weak<Supervisor>,
-    plugin: String,
-    tool: Tool,
-}
-
-impl PluginSkill {
-    /// The plugin, if it is set up.
-    fn runner(&self) -> Result<Arc<Runner>, BoxError> {
-        let supervisor = self.supervisor.upgrade().ok_or("the program is stopping")?;
-        let runner = lock(&supervisor.plugins.running).get(&self.plugin).cloned();
-        runner.ok_or_else(|| "this is not set up anymore".into())
-    }
+    runner: Arc<Runner>,
+    tool: String,
+    requires_approval: bool,
+    /// What colleagues see of it.
+    name: String,
+    description: String,
 }
 
 impl Skill for PluginSkill {
     fn name(&self) -> &str {
-        &self.tool.name
-    }
-
-    fn is_available(&self) -> bool {
-        self.runner().is_ok()
+        &self.name
     }
 
     fn description(&self) -> &str {
-        &self.tool.description
+        &self.description
     }
 
     fn requires_approval(&self) -> bool {
-        self.tool.requires_approval
+        self.requires_approval
     }
 
     fn check(&self, input: &str) -> Result<(), BoxError> {
-        let runner = self.runner()?;
-        let checked = runner.plugin.check(&self.tool.name, input);
+        let checked = self
+            .runner
+            .plugin
+            .check(&self.runner.host, &self.tool, input);
         checked.map_err(|error| error.to_string().into())
     }
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        let runner = self.runner()?;
-        let done = runner.plugin.run(&runner.host, &self.tool.name, input);
+        let done = self.runner.plugin.run(&self.runner.host, &self.tool, input);
         done.map_err(|error| error.to_string().into())
     }
 }
@@ -966,15 +1499,67 @@ struct PluginHost {
     store: Arc<Mutex<Store>>,
     network: Network,
     manifest: Manifest,
+    /// The id of the account.
+    account: String,
     settings: Settings,
     keeps: bool,
     is_stopped: Arc<AtomicBool>,
+}
+
+impl PluginHost {
+    fn setting(&self, key: &str) -> String {
+        self.settings.get(key).cloned().unwrap_or_default()
+    }
+
+    fn mailbox(&self) -> Result<Mail, Trouble> {
+        let address = self.setting("address");
+        let user = self.settings.get("user").unwrap_or(&address).clone();
+        Mail::new(MailAccount {
+            address,
+            user,
+            password: self.setting("password"),
+            imap: self.setting("imap"),
+            smtp: self.setting("smtp"),
+        })
+    }
+
+    /// The name of a tool or signal for colleagues: accounts must not share any, and models
+    /// only accept some characters.
+    fn named(&self, name: &str) -> String {
+        let suffix = self.account.strip_prefix(&self.manifest.id);
+        let suffix = suffix.unwrap_or_default();
+        let is_accepted = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        let mut name = name.replace(|c| !is_accepted(c), "_");
+        name.truncate(MAX_TOOL_NAME.saturating_sub(suffix.len()));
+        format!("{name}{suffix}")
+    }
+}
+
+fn explain(trouble: &Trouble) -> Problem {
+    // The details are for developers.
+    tracing::debug!(%trouble, "a mailbox can't be used");
+    let trouble = match trouble {
+        Trouble::Address(text) => MailTrouble::Address(text.clone()),
+        Trouble::Server(text) => MailTrouble::Server(text.clone()),
+        Trouble::Unreachable { host, .. } => MailTrouble::Unreachable(host.clone()),
+        Trouble::Refused { host, .. } => MailTrouble::Refused(host.clone()),
+    };
+    trouble.explain()
+}
+
+fn untranslated(error: BoxError) -> Problem {
+    Problem(Text::untranslated(error.to_string()))
 }
 
 impl Host for PluginHost {
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
         self.network
             .ask(&self.manifest, &self.settings, url, Some(Body::Json(body)))
+    }
+
+    fn exchange(&self, request: &Request<'_>) -> Result<Reply, Problem> {
+        self.network
+            .exchange(&self.manifest, &self.settings, request)
     }
 
     fn file(&self, path: &str) -> Option<Vec<u8>> {
@@ -1000,11 +1585,32 @@ impl Host for PluginHost {
         Network::account(&self.manifest, &self.settings)
     }
 
+    fn mail(&self, request: MailRequest<'_>) -> Result<String, Problem> {
+        let done = match request {
+            // Explained to the human, unlike the others.
+            MailRequest::Check => {
+                let mail = self.mailbox().map_err(|trouble| explain(&trouble))?;
+                mail.check().map_err(|trouble| explain(&trouble))?;
+                return Ok(self.setting("address"));
+            }
+            MailRequest::CheckDraft(input) => Mail::check_draft(input).map(|()| String::new()),
+            MailRequest::List(input) => self.mailbox()?.list(input),
+            MailRequest::Read(input) => self.mailbox()?.read(input),
+            MailRequest::Send(input) => self.mailbox()?.send(input).map(|()| "mail sent".into()),
+        };
+        done.map_err(untranslated)
+    }
+
+    fn new_mails(&self, since: Option<&str>) -> Result<::plugins::News, Problem> {
+        let (position, text) = self.mailbox()?.news(since).map_err(untranslated)?;
+        Ok(::plugins::News { position, text })
+    }
+
     fn load(&self, key: &str) -> Result<Option<String>, Problem> {
         if !self.keeps {
             return Ok(None);
         }
-        Ok(lock(&self.store).plugin_state(&self.manifest.id, key)?)
+        Ok(lock(&self.store).plugin_state(&self.account, key)?)
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), Problem> {
@@ -1013,6 +1619,6 @@ impl Host for PluginHost {
             let text = Text::untranslated("this connector is stopped");
             return Err(Problem(text.with("fr", "ce connecteur est arrêté")));
         }
-        Ok(store.save_plugin_state(&self.manifest.id, key, value)?)
+        Ok(store.save_plugin_state(&self.account, key, value)?)
     }
 }

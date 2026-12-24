@@ -29,7 +29,7 @@ pub fn rich_text(
     is_on_accent: bool,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let code = StyleRefinement::default().bg(colors::code(cx));
+    let code = StyleRefinement::default().bg(colors::code(cx)).border_0();
     TextView::markdown(id, keep_lines(text))
         // Any style here would bring back the colors of the theme.
         .when(!is_on_accent, |view| {
@@ -110,7 +110,13 @@ impl MarkdownPlugin for Charts {
             .relative()
             .w_full()
             .aspect_ratio(chart::WIDTH / chart::HEIGHT)
-            .children(image.map(|image| img(image).absolute().inset_0().size_full()));
+            .children(image.map(|image| {
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(px(16.0))
+            }));
         div().w(px(chart::WIDTH)).max_w_full().child(frame)
     }
 }

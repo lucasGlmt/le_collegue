@@ -1,14 +1,21 @@
 //! Checks that the real API and the demo behave the same way for clients.
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::api::{AgentFactory, Meter, Supervisor, router};
 use client::{Api, Demo, Error, Http};
 use engine::{BoxError, Brain, Context, Decision, Skill};
-use plugins::{Host, Incoming, Manifest, Messenger, Outgoing, Plugin, Problem, Telegram};
-use protocol::{Action, Author, Channel, Event, MissionStatus, PluginStatus, State, Text, Update};
+use plugins::{
+    Approval, Host, Incoming, Manifest, Messenger, Outcome, Outgoing, Plugin, Problem, Telegram,
+};
+use protocol::{
+    AccountDetails, Action, Author, Channel, Event, MAX_ACCOUNT_NAME, MAX_FILE, MissionStatus,
+    NewAccount, PluginStatus, RESOURCES, State, Text, ToolAccess, ToolChoice, Update,
+};
 use server::Secret;
 use skills::files::Workspace;
 use store::Store;
@@ -47,7 +54,13 @@ impl AgentFactory for Sleepers {
     }
 
     fn plugins(&self) -> Vec<Arc<dyn Plugin>> {
-        vec![Arc::new(FakeTelegram)]
+        vec![
+            Arc::new(FakeTelegram),
+            Arc::new(plugins::Calendar),
+            Arc::new(plugins::Prometheus),
+            Arc::new(plugins::Mail),
+            Arc::new(plugins::Mcp),
+        ]
     }
 
     fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
@@ -92,6 +105,14 @@ impl Messenger for FakeTelegram {
     }
 
     fn send(&self, _: &dyn Host, _: &Outgoing<'_>) -> Result<(), Problem> {
+        Ok(())
+    }
+
+    fn ask(&self, _: &dyn Host, _: &Approval<'_>) -> Result<String, Problem> {
+        Ok(String::new())
+    }
+
+    fn settle(&self, _: &dyn Host, _: &str, _: Outcome) -> Result<(), Problem> {
         Ok(())
     }
 
@@ -142,6 +163,61 @@ fn wait_until_asleep(api: &dyn Api, id: Uuid) {
     }
 }
 
+/// Leaves everything as it was.
+fn check_files(api: &dyn Api) {
+    let project = api.create_project(" Été ").unwrap();
+    assert_eq!((project.name.as_str(), project.history_len), ("Été", 0));
+    assert_eq!(code(api.create_project("ÉTÉ")), "name_taken");
+    assert_eq!(code(api.create_project(" ")), "invalid_project");
+    let other = api.create_project("Other").unwrap();
+    assert_eq!(code(api.rename_project(other.id, "été")), "name_taken");
+    assert_eq!(
+        code(api.rename_project(Uuid::nil(), "a")),
+        "unknown_project"
+    );
+    api.delete_project(other.id, true).unwrap();
+    assert_eq!(code(api.delete_project(other.id, true)), "unknown_project");
+
+    // It is empty until it is used.
+    let folder = project.folder.unwrap();
+    let empty = api.folder(&folder).unwrap();
+    assert!(empty.entries.is_empty() && empty.project.is_some());
+    let given = format!("{folder}/{RESOURCES}/a & b.md");
+    api.save_file(&given, "é".as_bytes(), false).unwrap();
+    assert_eq!(api.file(&given).unwrap(), "é".as_bytes());
+    let renamed = api.rename_project(project.id, "Winter").unwrap();
+    assert_eq!(renamed.name, "Winter");
+    assert_eq!(renamed.folder.as_ref(), Some(&folder));
+
+    assert_eq!(code(api.save_file(&given, b"no", false)), "file_exists");
+    api.save_file(&given, b"yes", true).unwrap();
+    assert_eq!(api.file(&given).unwrap(), b"yes");
+    assert_eq!(code(api.save_file("a/.env", b"", false)), "invalid_file");
+    let big = vec![0; MAX_FILE + 1];
+    assert_eq!(code(api.save_file("big", &big, false)), "file_too_big");
+    api.save_file("big", &big[1..], false).unwrap();
+    api.delete_file("big").unwrap();
+    assert_eq!(code(api.delete_file("big")), "unknown_file");
+
+    api.create_folder("notes/old").unwrap();
+    assert_eq!(code(api.create_folder("notes")), "file_exists");
+    api.move_file(&given, "notes/old/c.md").unwrap();
+    assert_eq!(code(api.move_file(&given, "d.md")), "unknown_file");
+    assert_eq!(
+        code(api.move_file("notes/old/c.md", "notes")),
+        "file_exists"
+    );
+    api.move_file("notes/old", "notes/new").unwrap();
+    assert_eq!(api.file("notes/new/c.md").unwrap(), b"yes");
+    for path in ["projets", folder.as_str()] {
+        assert_eq!(code(api.delete_file(path)), "file_reserved");
+        assert_eq!(code(api.move_file(path, "e")), "file_reserved");
+    }
+    api.delete_file("notes").unwrap();
+    api.delete_project(project.id, true).unwrap();
+    assert_eq!(api.folder("").unwrap().entries.len(), 1);
+}
+
 fn check(api: &dyn Api) {
     assert!(api.missions().unwrap().is_empty());
     let ada = api.create_colleague("Ada", "").unwrap();
@@ -164,6 +240,8 @@ fn check(api: &dyn Api) {
     assert_eq!(code(api.folder("a & b?")), "unknown_folder");
     assert_eq!(api.projects(), Ok(Vec::new()));
     assert_eq!(code(api.project_history(Uuid::nil(), 0)), "unknown_project");
+
+    check_files(api);
 
     let draft = api.create_mission(ada.id, "Test").unwrap();
     assert_eq!(draft.status, MissionStatus::Draft);
@@ -360,6 +438,190 @@ fn plugins_behave_the_same() {
     with_api(|address| check_plugins(&Http::new(address, TOKEN).unwrap()));
 }
 
+fn check_accounts(api: &dyn Api) {
+    let accounts = || api.administration().unwrap().plugins.remove(2).accounts;
+    let values = || BTreeMap::from([("url".to_owned(), "http://127.0.0.1:9".to_owned())]);
+    let new = |name: &str| NewAccount {
+        name: name.into(),
+        values: values(),
+    };
+    let details = |name: &str, colleagues| AccountDetails {
+        name: name.into(),
+        colleagues,
+    };
+    let ada = api.create_colleague("Ada", "").unwrap().id;
+    api.set_up_plugin("prometheus", &values()).unwrap();
+    api.add_account("prometheus", &new(" Home ")).unwrap();
+    for name in ["", "home", &"a".repeat(MAX_ACCOUNT_NAME + 1)] {
+        let refused = api.add_account("prometheus", &new(name));
+        assert_eq!(code(refused), "invalid_account");
+    }
+    let telegram = NewAccount {
+        name: "Work".into(),
+        values: BTreeMap::from([("token".into(), "1:a".into())]),
+    };
+    assert_eq!(
+        code(api.add_account("telegram", &telegram)),
+        "invalid_account"
+    );
+    assert_eq!(code(api.add_account("other", &new("a"))), "unknown_plugin");
+
+    let all = accounts();
+    let id = all[1].id.as_str();
+    assert_eq!((all[0].id.as_str(), id), ("prometheus", "prometheus__home"));
+    assert_eq!((all[0].name.as_str(), all[1].name.as_str()), ("", "Home"));
+    api.change_account(id, &details("House", Some(vec![ada])))
+        .unwrap();
+    assert_eq!(accounts()[1].name, "House");
+    assert_eq!(accounts()[1].colleagues, Some(vec![ada]));
+    let refused = api.change_account(id, &details(" ", None));
+    assert_eq!(code(refused), "invalid_account");
+    let refused = api.change_account(id, &details("House", Some(vec![Uuid::new_v4()])));
+    assert_eq!(code(refused), "unknown_colleague");
+    let refused = api.change_account("prometheus__x", &details("X", None));
+    assert_eq!(code(refused), "unknown_plugin");
+
+    // Its settings change without its name.
+    api.set_up_plugin(id, &values()).unwrap();
+    assert_eq!(accounts()[1].name, "House");
+    api.delete_colleague(ada).unwrap();
+    assert_eq!(accounts()[1].colleagues, Some(Vec::new()));
+    api.remove_plugin("prometheus").unwrap();
+    assert_eq!(accounts().len(), 1);
+    api.remove_plugin(id).unwrap();
+    assert!(accounts().is_empty());
+}
+
+#[test]
+fn accounts_behave_the_same() {
+    check_accounts(&Demo::empty());
+    with_api(|address| check_accounts(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_mail(api: &dyn Api) {
+    let mail = || api.administration().unwrap().plugins.remove(3);
+    let mut values = BTreeMap::new();
+    for (key, value) in [
+        ("address", "ada@example.com"),
+        ("password", "secret"),
+        // Nobody listens there.
+        ("imap", "127.0.0.1:9"),
+    ] {
+        values.insert(key.to_owned(), value.to_owned());
+    }
+    let refused = api.set_up_plugin("mail", &values);
+    assert_eq!(code(refused), "invalid_settings");
+    values.insert("smtp".into(), "127.0.0.1:9".into());
+    let settings = mail().settings;
+    let optional: Vec<_> = settings.iter().filter(|s| s.is_optional).collect();
+    assert_eq!((optional.len(), optional[0].key.as_str()), (1, "user"));
+    api.set_up_plugin("mail", &values).unwrap();
+    values.insert("user".into(), "ada".into());
+    api.set_up_plugin("mail", &values).unwrap();
+    assert_eq!(mail().accounts.len(), 1);
+    values.insert("other".into(), "x".into());
+    let refused = api.set_up_plugin("mail", &values);
+    assert_eq!(code(refused), "invalid_settings");
+}
+
+#[test]
+fn mail_behaves_the_same() {
+    check_mail(&Demo::empty());
+    with_api(|address| check_mail(&Http::new(address, TOKEN).unwrap()));
+}
+
+/// A server of MCP with the same tools as the demo, that answers with events.
+fn mcp_server() -> String {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/mcp", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for client in server.incoming() {
+            let mut client = client.unwrap();
+            let mut reader = BufReader::new(client.try_clone().unwrap());
+            let (mut head, mut size) = (String::new(), 0);
+            while reader.read_line(&mut head).unwrap() > 2 {
+                let line = head.lines().last().unwrap().to_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    size = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            assert!(head.starts_with("POST /mcp HTTP"), "{head}");
+            assert!(head.contains("authorization: Bearer t0ken\r\n"), "{head}");
+            let result = if body.contains("\"initialize\"") {
+                r#"{"protocolVersion":"2025-06-18"}"#
+            } else if body.contains("tools/list") {
+                r#"{"tools":[{"name":"list_issues"},{"name":"create_issue"},{"name":"send_report"}]}"#
+            } else {
+                "{}"
+            };
+            let event = format!("data: {{\"id\":1,\"result\":{result}}}\n\n");
+            let answer = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close";
+            // The client may leave without waiting for the end.
+            let _ = write!(client, "{answer}\r\n\r\n{event}");
+        }
+    });
+    address
+}
+
+fn check_tools(api: &dyn Api) {
+    let plugin = || api.administration().unwrap().plugins.remove(4);
+    let mut values = BTreeMap::from([("url".to_owned(), mcp_server())]);
+    values.insert("token".into(), "t0ken".into());
+    let refused = api.set_up_plugin("mcp", &values);
+    assert_eq!(code(refused), "invalid_account");
+    assert!(plugin().has_choice && plugin().settings[1].is_optional);
+    api.test_plugin("mcp", &values).unwrap();
+    let new = NewAccount {
+        name: "GitHub".into(),
+        values,
+    };
+    api.add_account("mcp", &new).unwrap();
+    let tools = || plugin().accounts.remove(0).tools;
+    let start = Instant::now();
+    while tools().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let all = tools();
+    let names: Vec<_> = all.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["list_issues", "create_issue", "send_report"]);
+    assert!(all.iter().all(|tool| tool.access == ToolAccess::Off));
+
+    let choice = |name: &str, access| ToolChoice {
+        tools: BTreeMap::from([(name.to_owned(), access)]),
+    };
+    let access = || tools().iter().map(|tool| tool.access).collect::<Vec<_>>();
+    let id = "mcp__github";
+    api.choose_tools(id, &choice("create_issue", ToolAccess::Ask))
+        .unwrap();
+    assert_eq!(
+        access(),
+        [ToolAccess::Off, ToolAccess::Ask, ToolAccess::Off]
+    );
+    // Trying again does not forget the choice.
+    api.test_plugin(id, &BTreeMap::new()).unwrap();
+    assert_eq!(access()[1], ToolAccess::Ask);
+    api.choose_tools(id, &choice("list_issues", ToolAccess::Always))
+        .unwrap();
+    assert_eq!(
+        access(),
+        [ToolAccess::Always, ToolAccess::Off, ToolAccess::Off]
+    );
+    let refused = api.choose_tools(id, &choice("other", ToolAccess::Ask));
+    assert_eq!(code(refused), "invalid_settings");
+    let refused = api.choose_tools("mcp", &ToolChoice::default());
+    assert_eq!(code(refused), "unknown_plugin");
+}
+
+#[test]
+fn tools_are_chosen_the_same_way() {
+    check_tools(&Demo::empty());
+    with_api(|address| check_tools(&Http::new(address, TOKEN).unwrap()));
+}
+
 /// Its agents always wait for a message, and never reply.
 fn check_channels(api: &dyn Api) {
     let ada = api.create_colleague("Ada", "").unwrap();
@@ -380,6 +642,15 @@ fn check_channels(api: &dyn Api) {
     assert_eq!(code(api.instruct(eve.id, &longer)), "invalid_colleague");
     let refused = api.create_colleague("Max", &longer);
     assert_eq!(code(refused), "invalid_colleague");
+    assert_eq!((eve.round, &*eve.conversation.promises), (None, &[][..]));
+    let morning = jiff::civil::time(9, 5, 0, 0);
+    let to_the_second = jiff::civil::time(9, 5, 30, 0);
+    let eve = api.set_round(eve.id, Some(to_the_second)).unwrap();
+    assert_eq!(eve.round, Some(morning));
+    assert_eq!(api.colleagues().unwrap()[2], eve);
+    assert_eq!(api.set_round(eve.id, None).unwrap().round, None);
+    let unknown = api.set_round(Uuid::new_v4(), None);
+    assert_eq!(code(unknown), "unknown_colleague");
     let unknown = api.instruct(Uuid::new_v4(), "");
     assert_eq!(code(unknown), "unknown_colleague");
     api.delete_colleague(eve.id).unwrap();

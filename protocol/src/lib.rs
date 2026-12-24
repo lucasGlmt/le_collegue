@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use jiff::Timestamp;
-use jiff::civil::Date;
+use jiff::civil::{Date, Time};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
@@ -28,6 +28,10 @@ pub struct Colleague {
         schema(example = "You are our accountant. Be formal.")
     )]
     pub instructions: String,
+    /// When it makes its daily round, see [`Round`]. Null if it makes none.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "09:00:00"))]
+    pub round: Option<Time>,
     /// How many of its messages in this conversation are unread.
     pub unread: usize,
     /// The private conversation with it: a mission that never ends. Messages are
@@ -69,6 +73,20 @@ pub struct Instructions {
     pub instructions: String,
 }
 
+/// When a colleague looks by itself at what could help the human, from Monday to Friday. It
+/// only reads, and writes a single message if it has something to propose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Round {
+    /// To the minute, in the time zone of the server. Null for never. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(required, value_type = Option<String>, example = "09:00:00")
+    )]
+    pub at: Option<Time>,
+}
+
 /// An objective given to a colleague.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -91,6 +109,33 @@ pub struct Mission {
     /// The sprint that is running. Null if there is none.
     #[serde(default)]
     pub sprint: Option<Sprint>,
+    /// In a conversation, what the colleague told the human it would do and has yet to do,
+    /// the oldest first.
+    #[serde(default)]
+    pub promises: Vec<Promise>,
+}
+
+/// Something that a colleague will do for the human.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Promise {
+    #[cfg_attr(feature = "openapi", schema(example = "Send the sales report"))]
+    pub title: String,
+    /// When it must be done. It is late afterwards.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub due: Timestamp,
+}
+
+/// What happens to a [`Promise`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PromiseChange {
+    /// It is new, or its time changes.
+    Made,
+    Kept,
+    /// It is given up, or no longer wanted.
+    Dropped,
 }
 
 /// A long task cut into steps, done one after the other.
@@ -401,6 +446,13 @@ pub enum Event {
     SprintChanged {
         sprint: Sprint,
     },
+    /// The agent promised something to the human, or ended a promise.
+    PromiseChanged {
+        title: String,
+        change: PromiseChange,
+    },
+    /// The agent looks by itself at what could help the human.
+    RoundStarted,
     /// The agent works on this project from now on.
     ProjectOpened {
         project: Uuid,
@@ -620,7 +672,94 @@ pub struct Plugin {
     pub hosts: Vec<String>,
     /// What to fill in to use it. Their values are never given.
     pub settings: Vec<PluginSetting>,
+    /// Those that are filled in, oldest first.
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+    /// Whether more accounts can be added, each for some colleagues or all.
+    #[serde(default)]
+    pub has_many: bool,
+    /// Whether the human chooses the tools of each account. All of them then need a name,
+    /// even the first one.
+    #[serde(default)]
+    pub has_choice: bool,
+    /// The status of its first account.
     pub status: PluginStatus,
+}
+
+/// Highest number of characters in the name of an [`Account`].
+pub const MAX_ACCOUNT_NAME: usize = 40;
+
+/// A service to which a plugin is linked, with its own values of the settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Account {
+    /// It never changes. That of its plugin, unless this one already had an account.
+    #[cfg_attr(feature = "openapi", schema(example = "google-calendar__work"))]
+    pub id: String,
+    /// Tells it from the others of the plugin. May be empty.
+    #[cfg_attr(feature = "openapi", schema(example = "Work"))]
+    pub name: String,
+    /// The only colleagues who can use it. Null for all, including those to come.
+    pub colleagues: Option<Vec<Uuid>>,
+    pub status: PluginStatus,
+    /// Those that can be chosen, see [`Plugin::has_choice`].
+    #[serde(default)]
+    pub tools: Vec<AccountTool>,
+}
+
+/// A tool that the human can give to colleagues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AccountTool {
+    #[cfg_attr(feature = "openapi", schema(example = "create_issue"))]
+    pub name: String,
+    /// The start of what the service says of it. It may not be true.
+    pub description: String,
+    pub access: ToolAccess,
+}
+
+/// How colleagues can use a tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub enum ToolAccess {
+    /// They don't see it.
+    #[default]
+    Off,
+    /// The human approves each use.
+    Ask,
+    /// They use it as they wish.
+    Always,
+}
+
+/// How colleagues can use the tools of an account, by name. They don't see the others.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ToolChoice {
+    pub tools: BTreeMap<String, ToolAccess>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct NewAccount {
+    /// Can't be blank, nor the one of another account of the plugin.
+    #[cfg_attr(feature = "openapi", schema(example = "Work"))]
+    pub name: String,
+    /// See [`PluginValues`].
+    pub values: BTreeMap<String, String>,
+}
+
+/// What can be changed in an [`Account`] without filling in its settings again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AccountDetails {
+    /// Can't be the one of another account of the plugin.
+    #[cfg_attr(feature = "openapi", schema(example = "Work"))]
+    pub name: String,
+    /// See [`Account::colleagues`]. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required))]
+    pub colleagues: Option<Vec<Uuid>>,
 }
 
 /// Something to fill in, to be drawn without knowing the plugin.
@@ -632,6 +771,9 @@ pub struct PluginSetting {
     /// How to find it.
     pub help: Text,
     pub kind: SettingKind,
+    /// Whether it can be left out.
+    #[serde(default)]
+    pub is_optional: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,8 +835,6 @@ pub struct Setup {
     pub price: Option<Price>,
     /// Sites that agents read without asking.
     pub web_sites: Vec<String>,
-    /// The mail address of the agents, if they have one.
-    pub mail: Option<String>,
 }
 
 /// Price of a million tokens.
@@ -776,6 +916,32 @@ pub struct Project {
     /// Number of activities in its history.
     pub history_len: usize,
 }
+
+/// The name to give to a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ProjectName {
+    /// Up to 80 characters. No other project can have it, whatever the case.
+    pub name: String,
+}
+
+/// Where to move a file or a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct FileMove {
+    /// Its path in the workspace.
+    #[cfg_attr(feature = "openapi", schema(example = "reports/january.pdf"))]
+    pub from: String,
+    /// Its new path, name included.
+    #[cfg_attr(feature = "openapi", schema(example = "archives/january.pdf"))]
+    pub to: String,
+}
+
+/// Biggest file that can be sent, in bytes.
+pub const MAX_FILE: usize = 20 * 1024 * 1024;
+
+/// Folder of a project where the human puts what colleagues must know.
+pub const RESOURCES: &str = "ressources";
 
 /// A folder of the workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

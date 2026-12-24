@@ -1,4 +1,5 @@
 use axum::extract::State;
+use axum::http::StatusCode;
 use protocol::{ErrorBody, Folder, FolderEntry};
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -11,7 +12,7 @@ use super::projects::project;
 use super::{Shared, blocking, timestamp};
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
-    OpenApiRouter::new().routes(routes!(folder))
+    OpenApiRouter::new().routes(routes!(folder, create))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -57,4 +58,30 @@ async fn folder(
         projects: view.projects.into_iter().map(project).collect(),
         omitted: view.omitted,
     }))
+}
+
+/// Create a folder of the workspace
+///
+/// With those that lead to it.
+#[utoipa::path(
+    put,
+    path = "/",
+    tag = "files",
+    operation_id = "create_folder",
+    params(FolderPath),
+    responses(
+        (status = NO_CONTENT, description = "Created"),
+        (status = CONFLICT, body = ErrorBody, description = "There is already something there"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "Invalid path"),
+    )
+)]
+async fn create(
+    State(supervisor): State<Shared>,
+    Query(FolderPath { path }): Query<FolderPath>,
+) -> Result<StatusCode, ApiError> {
+    blocking(supervisor, move |supervisor| {
+        supervisor.create_folder(&path)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

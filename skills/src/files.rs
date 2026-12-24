@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use typeset::Files;
 
-use crate::projects::{draft_of, is_reserved, pdf_of};
+use crate::projects::{draft_of, is_given, is_written, pdf_of};
 use crate::text::{part, split, split_start};
 
 /// Files listed at once.
@@ -36,6 +36,9 @@ const MAX_FILES: usize = 200;
 const MAX_SIZE: u64 = 1024 * 1024;
 /// Size of the biggest image, font or document, in bytes.
 pub(crate) const MAX_BINARY_SIZE: u64 = 20 * 1024 * 1024;
+/// How many names a path can have. Each folder is opened from the previous ones, so that
+/// hundreds of them would keep everyone else from writing for a long time.
+const MAX_DEPTH: usize = 32;
 /// Pages of a PDF shown as images.
 const MAX_PAGES: usize = 6;
 /// Where the fonts of documents are.
@@ -53,7 +56,7 @@ const CREATED: &str = ".created_by_agents.json";
 pub struct Workspace {
     pub(crate) directory: Arc<Dir>,
     /// Held while [`CREATED`] and the files it describes change.
-    writing: Arc<Mutex<()>>,
+    pub(crate) writing: Arc<Mutex<()>>,
 }
 
 /// A file or a folder of a [`Workspace`].
@@ -72,10 +75,10 @@ pub struct Entry {
 }
 
 /// Files created by agents, by path.
-type Created = BTreeMap<PathBuf, Origin>;
+pub(crate) type Created = BTreeMap<PathBuf, Origin>;
 
 #[derive(Serialize, Deserialize)]
-struct Origin {
+pub(crate) struct Origin {
     owner: Uuid,
     /// Fingerprint of what the owner last wrote, to notice other changes.
     sha256: String,
@@ -195,10 +198,15 @@ impl Workspace {
         Ok(names.join("\n"))
     }
 
-    /// Reads a part of a file, from the character `start`.
+    /// Reads a part of a file, from the character `start`: a text, or what a PDF, a Word or an
+    /// Excel document says.
     fn read(&self, path: &str, start: usize) -> Result<String, BoxError> {
-        let bytes = self.bytes(path, MAX_SIZE)?;
-        let text = String::from_utf8(bytes).map_err(|_| "this is not a text file")?;
+        let text = match is_document(&self.file(path)?) {
+            true => self.shown(path, 0)?.text,
+            false => documents::decode(&self.bytes(path, MAX_SIZE)?).ok_or(
+                "this is neither a text, nor a PDF, a Word, an Excel or a PowerPoint document",
+            )?,
+        };
         Ok(part(&text, start))
     }
 
@@ -230,19 +238,46 @@ impl Workspace {
         Ok(bytes)
     }
 
-    /// Shows a file to someone who reviews it: a text, or a PDF that an agent made.
+    /// Shows a file to someone who reviews it: a text, a PDF, a Word or an Excel document.
+    /// Only the PDF files that agents made have images.
     ///
     /// # Errors
     ///
     /// Why it can't be shown.
     pub fn document(&self, path: &str) -> Result<Document, BoxError> {
+        self.shown(path, MAX_PAGES)
+    }
+
+    /// The text of a PDF, a Word or an Excel document. `None` for any other file.
+    pub(crate) fn document_text(&self, path: &str) -> Result<Option<String>, BoxError> {
+        match is_document(&self.file(path)?) {
+            true => Ok(Some(self.shown(path, 0)?.text)),
+            false => Ok(None),
+        }
+    }
+
+    /// Same as [`document`](Self::document), with at most `max_pages` images.
+    fn shown(&self, path: &str, max_pages: usize) -> Result<Document, BoxError> {
         let file = self.file(path)?;
-        let is_pdf = file.extension().is_some_and(|extension| extension == "pdf");
-        if !is_pdf {
-            let text = String::from_utf8(self.bytes(path, MAX_SIZE)?);
+        let extract = match () {
+            () if has_extension(&file, "docx") => Some(documents::docx as fn(&[u8]) -> _),
+            () if has_extension(&file, "xlsx") => Some(documents::xlsx as _),
+            () if has_extension(&file, "pptx") => Some(slides as _),
+            () => None,
+        };
+        if let Some(extract) = extract {
             return Ok(Document {
                 path: readable(&file),
-                text: text.map_err(|_| "only texts and PDF files can be shown")?,
+                text: extract(&self.bytes(path, MAX_BINARY_SIZE)?)?,
+                ..Document::default()
+            });
+        }
+        if !is_pdf(&file) {
+            let text = documents::decode(&self.bytes(path, MAX_SIZE)?);
+            return Ok(Document {
+                path: readable(&file),
+                text: text
+                    .ok_or("only texts, PDF, Word, Excel and PowerPoint files can be shown")?,
                 ..Document::default()
             });
         }
@@ -252,12 +287,17 @@ impl Workspace {
         let draft = draft_of(&file).filter(|draft| self.directory.exists(draft));
         let source = draft.unwrap_or_else(|| file.with_extension("typ"));
         let Ok(changed) = self.directory.metadata(&source) else {
-            return Err("only the PDF files made with create_pdf can be shown".into());
+            // It comes from elsewhere.
+            return Ok(Document {
+                path: readable(&file),
+                text: documents::pdf(&self.bytes(path, MAX_BINARY_SIZE)?)?,
+                ..Document::default()
+            });
         };
         if changed.modified()? > made {
             return Err("its document changed since: use create_pdf again".into());
         }
-        let shown = typeset::preview(Arc::new(self.clone()), &readable(&source), MAX_PAGES)?;
+        let shown = typeset::preview(Arc::new(self.clone()), &readable(&source), max_pages)?;
         Ok(Document {
             path: readable(&file),
             text: shown.text,
@@ -273,7 +313,7 @@ impl Workspace {
             .extension()
             .is_none_or(|extension| extension != "typ")
         {
-            return Err("the document must be a .typ file".into());
+            return Err("this only makes a PDF from a .typ document: it can't check, review nor send a file".into());
         }
         let source = readable(&source);
         let made = typeset::pdf(Arc::new(self.clone()), &source)?;
@@ -306,19 +346,46 @@ impl Workspace {
 
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        let mut file = self
-            .directory
-            .open_with(&path, &options)
-            .map_err(|error| -> BoxError {
-                match error.kind() {
-                    ErrorKind::AlreadyExists => "it already exists".into(),
-                    _ => error.into(),
-                }
-            })?;
-        file.write_all(content)?;
+        let mut file = match self.directory.open_with(&path, &options) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                return self.already_there(owner, &path, content, created.get(&path));
+            }
+            opened => opened?,
+        };
+        let mut record = |created: &mut Created| -> Result<(), BoxError> {
+            file.write_all(content)?;
+            created.insert(path.clone(), Origin::new(owner, content));
+            self.save_created(created)
+        };
+        record(&mut created).inspect_err(|_| {
+            // Otherwise it could neither be created again, nor replaced by its owner.
+            let _ = self.directory.remove_file(&path);
+        })
+    }
 
-        created.insert(path, Origin::new(owner, content));
-        self.save_created(&created)
+    /// Tells what to do instead of creating a file that exists. Nothing if it is already what
+    /// its owner wants: agents may ask twice.
+    fn already_there(
+        &self,
+        owner: Uuid,
+        path: &Path,
+        content: &[u8],
+        origin: Option<&Origin>,
+    ) -> Result<(), BoxError> {
+        if self.directory.metadata(path)?.is_dir() {
+            return Err("this is a directory: give the path of a file".into());
+        }
+        if origin.is_none_or(|origin| origin.owner != owner) {
+            return Err(
+                "it already exists, and you did not create it: read it, then either \
+                        choose another name or use replace_file"
+                    .into(),
+            );
+        }
+        match self.directory.read(path)? == content {
+            true => Ok(()),
+            false => Err("you already created it: use replace_own_file to change it".into()),
+        }
     }
 
     /// Replaces any file, as allowed by a human.
@@ -364,13 +431,18 @@ impl Workspace {
     /// Same as [`file`](Self::file), for what agents can write.
     fn writable(&self, path: &str) -> Result<PathBuf, BoxError> {
         let path = self.file(path)?;
-        if is_reserved(&path) {
+        if is_given(&path) {
+            return Err(
+                "only the human changes the resources of a project: write elsewhere".into(),
+            );
+        }
+        if is_written(&path) {
             return Err("this part of a project is written by itself, from what is done".into());
         }
         Ok(path)
     }
 
-    fn created(&self) -> Result<Created, BoxError> {
+    pub(crate) fn created(&self) -> Result<Created, BoxError> {
         match self.directory.read(CREATED) {
             Ok(json) => Ok(serde_json::from_slice(&json)
                 .map_err(|error| format!("{CREATED} is damaged: {error}"))?),
@@ -379,7 +451,7 @@ impl Workspace {
         }
     }
 
-    fn save_created(&self, created: &Created) -> Result<(), BoxError> {
+    pub(crate) fn save_created(&self, created: &Created) -> Result<(), BoxError> {
         let json = serde_json::to_string_pretty(created)?;
         Ok(self.write(Path::new(CREATED), json.as_bytes())?)
     }
@@ -405,6 +477,9 @@ impl Workspace {
     /// [`Dir`] already prevents from getting out of it: this gives clearer
     /// errors, and protects hidden files, to which a link could lead.
     fn relative(&self, path: &str) -> Result<PathBuf, BoxError> {
+        if Path::new(path.trim()).components().count() > MAX_DEPTH {
+            return Err(format!("the path has more than {MAX_DEPTH} folders").into());
+        }
         let mut checked = PathBuf::from(".");
         for component in Path::new(path.trim()).components() {
             match component {
@@ -503,6 +578,30 @@ impl Skill for ListFiles {
     }
 }
 
+fn has_extension(path: &Path, expected: &str) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+}
+
+/// The text of a PowerPoint document, slide after slide.
+fn slides(content: &[u8]) -> Result<String, BoxError> {
+    let slides = documents::pptx(content)?.into_iter().enumerate();
+    let slides = slides.map(|(index, text)| format!("----\nSLIDE {}\n{text}\n", index + 1));
+    Ok(slides.collect::<String>().trim().to_owned())
+}
+
+fn is_pdf(path: &Path) -> bool {
+    has_extension(path, "pdf")
+}
+
+/// Whether [`Workspace::shown`] knows how to read it, although it is not a text.
+fn is_document(path: &Path) -> bool {
+    is_pdf(path)
+        || ["docx", "xlsx", "pptx"]
+            .iter()
+            .any(|it| has_extension(path, it))
+}
+
 struct ReadFile(Workspace);
 
 impl Skill for ReadFile {
@@ -511,7 +610,9 @@ impl Skill for ReadFile {
     }
 
     fn description(&self) -> &str {
-        "Reads a text file of the workspace. The input is its relative path. Long files are read \
+        "Reads a text file of the workspace, or the text of a PDF, of a Word (.docx) or \
+         PowerPoint (.pptx) document, or of an Excel one (.xlsx: every sheet, with tabs between \
+         the cells), without its layout nor its images. The input is its relative path. Long files are read \
          in parts: the output then ends with the character to continue from, to be given alone on \
          a second line of the input."
     }
@@ -539,7 +640,7 @@ impl Skill for CreateFile {
 
     fn description(&self) -> &str {
         "Creates a text file in the workspace, and its directories if needed. Fails if the file \
-         exists. The first line of the input is its relative path, the following ones its content. \
+         exists: to change one that you created, use replace_own_file. The first line of the input is its relative path, the following ones its content. \
          Keep the files of each piece of work in their own directory."
     }
 
@@ -571,7 +672,7 @@ impl Skill for CreatePdf {
          in. Packages (@preview/...) can't be used. The fonts are Libertinus Serif, New Computer \
          Modern, DejaVu Sans Mono, and those in the directory \"fonts\". Use it again after each \
          correction: the PDF is replaced. If it fails, the output says what to correct and where. \
-         Then give the PDF to the human in a message."
+         The PDF still has to be checked before it is given to the human."
     }
 
     fn requires_approval(&self) -> bool {
@@ -742,6 +843,12 @@ mod tests {
             ("a.pdf", "Total: 12")
         );
         assert_eq!(pdf.pages.len(), 1);
+        // Its author can check it too, as any other file.
+        assert_eq!(fixture.run("read_file", "a.pdf").unwrap(), "Total: 12");
+        assert_eq!(fixture.run("read_file", "a.pdf\n7").unwrap(), "12");
+        // Taken for a way to have it reviewed.
+        let error = fixture.run("create_pdf", "a.pdf").unwrap_err();
+        assert!(error.contains("can't check"), "{error}");
 
         fixture.run("replace_own_file", "a.typ\nTotal: 13").unwrap();
         assert!(
@@ -750,12 +857,17 @@ mod tests {
                 .to_string()
                 .contains("create_pdf again")
         );
+        let error = fixture.run("read_file", "a.pdf").unwrap_err();
+        assert!(error.contains("create_pdf again"), "{error}");
+        // One that comes from elsewhere is read too.
+        std::fs::copy(fixture.path("a.pdf"), fixture.path("given.PDF")).unwrap();
+        assert_eq!(fixture.run("read_file", "given.PDF").unwrap(), "Total: 12");
         fixture.write("other.pdf", "%PDF-");
         assert!(
             shown("other.pdf")
                 .unwrap_err()
                 .to_string()
-                .contains("only the PDF")
+                .contains("can't be read")
         );
         let text = shown("a.typ").unwrap();
         assert_eq!((text.text.as_str(), text.pages.len()), ("Total: 13", 0));
@@ -785,6 +897,37 @@ mod tests {
         let workspace = Workspace::open(fixture.path("")).unwrap();
         assert!(workspace.content(".env").is_err());
         assert!(workspace.content("../secret.txt").is_err());
+    }
+
+    #[test]
+    fn creating_an_existing_file_tells_what_to_do_instead() {
+        let mut fixture = Fixture::new();
+        let create = "projets/bilan/travail/bilan.typ\n= Bilan";
+        fixture.run("create_file", create).unwrap();
+        // Asked twice: nothing is wrong.
+        fixture.run("create_file", create).unwrap();
+        let changed = format!("{create} 2026");
+        let error = fixture.run("create_file", &changed).unwrap_err();
+        assert!(error.contains("replace_own_file"), "{error}");
+        fixture.run("replace_own_file", &changed).unwrap();
+
+        let error = fixture.run("create_file", "projets/bilan\nx").unwrap_err();
+        assert!(error.contains("directory"), "{error}");
+        fixture.restart(OTHER);
+        let error = fixture.run("create_file", &changed).unwrap_err();
+        assert!(error.contains("another name"), "{error}");
+    }
+
+    #[test]
+    fn a_file_that_is_half_created_is_removed() {
+        let mut fixture = Fixture::new();
+        // The list of created files can't be replaced.
+        fs::create_dir(fixture.path(".created_by_agents.json.tmp")).unwrap();
+        fs::create_dir(fixture.path("..created_by_agents.json.tmp")).unwrap();
+        assert!(fixture.run("create_file", "a.txt\nx").is_err());
+        assert!(!fixture.path("a.txt").exists());
+        fs::remove_dir(fixture.path("..created_by_agents.json.tmp")).unwrap();
+        fixture.run("create_file", "a.txt\nx").unwrap();
     }
 
     #[test]
@@ -827,10 +970,8 @@ mod tests {
     fn creating_never_replaces() {
         let mut fixture = Fixture::new();
         fixture.write("a.txt", "before");
-        assert_eq!(
-            fixture.run("create_file", "a.txt\nafter").unwrap_err(),
-            "it already exists"
-        );
+        let error = fixture.run("create_file", "a.txt\nafter").unwrap_err();
+        assert!(error.starts_with("it already exists"), "{error}");
         assert_eq!(fs::read_to_string(fixture.path("a.txt")).unwrap(), "before");
     }
 
@@ -930,9 +1071,13 @@ mod tests {
     #[test]
     fn unreadable_files_are_errors() {
         let mut fixture = Fixture::new();
-        fixture.write("image.png", [0xFF, 0xD8]);
+        fixture.write("image.png", [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
         fixture.write("big.txt", vec![b'a'; MAX_SIZE as usize + 1]);
         fs::create_dir(fixture.path("directory")).unwrap();
+
+        // As Excel saves a table in France.
+        fixture.write("ventes.csv", b"Th\xe9;800");
+        assert_eq!(fixture.run("read_file", "ventes.csv").unwrap(), "Thé;800");
 
         for path in ["image.png", "big.txt", "directory", "missing", "", "."] {
             assert!(fixture.run("read_file", path).is_err(), "{path}");

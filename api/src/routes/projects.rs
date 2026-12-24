@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{ErrorBody, HistoryPage, Project};
+use protocol::{ErrorBody, HistoryPage, Project, ProjectName};
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
@@ -8,14 +8,15 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::error::ApiError;
-use super::extract::{Path, Query};
+use super::extract::{Json, Path, Query};
 use super::missions::schema::{Page, activity};
 use super::{Shared, blocking, timestamp};
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
-        .routes(routes!(list))
+        .routes(routes!(list, create))
         .routes(routes!(get, delete))
+        .routes(routes!(rename))
         .routes(routes!(history))
 }
 
@@ -44,6 +45,61 @@ pub(super) fn project((overview, folder): (store::ProjectOverview, Option<String
 async fn list(State(supervisor): State<Shared>) -> Result<axum::Json<Vec<Project>>, ApiError> {
     let projects = blocking(supervisor, |supervisor| supervisor.projects()).await?;
     Ok(axum::Json(projects.into_iter().map(project).collect()))
+}
+
+/// Create a project
+///
+/// Colleagues join it when their work needs it, or when it is named, as in `/Report`.
+#[utoipa::path(
+    post,
+    path = "/",
+    tag = "projects",
+    operation_id = "create_project",
+    request_body = ProjectName,
+    responses(
+        (status = CREATED, body = Project),
+        (status = CONFLICT, description = "Another project has this name", body = ErrorBody),
+        (status = UNPROCESSABLE_ENTITY, description = "Invalid name", body = ErrorBody),
+    )
+)]
+async fn create(
+    State(supervisor): State<Shared>,
+    Json(ProjectName { name }): Json<ProjectName>,
+) -> Result<(StatusCode, axum::Json<Project>), ApiError> {
+    let created = blocking(supervisor, move |supervisor| {
+        supervisor.create_project(&name)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(project(created))))
+}
+
+/// Rename a project
+///
+/// Its folder keeps its name, as messages may refer to its files.
+#[utoipa::path(
+    put,
+    path = "/{id}/name",
+    tag = "projects",
+    operation_id = "rename_project",
+    params(("id" = Uuid, Path, description = "Id of the project")),
+    request_body = ProjectName,
+    responses(
+        (status = OK, body = Project),
+        (status = NOT_FOUND, description = "Unknown project", body = ErrorBody),
+        (status = CONFLICT, description = "Another project has this name", body = ErrorBody),
+        (status = UNPROCESSABLE_ENTITY, description = "Invalid name", body = ErrorBody),
+    )
+)]
+async fn rename(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(ProjectName { name }): Json<ProjectName>,
+) -> Result<axum::Json<Project>, ApiError> {
+    let renamed = blocking(supervisor, move |supervisor| {
+        supervisor.rename_project(id, &name)
+    })
+    .await?;
+    Ok(axum::Json(project(renamed)))
 }
 
 /// Get a project
@@ -86,7 +142,7 @@ async fn history(
     Path(id): Path<Uuid>,
     Query(page): Query<Page>,
 ) -> Result<axum::Json<HistoryPage>, ApiError> {
-    let (from, limit) = (page.from, page.limit());
+    let (from, limit) = (page.from(), page.limit());
     let mut history = blocking(supervisor, move |supervisor| {
         // One more, to know whether there is a next page.
         supervisor.project_history(id, from, limit + 1)

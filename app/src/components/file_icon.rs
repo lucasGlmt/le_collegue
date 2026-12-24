@@ -44,6 +44,11 @@ impl FileKind {
         }
     }
 
+    /// Whether it is written as plain text.
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Text | Self::Typst | Self::Code)
+    }
+
     pub fn name(self) -> String {
         match self {
             Self::Pdf => tr!("file-pdf"),

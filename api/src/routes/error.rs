@@ -1,9 +1,10 @@
 use std::fmt::Display;
 
-use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::rejection::{BytesRejection, JsonRejection, PathRejection, QueryRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use protocol::ErrorBody;
+use skills::manage::ChangeError;
 
 use crate::SupervisorError;
 
@@ -67,6 +68,7 @@ impl From<SupervisorError> for ApiError {
     fn from(error: SupervisorError) -> Self {
         use SupervisorError as E;
         use engine::{EngineError, MemoryError, MissionError};
+        use store::StoreError;
 
         let (status, code) = match &error {
             E::UnknownMission(_) => (StatusCode::NOT_FOUND, "unknown_mission"),
@@ -90,11 +92,23 @@ impl From<SupervisorError> for ApiError {
             E::Memory(
                 MemoryError::Blank | MemoryError::TitleTooLong | MemoryError::TextTooLong,
             ) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note"),
+            E::Change(ChangeError::Taken) => (StatusCode::CONFLICT, "file_exists"),
+            E::Change(ChangeError::Reserved) => (StatusCode::CONFLICT, "file_reserved"),
+            E::Change(ChangeError::Unknown) => (StatusCode::NOT_FOUND, "unknown_file"),
+            E::Change(ChangeError::TooBig) => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_big"),
+            E::Change(ChangeError::Invalid(_)) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_file")
+            }
+            E::Store(StoreError::NameTaken) => (StatusCode::CONFLICT, "name_taken"),
+            E::Store(StoreError::Project(_)) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_project")
+            }
             E::UnknownFile(_) => (StatusCode::NOT_FOUND, "unknown_file"),
             E::UnknownFolder(_) => (StatusCode::NOT_FOUND, "unknown_folder"),
             E::InvalidSite(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_site"),
             E::UnknownPlugin(_) => (StatusCode::NOT_FOUND, "unknown_plugin"),
             E::InvalidSettings(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_settings"),
+            E::InvalidAccount(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_account"),
             E::Plugin(_) => (StatusCode::BAD_GATEWAY, "plugin_failed"),
             E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
             E::UnknownPrice => (StatusCode::CONFLICT, "unknown_price"),
@@ -107,6 +121,15 @@ impl From<SupervisorError> for ApiError {
             answer.body.text = Some(problem.0);
         }
         answer
+    }
+}
+
+impl From<BytesRejection> for ApiError {
+    fn from(rejection: BytesRejection) -> Self {
+        match rejection.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => SupervisorError::from(ChangeError::TooBig).into(),
+            status => Self::new(status, "invalid_body", rejection.body_text()),
+        }
     }
 }
 

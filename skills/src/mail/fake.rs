@@ -12,20 +12,23 @@ use super::{Account, Mail};
 pub(super) const VALIDITY: u32 = 17;
 
 /// An account whose servers record what they receive.
-#[derive(Clone)]
 pub(super) struct Fake {
+    pub(super) mail: Mail,
+    servers: Servers,
+}
+
+#[derive(Clone)]
+struct Servers {
     /// Uids and raw mails.
     mails: Arc<Vec<(u32, Vec<u8>)>>,
-    pub(super) mail: Option<Mail>,
     imap: Arc<Mutex<Vec<String>>>,
     smtp: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fake {
     pub(super) fn new(mails: Vec<(u32, Vec<u8>)>) -> Self {
-        let mut fake = Self {
+        let servers = Servers {
             mails: Arc::new(mails),
-            mail: None,
             imap: Arc::default(),
             smtp: Arc::default(),
         };
@@ -33,29 +36,37 @@ impl Fake {
             address: "ada@example.com".into(),
             user: "ada".into(),
             password: "pass \"word\"".into(),
-            imap: format!("127.0.0.1:{}", fake.serve(Self::imap)),
-            smtp: format!("127.0.0.1:{}", fake.serve(Self::smtp)),
+            imap: format!("127.0.0.1:{}", servers.serve(Servers::imap)),
+            smtp: format!("127.0.0.1:{}", servers.serve(Servers::smtp)),
         };
-        fake.mail = Some(Mail::with_encryption(account, false).unwrap());
-        fake
+        Self {
+            mail: Mail::with_encryption(account, false).unwrap(),
+            servers,
+        }
     }
 
     pub(super) fn run(&self, name: &str, input: &str) -> Result<String, String> {
-        let mut skills = self.mail.as_ref().unwrap().skills();
-        let skill = skills.iter_mut().find(|skill| skill.name() == name);
-        skill.unwrap().run(input).map_err(|error| error.to_string())
+        let done = match name {
+            "list_mails" => self.mail.list(input),
+            "read_mail" => self.mail.read(input),
+            "send_mail" => self.mail.send(input).map(|()| "mail sent".into()),
+            _ => panic!("{name}"),
+        };
+        done.map_err(|error| error.to_string())
     }
 
     /// The commands received by the IMAP server, without their tags.
     pub(super) fn imap_commands(&self) -> Vec<String> {
-        self.imap.lock().unwrap().clone()
+        self.servers.imap.lock().unwrap().clone()
     }
 
     /// The lines received by the SMTP server.
     pub(super) fn smtp_lines(&self) -> Vec<String> {
-        self.smtp.lock().unwrap().clone()
+        self.servers.smtp.lock().unwrap().clone()
     }
+}
 
+impl Servers {
     fn serve(&self, handle: fn(&Self, TcpStream) -> Result<(), BoxError>) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

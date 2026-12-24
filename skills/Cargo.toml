@@ -6,20 +6,25 @@ license.workspace = true
 
 [dependencies]
 cap-std = "4.0.3"
+documents = { path = "../documents" }
+encoding_rs = "0.8.35"
 engine = { path = "../engine" }
 html5gum = "0.9.2"
 imap = { version = "3.0.0-alpha.15", default-features = false }
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "rustls", "webpki-roots", "aws-lc-rs"] }
 mail-parser = { version = "1.0.6", features = ["full_encoding"] }
+rquickjs = "0.15.0"
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+thiserror = "2.0.24"
 typeset = { path = "../typeset" }
 ureq = { version = "3.6.0", features = ["charset"] }
 url = "2.5.9"
 uuid = { version = "1.30.0", features = ["serde", "v4"] }
 webpki-roots = "1.0.12"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 uuid = { version = "1.30.0", features = ["v4"] }

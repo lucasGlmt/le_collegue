@@ -22,7 +22,7 @@ use std::time::SystemTime;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::header;
+use axum::http::{HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use jiff::Timestamp;
@@ -118,7 +118,23 @@ pub fn router(supervisor: Arc<Supervisor>, token: Secret, host: Option<String>) 
             host.map(Arc::from),
             only_known_hosts,
         ))
+        .layer(middleware::map_response(protected))
         .layer(TraceLayer::new_for_http())
+}
+
+/// Tells browsers and proxies to keep nothing, and never to show an answer inside another
+/// site, nor as something else than what it is.
+async fn protected(mut response: Response) -> Response {
+    for (name, value) in [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        let value = HeaderValue::from_static(value);
+        response.headers_mut().insert(name, value);
+    }
+    response
 }
 
 /// Rejects requests without the token.

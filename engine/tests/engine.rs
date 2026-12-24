@@ -1,6 +1,8 @@
 //! Drives the engine with a scripted brain and a simulated clock.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::review::{Document, Dossier, Finding, ReviewDecision};
@@ -510,7 +512,7 @@ fn followed_signals_wake_up_the_agent() {
         follow(&[]),
         sleep(),
     ])
-    .with_signals(|| {
+    .with_signals(|_| {
         ["mail", "other"]
             .map(|name| SignalInfo {
                 name: name.into(),
@@ -558,7 +560,7 @@ fn signals_do_not_go_beyond_the_budget() {
         },
         complete(),
     ])
-    .with_signals(|| {
+    .with_signals(|_| {
         vec![SignalInfo {
             name: "mail".into(),
             description: String::new(),
@@ -831,6 +833,14 @@ fn open(name: &str) -> Decision {
     Decision::OpenProject { name: name.into() }
 }
 
+/// Finds one of these projects, or creates it.
+fn find_among(known: Vec<Project>) -> impl Fn(&str) -> Result<Project, BoxError> {
+    move |name| {
+        let known = known.iter().find(|project| project.is_named(name));
+        Ok(known.map_or_else(|| Project::new(name), |known| Ok(known.clone()))?)
+    }
+}
+
 /// What is written in the history of the projects, without their ids.
 fn history(engine: &Engine) -> Vec<Action> {
     let traces = project::trace(engine.mission(), engine.journal(), 0);
@@ -852,7 +862,7 @@ fn used(input: &str) -> Action {
 fn history_tells_what_is_done_in_a_project_only() {
     let mission = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
     let report = Project::new("Report").unwrap();
-    let listed = report.clone();
+    let (listed, known) = (report.clone(), report.clone());
     let script = [
         use_skill("safe", "before"),
         open("Report"),
@@ -879,10 +889,12 @@ fn history_tells_what_is_done_in_a_project_only() {
                 Some(OpenProject {
                     project: report.clone(),
                     folder: None,
+                    resources: Vec::new(),
                     history: Vec::new(),
                     omitted: 0,
                 })
             },
+            find_among(vec![known]),
         );
     let mut say = |text: &str| {
         engine.say(at(0), Channel::Private, text).unwrap();
@@ -946,7 +958,7 @@ fn the_project_that_the_human_refers_to_is_opened() {
     let ids = projects.each_ref().map(|project| project.id);
     let mut engine = Engine::new(mission, Script([Decision::Wait].into()))
         .unwrap()
-        .with_projects(move || projects.to_vec(), |_| None);
+        .with_projects(move || projects.to_vec(), |_| None, find_among(Vec::new()));
     let mut say = |text: &str| {
         engine.say(at(0), Channel::Private, text).unwrap();
         engine.project()
@@ -964,9 +976,9 @@ fn the_project_that_the_human_refers_to_is_opened() {
 #[test]
 fn known_projects_are_joined_whatever_the_case() {
     let known = Project::new("Report").unwrap();
-    let listed = known.clone();
     let mut engine = engine([open(" report "), open("Other")])
-        .with_projects(move || vec![listed.clone()], |_| None);
+        // Not listed: it was created meanwhile.
+        .with_projects(Vec::new, |_| None, find_among(vec![known.clone()]));
     engine.tick(at(0));
     let opened: Vec<_> = engine
         .journal()
@@ -1099,6 +1111,7 @@ fn reviewed(
     let open = OpenProject {
         project,
         folder: None,
+        resources: Vec::new(),
         history: history.clone(),
         omitted: 0,
     };
@@ -1112,7 +1125,11 @@ fn reviewed(
         .unwrap()
         .with_skill(Look)
         .unwrap()
-        .with_projects(Vec::new, move |_| Some(open.clone()))
+        .with_projects(
+            Vec::new,
+            move |_| Some(open.clone()),
+            find_among(Vec::new()),
+        )
         .with_reviews(
             move |_| history.clone(),
             |path| match path {
@@ -1194,4 +1211,228 @@ fn reviews_that_cannot_be_done_do_not_block_the_author() {
     );
     let many = ["a.pdf"; 6];
     assert_eq!(reviewed(vec![review(&many)], vec![]).len(), 1);
+}
+
+#[test]
+fn tools_come_and_go() {
+    struct Tool(&'static str);
+    impl Skill for Tool {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn description(&self) -> &str {
+            ""
+        }
+
+        fn requires_approval(&self) -> bool {
+            true
+        }
+
+        fn run(&mut self, input: &str) -> Result<String, BoxError> {
+            Ok(input.into())
+        }
+    }
+
+    let is_there = Arc::new(AtomicBool::new(true));
+    let known = Arc::clone(&is_there);
+    let mut engine = engine([use_skill("tool", "a"), use_skill("tool", "b"), complete()])
+        .with_tools(move |_| {
+            let mut tools: Vec<Box<dyn Skill>> = vec![Box::new(Tool("sensitive"))];
+            if known.load(Ordering::Relaxed) {
+                tools.push(Box::new(Tool("tool")));
+            }
+            tools
+        });
+    engine.tick(at(0));
+    engine.approve(at(1)).unwrap();
+    engine.tick(at(1));
+    let last = |engine: &Engine| events(engine).last().cloned().unwrap();
+    assert!(matches!(last(&engine), Event::ApprovalRequested { input, .. } if input == "b"));
+    // The human removes it before approving.
+    is_there.store(false, Ordering::Relaxed);
+    engine.approve(at(2)).unwrap();
+    assert!(matches!(last(&engine), Event::SkillFailed { .. }));
+    engine.tick(at(2));
+    assert_eq!(engine.state(), State::Inactive(MissionStatus::Completed));
+}
+
+fn conversation(script: impl IntoIterator<Item = Decision>) -> Engine {
+    let mission = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
+    let script = Script(script.into_iter().collect());
+    let limits = Limits {
+        max_steps: 3,
+        ..Limits::default()
+    };
+    let engine = Engine::new(mission, script).unwrap().with_limits(limits);
+    engine.with_skill(SAFE).unwrap().with_skill(READ).unwrap()
+}
+
+/// Can be used in a round.
+struct Read;
+const READ: Read = Read;
+
+impl Skill for Read {
+    fn name(&self) -> &str {
+        "read"
+    }
+
+    fn description(&self) -> &str {
+        "Reads."
+    }
+
+    fn requires_approval(&self) -> bool {
+        true
+    }
+
+    fn is_approved(&self, input: &str) -> bool {
+        input == "known"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, BoxError> {
+        Ok(input.into())
+    }
+}
+
+fn promise(title: &str, start: u64, due: u64) -> Decision {
+    Decision::Promise {
+        title: title.into(),
+        start: at(start),
+        due: at(due),
+    }
+}
+
+const DAY: u64 = 24 * 3600;
+
+#[test]
+fn promises_wake_up_the_agent_until_they_end() {
+    let mut engine = conversation([
+        promise(" Report ", 1000, 2000),
+        Decision::Wait,
+        Decision::SleepUntil(at(9 * DAY)),
+        Decision::Wait,
+        promise("Report", 5 * DAY, 4 * DAY),
+        Decision::Wait,
+        Decision::EndPromise {
+            title: "Report".into(),
+            is_kept: true,
+        },
+        Decision::Wait,
+    ]);
+    let until = |seconds| State::Sleeping { until: at(seconds) };
+    assert_eq!(engine.tick(at(0)), until(1000));
+    // The human sees that it waits.
+    assert_eq!(events(&engine).last(), Some(&Event::Idled));
+    assert_eq!(engine.tick(at(1000)), until(2000));
+    // Late: it is reminded once a day.
+    assert_eq!(engine.tick(at(2000)), until(2000 + DAY));
+    // It starts no later than it is due.
+    assert_eq!(engine.tick(at(2000 + DAY)), until(4 * DAY));
+    assert_eq!(engine.promises().len(), 1);
+    assert_eq!(engine.promises()[0].title, "Report");
+
+    let snapshot = engine.snapshot();
+    let restored = Engine::restore(snapshot, Script([].into()));
+    assert_eq!(restored.promises(), engine.promises());
+    assert_eq!(engine.tick(at(4 * DAY)), State::Idle);
+    assert!(engine.promises().is_empty());
+}
+
+#[test]
+fn a_promise_is_not_late_because_of_the_shortest_sleep() {
+    for rest in [Decision::Wait, Decision::SleepUntil(at(9000))] {
+        let mut engine = conversation([promise("Report", 200, 300), rest]).with_limits(Limits {
+            min_sleep: Duration::from_secs(900),
+            ..Limits::default()
+        });
+        assert_eq!(engine.tick(at(0)), State::Sleeping { until: at(200) });
+    }
+}
+
+#[test]
+fn impossible_promises_are_refused() {
+    let unknown = Decision::EndPromise {
+        title: "Report".into(),
+        is_kept: false,
+    };
+    for decision in [promise("Report", 0, 10), promise(" ", 20, 30), unknown] {
+        let mut engine = conversation([decision]);
+        engine.tick(at(10));
+        assert!(matches!(events(&engine)[0], Event::BrainFailed { .. }));
+        assert!(engine.promises().is_empty());
+    }
+}
+
+#[test]
+fn a_round_only_reads_and_says_one_thing() {
+    let mut engine = conversation([
+        Decision::SleepUntil(at(9000)),
+        use_skill("read", "known"),
+        use_skill("safe", "x"),
+        // Even if it means to write to everyone.
+        Decision::Say {
+            text: "Shall I?".into(),
+            channel: Channel::General,
+        },
+        // Asked for by the human.
+        use_skill("safe", "x"),
+        Decision::Wait,
+        // Nothing to say.
+        Decision::Wait,
+        use_skill("read", "secret"),
+        complete(),
+    ]);
+    engine.tick(at(0));
+    assert!(engine.start_round(at(100)));
+    assert!(!engine.start_round(at(100)), "it has already started");
+    // It then sleeps as before.
+    assert_eq!(engine.tick(at(100)), State::Sleeping { until: at(9000) });
+    let journal = events(&engine);
+    assert_eq!(journal[1], Event::RoundStarted);
+    assert!(matches!(journal[2], Event::SkillSucceeded { .. }));
+    assert!(matches!(journal[3], Event::SkillFailed { .. }));
+    let said = Event::AgentSaid {
+        text: "Shall I?".into(),
+        channel: Channel::Private,
+    };
+    assert_eq!(journal[4], said);
+
+    engine.say(at(200), Channel::Private, "Yes").unwrap();
+    assert_eq!(engine.tick(at(200)), State::Idle);
+    let journal = events(&engine);
+    assert!(matches!(
+        journal[journal.len() - 2],
+        Event::SkillSucceeded { .. }
+    ));
+
+    assert!(engine.start_round(at(300)));
+    assert_eq!(engine.tick(at(300)), State::Idle);
+    // Nobody is asked to approve anything, and what is not allowed ends it.
+    assert!(engine.start_round(at(400)));
+    assert_eq!(engine.tick(at(400)), State::Idle);
+    let journal = events(&engine);
+    assert!(matches!(
+        journal[journal.len() - 2],
+        Event::SkillFailed { .. }
+    ));
+}
+
+#[test]
+fn a_round_does_not_last_nor_insist() {
+    let reading = || use_skill("read", "known");
+    let mut engine = conversation([Decision::Wait, reading(), reading(), reading()]);
+    engine.tick(at(0));
+    assert!(engine.start_round(at(1)));
+    assert_eq!(engine.tick(at(1)), State::Idle);
+    // The brain fails: the script is over.
+    assert!(engine.start_round(at(2)));
+    assert_eq!(engine.tick(at(2)), State::Idle);
+
+    let mut mission = self::engine([Decision::SleepUntil(at(1000))]);
+    mission.tick(at(0));
+    assert!(!mission.start_round(at(1)), "this is not a conversation");
 }

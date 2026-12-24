@@ -8,6 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use engine::{BoxError, News, SignalInfo, Watch};
+use jiff::ZonedDateTime;
+use uuid::Uuid;
 
 use super::plugins::PluginWatch;
 use super::worker::{Order, Worker};
@@ -27,6 +29,14 @@ enum Source {
 }
 
 impl Source {
+    /// Whether a colleague can follow it.
+    fn is_for(&self, colleague: Option<Uuid>) -> bool {
+        match self {
+            Self::Server(_) => true,
+            Self::Plugin(watch) => watch.is_for(colleague),
+        }
+    }
+
     fn info(&self) -> SignalInfo {
         match self {
             Self::Server(watch) => SignalInfo {
@@ -77,9 +87,11 @@ impl Supervisor {
         server.chain(plugins).collect()
     }
 
-    /// What agents can follow for now.
-    pub(super) fn signals(&self) -> Vec<SignalInfo> {
-        self.sources().iter().map(Source::info).collect()
+    /// What a colleague can follow for now.
+    pub(super) fn signals(&self, colleague: Option<Uuid>) -> Vec<SignalInfo> {
+        let mut sources = self.sources();
+        sources.retain(|source| source.is_for(colleague));
+        sources.iter().map(Source::info).collect()
     }
 
     /// Looks at all sources regularly in a new thread, until the sender is dropped.
@@ -91,7 +103,11 @@ impl Supervisor {
             let mut failing = HashMap::new();
             loop {
                 match supervisor.upgrade() {
-                    Some(supervisor) => supervisor.look(pause, &mut failing),
+                    Some(supervisor) => {
+                        // Sources may take long to answer.
+                        supervisor.start_rounds(&ZonedDateTime::now());
+                        supervisor.look(pause, &mut failing);
+                    }
                     None => return,
                 }
                 match stopped.recv_timeout(pause) {

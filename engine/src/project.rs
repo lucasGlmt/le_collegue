@@ -59,8 +59,13 @@ impl Project {
 
     /// Whether this is its name, whatever the case.
     pub fn is_named(&self, name: &str) -> bool {
-        self.name.to_lowercase() == name.trim().to_lowercase()
+        key(&self.name) == key(name)
     }
+}
+
+/// What two names have in common if they are the same one, whatever the case.
+pub fn key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 /// Finds the projects that a text refers to, as in "Go on with /Report", whatever the
@@ -94,6 +99,8 @@ pub struct OpenProject {
     pub project: Project,
     /// Path of the folder where its files go, if there is one.
     pub folder: Option<String>,
+    /// Paths of the files that the human gave to explain things.
+    pub resources: Vec<String>,
     /// How it started, then the end of its history.
     pub history: Vec<Activity>,
     /// How many activities are left out, after the first one.
@@ -332,6 +339,8 @@ fn actions(event: &Event, before: Option<&Sprint>) -> Vec<Action> {
         | Event::StepLimitReached
         | Event::OutOfBudget { .. }
         | Event::Slept { .. }
+        | Event::PromiseChanged { .. }
+        | Event::RoundStarted
         | Event::Idled
         | Event::Followed { .. }
         | Event::Signaled { .. }

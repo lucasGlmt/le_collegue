@@ -4,6 +4,7 @@ mod action;
 mod missions;
 mod plugins;
 mod projects;
+mod rounds;
 mod signals;
 mod sites;
 mod spending;
@@ -20,8 +21,10 @@ use engine::{
     BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State, Watch,
 };
+use jiff::civil::Time;
 use protocol::{Setup, Update};
 use skills::files::Workspace;
+use skills::manage::ChangeError;
 use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -132,18 +135,24 @@ pub enum SupervisorError {
     /// This folder does not exist, or can't be read.
     #[error("can't read this folder: {0}")]
     UnknownFolder(#[source] BoxError),
+    /// The human can't change this file or this folder.
+    #[error("can't change this file: {0}")]
+    Change(#[from] ChangeError),
     /// The folder of a project can't be deleted.
     #[error("can't delete the files of the project: {0}")]
     Folder(#[source] BoxError),
     /// This is not the domain of a site.
     #[error("invalid site: {0}")]
     InvalidSite(#[source] BoxError),
-    /// No plugin has this id.
+    /// No plugin has this id, nor any account.
     #[error("unknown plugin {0:?}")]
     UnknownPlugin(String),
     /// The settings of a plugin can't be used.
     #[error("invalid settings, {0}")]
     InvalidSettings(String),
+    /// An account of a plugin can't have this name, or this plugin has only one.
+    #[error("invalid account, {0}")]
+    InvalidAccount(&'static str),
     /// A plugin does not work. This is written for the human.
     #[error("{0}")]
     Plugin(Problem),
@@ -187,6 +196,8 @@ pub struct ColleagueView {
     pub colleague: Colleague,
     /// The mission that never ends where the human writes to it.
     pub conversation: MissionView,
+    /// When it looks by itself at what could help the human, if so.
+    pub round: Option<Time>,
     /// How many of its messages there are unread.
     pub unread: usize,
 }
@@ -315,6 +326,7 @@ impl Supervisor {
         Ok(ColleagueView {
             colleague,
             conversation,
+            round: None,
             unread: 0,
         })
     }
@@ -393,6 +405,7 @@ impl Supervisor {
         }
 
         self.store().delete_colleague(id)?;
+        self.plugins.forget_colleague(id);
         self.publish(Update::Everything);
         Ok(())
     }
@@ -420,6 +433,7 @@ impl Supervisor {
         let mut conversations = self.store().missions()?;
         conversations.retain(|overview| overview.mission.is_conversation());
         let unread = self.store().unread()?;
+        let rounds = self.store().rounds()?;
 
         let views = colleagues.into_iter().filter_map(|colleague| {
             let index = conversations
@@ -427,12 +441,27 @@ impl Supervisor {
                 // One that is being created may have none yet.
                 .position(|overview| overview.mission.colleague_id() == Some(colleague.id()))?;
             Some(ColleagueView {
+                round: rounds.get(&colleague.id()).map(|it| rounds::time(it.at)),
                 unread: unread.get(&Some(colleague.id())).copied().unwrap_or(0),
                 colleague,
                 conversation: self.view(conversations.swap_remove(index)),
             })
         });
         Ok(views.collect())
+    }
+
+    /// The names of those who get what is written to all in the general channel, except
+    /// this one.
+    fn others(&self, colleague: Uuid) -> Vec<String> {
+        let recipients = self.recipients("").unwrap_or_else(|error| {
+            tracing::error!(%error, "can't read who the other colleagues are");
+            Vec::new()
+        });
+        recipients
+            .into_iter()
+            .filter(|view| view.colleague.id() != colleague)
+            .map(|view| view.colleague.name().to_owned())
+            .collect()
     }
 
     /// Those who should get a message of the general channel.
@@ -695,7 +724,6 @@ impl Supervisor {
         let mut skills = self.factory.skills(mission);
         if let Some(colleague) = mission.colleague_id() {
             skills.extend(self.notify_skill(colleague));
-            skills.extend(self.plugin_skills());
         }
         skills
     }
@@ -714,8 +742,16 @@ impl Supervisor {
         };
         let store = Arc::clone(&self.store);
         let itself = self.itself.clone();
+        let owner = self.itself.clone();
         let mut engine = Engine::restore(snapshot, brain)
-            .with_signals(move || itself.upgrade().map_or_else(Vec::new, |s| s.signals()))
+            .with_signals(move |colleague| {
+                let supervisor = itself.upgrade();
+                supervisor.map_or_else(Vec::new, |s| s.signals(colleague))
+            })
+            .with_tools(move |colleague| {
+                let supervisor = owner.upgrade();
+                supervisor.map_or_else(Vec::new, |s| s.plugin_skills(colleague))
+            })
             .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
         engine = self.with_projects(engine);
         if let Some(colleague) = colleague {
@@ -728,8 +764,13 @@ impl Supervisor {
                 supervisor: self.itself.clone(),
             };
             skills.extend(missions.skills());
+            let others = self.itself.clone();
             engine = engine
                 .with_missions(move || missions.list())
+                .with_others(move || {
+                    let supervisor = others.upgrade();
+                    supervisor.map_or_else(Vec::new, |s| s.others(colleague))
+                })
                 .with_limits(Limits {
                     min_sleep: MIN_SLEEP,
                     ..Limits::default()

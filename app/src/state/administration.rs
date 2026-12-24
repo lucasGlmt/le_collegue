@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
-use protocol::{Administration, Text};
+use protocol::{AccountDetails, Administration, NewAccount, Text, ToolChoice};
 use uuid::Uuid;
 
 use super::{Live, ask};
@@ -85,7 +85,37 @@ impl Overview {
         self.change(cx, move |api| api.set_up_plugin(&id, &values))
     }
 
-    /// Stops a plugin and forgets its settings.
+    /// Adds an account to a plugin and starts it.
+    pub fn add_account(
+        &self,
+        plugin: String,
+        new: NewAccount,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.add_account(&plugin, &new))
+    }
+
+    /// Renames an account and chooses who can use it.
+    pub fn change_account(
+        &self,
+        id: String,
+        new: AccountDetails,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.change_account(&id, &new))
+    }
+
+    /// Chooses the tools of an account that colleagues can use.
+    pub fn choose_tools(
+        &self,
+        id: String,
+        new: ToolChoice,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.choose_tools(&id, &new))
+    }
+
+    /// Stops an account and forgets its settings.
     pub fn remove_plugin(&self, id: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         self.change(cx, move |api| api.remove_plugin(&id))
     }

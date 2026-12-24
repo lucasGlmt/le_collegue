@@ -1,6 +1,6 @@
 //! Sends mails with SMTP.
 
-use engine::{BoxError, Skill};
+use engine::BoxError;
 use lettre::message::header::ContentType;
 use lettre::message::{Mailbox, Message};
 use lettre::transport::smtp::authentication::Credentials;
@@ -8,7 +8,7 @@ use lettre::{Address, SmtpTransport, Transport};
 use uuid::Uuid;
 
 use super::read::{MailId, Thread};
-use super::{Access, Mail, TIMEOUT, address};
+use super::{Mail, TIMEOUT, Trouble, address};
 
 const MAX_RECIPIENTS: usize = 10;
 
@@ -90,11 +90,28 @@ impl Draft {
 }
 
 fn addresses(list: &str) -> Result<Vec<Address>, BoxError> {
-    list.split(',').map(address).collect()
+    let addresses: Result<_, Trouble> = list.split(',').map(address).collect();
+    Ok(addresses?)
 }
 
-impl Access {
-    fn send(&self, draft: Draft) -> Result<(), BoxError> {
+impl Mail {
+    /// Finds out whether a mail can be sent, without connecting. See [`send`](Self::send).
+    ///
+    /// # Errors
+    ///
+    /// What is wrong in it.
+    pub fn check_draft(input: &str) -> Result<(), BoxError> {
+        Draft::parse(input).map(drop)
+    }
+
+    /// Sends a mail: headers, an empty line, then its text. The headers are `To`, `Cc`,
+    /// `Subject`, and `Reply to mail` with the id of a mail.
+    ///
+    /// # Errors
+    ///
+    /// If something is wrong in it, or it can't be sent.
+    pub fn send(&self, input: &str) -> Result<(), BoxError> {
+        let draft = Draft::parse(input)?;
         let thread = match draft.reply_to {
             Some(id) => self.thread(id)?,
             None => None,
@@ -104,7 +121,28 @@ impl Access {
         Ok(())
     }
 
-    fn transport(&self) -> Result<SmtpTransport, BoxError> {
+    /// Logs in to the server that sends mails.
+    pub(super) fn check_sending(&self) -> Result<(), Trouble> {
+        let host = || self.smtp.host.clone();
+        let tested = self.transport().and_then(|smtp| smtp.test_connection());
+        match tested {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Trouble::Unreachable {
+                host: host(),
+                reason: "it does not answer".into(),
+            }),
+            Err(error) if error.is_permanent() => Err(Trouble::Refused {
+                host: host(),
+                reason: error.to_string(),
+            }),
+            Err(error) => Err(Trouble::Unreachable {
+                host: host(),
+                reason: error.to_string(),
+            }),
+        }
+    }
+
+    fn transport(&self) -> Result<SmtpTransport, lettre::transport::smtp::Error> {
         let host = &self.smtp.host;
         let builder = match self.smtp.port {
             _ if !self.encrypted => SmtpTransport::builder_dangerous(host),
@@ -117,29 +155,6 @@ impl Access {
             .credentials(Credentials::new(self.user.clone(), self.password.clone()))
             .timeout(Some(TIMEOUT))
             .build())
-    }
-}
-
-pub(super) struct SendMail(pub(super) Mail);
-
-impl Skill for SendMail {
-    fn name(&self) -> &str {
-        "send_mail"
-    }
-
-    fn description(&self) -> &str {
-        "Sends a mail. The input is made of headers, one per line, then an empty line, then the \
-         text, without any formatting. Headers: \"To:\" and optionally \"Cc:\", with addresses \
-         separated by commas; \"Subject:\"; and to answer a mail, \"Reply to mail:\" with its id."
-    }
-
-    fn requires_approval(&self) -> bool {
-        true
-    }
-
-    fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        self.0.0.send(Draft::parse(input)?)?;
-        Ok("mail sent".into())
     }
 }
 
@@ -253,9 +268,9 @@ mod tests {
             smtp: format!("localhost:{port}"),
         })
         .unwrap();
-        for (skill, input) in mail.skills().iter_mut().zip(["", "17-1", SIMPLE]) {
-            assert!(skill.run(input).is_err(), "{}", skill.name());
-        }
+        assert!(mail.check().is_err() && mail.check_sending().is_err());
+        assert!(mail.list("").is_err() && mail.read("17-1").is_err());
+        assert!(mail.send(SIMPLE).is_err());
 
         let received = received.lock().unwrap();
         assert!(!received.is_empty());

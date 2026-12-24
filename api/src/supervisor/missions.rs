@@ -79,10 +79,9 @@ impl OwnMissions {
     /// mission and the other lines.
     fn parse<'a>(&self, input: &'a str) -> Result<(MissionBrief, &'a str), BoxError> {
         let (id, text) = input.trim().split_once('\n').unwrap_or((input.trim(), ""));
-        let id: Uuid = id
-            .trim()
-            .parse()
-            .map_err(|_| "the first line must be the id of the mission")?;
+        let id: Uuid = id.trim().parse().map_err(
+            |_| "the first line must be the id of one of your missions, this is only about them",
+        )?;
         let mission = self.list().into_iter().find(|mission| mission.id == id);
         Ok((mission.ok_or("you have no such mission")?, text.trim()))
     }
@@ -165,6 +164,12 @@ impl OwnMissions {
             }
         }
     }
+}
+
+/// Whether a skill changes the mission whose id is the first line of its input, and needs
+/// an approval.
+pub(super) fn changes(skill: &str) -> bool {
+    ["change_mission", "resume_mission", "cancel_mission"].contains(&skill)
 }
 
 /// The name of [`RunMission`]. The first line of its input is the id of the mission.

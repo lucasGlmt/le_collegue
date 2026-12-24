@@ -20,6 +20,29 @@ telegram-from = { $author } : { $text }
 telegram-from-private = { $author }, en privé : { $text }
 telegram-file-not-sent = Le fichier { $name } n'a pas pu être envoyé. Ouvrez-le depuis l'app.
 telegram-too-old = Message non distribué : le message privé auquel vous répondez est trop ancien. Répondez à un message plus récent.
+telegram-approve = Approuver
+telegram-deny = Refuser
+telegram-pressed = Réponse reçue
+telegram-approved = Approuvé
+telegram-denied = Refusé
+telegram-outdated = Demande expirée
+telegram-deny-reason = refusé
+telegram-account = Compte « { $account } ». { $text }
+telegram-approval = { $kind ->
+    [read_web_page] { $author } demande à lire cette page :
+    [send_mail] { $author } demande à envoyer cet e-mail :
+    [create_file] { $author } demande à créer ce fichier :
+    [replace_file] { $author } demande à modifier ce fichier :
+    [create_mission] { $author } propose cette nouvelle mission :
+    [change_mission] { $author } propose un nouvel objectif pour « { $mission } » :
+    [resume_mission] { $author } propose de reprendre cette mission :
+    [cancel_mission] { $author } propose d'arrêter définitivement cette mission :
+    [add_event] { $author } demande à ajouter cet événement à votre agenda :
+   *[other] { $author } demande à utiliser { $skill } avec ces données :
+}
+telegram-approval-file = demande.txt
+telegram-approval-attached = Le contenu complet est dans le fichier ci-dessus.
+telegram-approval-too-long = Trop long pour Telegram : répondez depuis l'app.
 telegram-error-key = clé du bot refusée par Telegram
 telegram-error-chat = envoi refusé par Telegram, le bot est peut-être bloqué
 telegram-error-busy = ce bot est déjà utilisé par un autre programme
@@ -50,3 +73,33 @@ prometheus-ready = Prometheus { $version } répond
 prometheus-error-password = Prometheus demande un mot de passe, ce qui n'est pas pris en charge
 prometheus-error-unknown = réponse inattendue, vérifiez l'adresse de Prometheus
 prometheus-error-other = refus de Prometheus ({ $reason })
+
+mail-description = Vos collègues lisent vos e-mails et en envoient avec votre accord.
+mail-address = Adresse e-mail
+mail-address-help = Les e-mails sont envoyés depuis cette adresse.
+mail-password = Mot de passe
+mail-password-help = Gmail exige un mot de passe d'application.
+mail-imap = Serveur de réception (IMAP)
+mail-imap-help = Par exemple imap.gmail.com
+mail-smtp = Serveur d'envoi (SMTP)
+mail-smtp-help = Par exemple smtp.gmail.com
+mail-user = Identifiant
+mail-user-help = S'il est différent de l'adresse.
+mail-ready = Connecté à { $address }
+mail-error-address = « { $text } » n'est pas une adresse e-mail
+mail-error-server = « { $text } » n'est pas un serveur, indiquez par exemple imap.gmail.com
+mail-error-refused = identifiant ou mot de passe refusé par { $host }
+
+mcp-description = Vos collègues utilisent les outils d'un autre service, comme n8n ou GitHub.
+mcp-url = Adresse du serveur MCP
+mcp-url-help = Par exemple https://api.githubcopilot.com/mcp/
+mcp-token = Jeton
+mcp-token-help = Envoyé au serveur comme « Bearer ».
+mcp-ready = { $count ->
+    [0] Connecté, aucun outil proposé
+    [one] Connecté, { $count } outil proposé
+   *[other] Connecté, { $count } outils proposés
+}
+mcp-error-token = jeton manquant ou refusé
+mcp-error-unknown = aucun serveur MCP ne répond à cette adresse
+mcp-error-other = refus du serveur ({ $reason })

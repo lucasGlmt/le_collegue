@@ -1,16 +1,7 @@
-//! Skills to read and send mails.
+//! Reads and sends mails.
 //!
-//! | Skill | Approval |
-//! |---|---|
-//! | `list_mails` | no |
-//! | `read_mail` | no |
-//! | `send_mail` | yes |
-//!
-//! Reading changes nothing in the mailbox: mails stay unread. Anyone can write
-//! to a mailbox, and so try to give orders to an agent. This is why sending
-//! needs an approval, whose request shows all the recipients and the text.
-//!
-//! Connections are always encrypted.
+//! Reading changes nothing in the mailbox: mails stay unread. Connections are always
+//! encrypted.
 
 #[cfg(test)]
 mod fake;
@@ -18,10 +9,8 @@ mod read;
 mod send;
 
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
-use engine::{BoxError, Skill, Watch};
 use lettre::Address;
 
 /// For each exchange with a server.
@@ -56,11 +45,46 @@ impl fmt::Debug for Account {
     }
 }
 
-/// Access to the mails of an [`Account`].
-#[derive(Clone)]
-pub struct Mail(Arc<Access>);
+/// Why an [`Account`] can't be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trouble {
+    /// This is not an address.
+    Address(String),
+    /// This is not a server.
+    Server(String),
+    /// Nobody answers there, or not as expected.
+    Unreachable {
+        /// The name of the server.
+        host: String,
+        /// The details.
+        reason: String,
+    },
+    /// The user or the password is wrong.
+    Refused {
+        /// The name of the server.
+        host: String,
+        /// What it says.
+        reason: String,
+    },
+}
 
-struct Access {
+impl fmt::Display for Trouble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Address(text) => write!(f, "{text:?} is not an address such as ada@example.com"),
+            Self::Server(text) => {
+                write!(f, "{text:?} is not a server such as mail.example.com:993")
+            }
+            Self::Unreachable { host, reason } => write!(f, "can't connect to {host}: {reason}"),
+            Self::Refused { host, reason } => write!(f, "can't log in to {host}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Trouble {}
+
+/// Access to the mails of an [`Account`].
+pub struct Mail {
     address: Address,
     user: String,
     password: String,
@@ -81,45 +105,42 @@ impl Mail {
     /// # Errors
     ///
     /// If the address or a server is invalid.
-    pub fn new(account: Account) -> Result<Self, BoxError> {
+    pub fn new(account: Account) -> Result<Self, Trouble> {
         Self::with_encryption(account, true)
     }
 
-    fn with_encryption(account: Account, encrypted: bool) -> Result<Self, BoxError> {
-        Ok(Self(Arc::new(Access {
+    fn with_encryption(account: Account, encrypted: bool) -> Result<Self, Trouble> {
+        Ok(Self {
             address: address(&account.address)?,
             user: account.user,
             password: account.password,
             imap: Server::parse(&account.imap, 993)?,
             smtp: Server::parse(&account.smtp, 465)?,
             encrypted,
-        })))
+        })
     }
 
-    /// Tells when mails arrive.
-    pub fn watch(&self) -> Arc<dyn Watch> {
-        Arc::new(read::NewMail(self.clone()))
-    }
-
-    /// The skills using this account.
-    pub fn skills(&self) -> Vec<Box<dyn Skill>> {
-        vec![
-            Box::new(read::ListMails(self.clone())),
-            Box::new(read::ReadMail(self.clone())),
-            Box::new(send::SendMail(self.clone())),
-        ]
+    /// Connects to both servers, without reading nor sending anything.
+    ///
+    /// # Errors
+    ///
+    /// The first one that can't be used.
+    pub fn check(&self) -> Result<(), Trouble> {
+        // It is closed at once: there is nothing to lose.
+        let _ = self.log_in()?.logout();
+        self.check_sending()
     }
 }
 
 impl Server {
-    fn parse(server: &str, default_port: u16) -> Result<Self, BoxError> {
-        let invalid = || format!("{server:?} is not a server such as mail.example.com:993");
+    fn parse(server: &str, default_port: u16) -> Result<Self, Trouble> {
+        let invalid = || Trouble::Server(server.into());
         let (host, port) = match server.trim().split_once(':') {
             Some((host, port)) => (host, port.parse().map_err(|_| invalid())?),
             None => (server.trim(), default_port),
         };
         if host.is_empty() || host.contains(|c: char| c == '/' || c == ':' || c.is_whitespace()) {
-            return Err(invalid().into());
+            return Err(invalid());
         }
         Ok(Self {
             host: host.into(),
@@ -128,10 +149,9 @@ impl Server {
     }
 }
 
-fn address(text: &str) -> Result<Address, BoxError> {
+fn address(text: &str) -> Result<Address, Trouble> {
     let text = text.trim();
-    text.parse()
-        .map_err(|_| format!("{text:?} is not an address such as ada@example.com").into())
+    text.parse().map_err(|_| Trouble::Address(text.into()))
 }
 
 #[cfg(test)]
@@ -149,29 +169,11 @@ mod tests {
     }
 
     #[test]
-    fn only_sending_needs_an_approval() {
-        let list: Vec<_> = Mail::new(account())
-            .unwrap()
-            .skills()
-            .iter()
-            .map(|skill| (skill.name().to_owned(), skill.requires_approval()))
-            .collect();
-        assert_eq!(
-            list,
-            [
-                ("list_mails".into(), false),
-                ("read_mail".into(), false),
-                ("send_mail".into(), true),
-            ]
-        );
-    }
-
-    #[test]
     fn servers_have_a_default_port() {
         let mail = Mail::new(account()).unwrap();
-        assert_eq!(mail.0.imap.port, 993);
-        assert_eq!(mail.0.smtp.port, 587);
-        assert_eq!(mail.0.smtp.host, "smtp.example.com");
+        assert_eq!(mail.imap.port, 993);
+        assert_eq!(mail.smtp.port, 587);
+        assert_eq!(mail.smtp.host, "smtp.example.com");
     }
 
     #[test]
@@ -196,5 +198,32 @@ mod tests {
     #[test]
     fn password_is_never_displayed() {
         assert!(!format!("{:?}", account()).contains("hunter2"));
+    }
+
+    #[test]
+    fn both_servers_are_checked() {
+        let check = |change: fn(&mut Mail)| {
+            let mut fake = fake::Fake::new(vec![]);
+            change(&mut fake.mail);
+            let checked = fake.mail.check();
+            let sent = fake.smtp_lines();
+            assert!(
+                sent.iter().all(|line| !line.starts_with("MAIL")),
+                "{sent:?}"
+            );
+            checked
+        };
+        check(|_| {}).unwrap();
+        let refused = check(|mail| mail.password = "wrong".into());
+        assert!(
+            matches!(refused, Err(Trouble::Refused { .. })),
+            "{refused:?}"
+        );
+        for change in [(|mail| mail.imap.port = 1) as fn(&mut Mail), |mail| {
+            mail.smtp.port = 1
+        }] {
+            let unreachable = check(change);
+            assert!(matches!(unreachable, Err(Trouble::Unreachable { .. })));
+        }
     }
 }

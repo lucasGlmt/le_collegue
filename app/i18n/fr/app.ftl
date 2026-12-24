@@ -120,8 +120,17 @@ error-refused = { $code ->
     [unknown_file] Ce fichier n'existe plus, ou ne peut pas être lu.
     [unknown_folder] Ce dossier n'existe plus, ou ne peut pas être lu.
     [unknown_project] Ce projet n'existe plus.
+    [name_taken] Ce nom est déjà utilisé.
+    [invalid_project] Nom vide ou trop long (80 caractères au maximum).
+    [file_exists] Ce nom est déjà utilisé dans ce dossier.
+    [file_reserved] Cet élément est géré par le serveur.
+    [file_too_big] Fichier trop volumineux (20 Mo au maximum).
+    [invalid_file] Ce nom ne peut pas être utilisé.
+    [file_changed] Ce fichier a changé depuis son ouverture. Copiez votre texte, puis rouvrez-le.
+    [not_a_text] Ce fichier n'est pas un texte.
     [invalid_site] Ce site ne peut pas être autorisé.
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
+    [invalid_account] Ce nom est déjà utilisé, ou trop long.
     [invalid_settings] Configuration incomplète ou invalide.
     [unknown_price] Plafond impossible : le prix du modèle est inconnu.
     [agent_stopped] Ce collègue est arrêté à la suite d'une erreur. Consultez les journaux du serveur.
@@ -143,7 +152,12 @@ colleague-created = { $name } a rejoint vos collègues.
 instructions = Rôle et consignes
 instructions-example = Vous êtes comptable. Vérifiez chaque chiffre deux fois.
 instructions-help = Facultatif. S'applique à toutes ses conversations et missions. Pour une tâche ponctuelle ou régulière, créez plutôt une mission.
-instructions-saved = Consignes enregistrées.
+round = Point du jour
+round-never = Jamais
+round-help = Du lundi au vendredi, regarde où en est le travail et vous fait une proposition s'il y a lieu.
+colleague-saved = Réglages enregistrés.
+promise-due = pour le { $time }
+promise-late = en retard depuis le { $time }
 instructions-too-long = Consignes trop longues : { $length } caractères, pour { $max } au maximum.
 name-taken = { $name } existe déjà.
 delete = Supprimer
@@ -163,10 +177,13 @@ general-help = Tous vos collègues, ou @Nom pour un seul
 write = Écrire un message
 write-help = Entrée pour envoyer, Maj + Entrée pour aller à la ligne
 send = Envoyer
+attach = Joindre des fichiers
+detach = Retirer
 actions = Actions
 configure = Configurer
 memory = Mémoire
 no-message = Aucun message.
+say-hello = Dites bonjour à { $name }.
 last-message = Aller au dernier message
 older-messages = Messages plus anciens
 conversation-paused = Conversation en pause. Vos messages seront lus à la reprise, depuis « Journal » dans le menu.
@@ -192,6 +209,7 @@ approval = { $skill ->
     [add_event] { $name } demande à ajouter cet événement à votre agenda :
    *[other] { $name } demande à utiliser { $skill } avec ces données :
 }
+approval-account = Compte « { $account } ». { $text }
 approval-change-mission = { $name } propose un nouvel objectif pour « { $mission } » :
 approval-resume-mission = { $name } propose de reprendre cette mission :
 approval-cancel-mission = { $name } propose d'arrêter définitivement cette mission :
@@ -267,6 +285,7 @@ status = { $status ->
    *[cancelled] Arrêtée
 }
 state-stopped = Arrêt sur erreur, voir les journaux du serveur
+notification-general = { $name } dans Général
 state-thinking = Réflexion en cours…
 state-busy = Occupé · { $step }
 sprint-step = Étape { $step } sur { $count }
@@ -290,6 +309,7 @@ skill = { $name ->
     [read_mail] Lire un e-mail
     [send_mail] Envoyer un e-mail
     [notify_human] Envoyer une notification
+    [run_script] Exécuter un calcul
     [read_web_page] Lire une page web
     [read_trusted_page] Lire une page web
     [run_mission] Lancer une mission
@@ -305,6 +325,7 @@ skill = { $name ->
     [list_alerts] Consulter les alertes
    *[other] { $name }
 }
+with-account = { $text } ({ $account })
 event-skill-succeeded = { $skill } : réussi
 event-skill-failed = { $skill } : échec
 event-approval-requested = { $skill } : accord demandé
@@ -321,6 +342,12 @@ event-mission-budget = { $mission } : { $budget }
 event-note-saved = Note enregistrée : { $title }
 event-note-deleted = Note supprimée : { $title }
 event-note-rejected = Note refusée : { $title }
+event-promise = { $change ->
+    [kept] Engagement tenu : { $title }
+    [dropped] Engagement abandonné : { $title }
+   *[made] Engagement pris : { $title }
+}
+event-round = Point du jour
 event-sprint = Sprint, étape { $step } sur { $count } : { $title }
 event-sprint-done = Sprint terminé
 event-sprint-stopped = Sprint interrompu
@@ -399,6 +426,27 @@ plugin-saved = { $name } est configuré.
 plugin-removed = Connecteur retiré.
 plugin-remove-help = Sa configuration sera supprimée du serveur et devra être saisie à nouveau.
 plugin-failed = En panne, nouvel essai automatique : { $reason }
+plugin-off = Compte non configuré. Retirez-le, puis ajoutez-le à nouveau.
+
+# Le nom d'un connecteur, puis celui du compte.
+account-named = { $plugin } · { $name }
+account-add = Ajouter un compte…
+account-change = Compte…
+account-name = Nom du compte
+account-access = Collègues autorisés
+account-for-all = Tous les collègues
+account-for = Réservé à : { $names }
+account-for-nobody = Aucun collègue autorisé
+account-saved = Compte modifié.
+setting-optional = { $label } (facultatif)
+tools = Outils…
+tools-used = { $count ->
+    [0] Aucun outil activé
+    [one] { $count } outil activé
+   *[other] { $count } outils activés
+}
+tools-saved = Outils modifiés.
+tool-free = Sans demander votre accord
 
 sites = Sites toujours autorisés
 sites-none = Aucun site
@@ -416,8 +464,6 @@ setup-price-value = { $input } en entrée, { $output } en sortie, par million de
 setup-price-unknown = Inconnu
 setup-sites = Sites lus sans accord
 setup-sites-none = Aucun
-setup-mail = Adresse e-mail
-setup-mail-none = Aucune
 setup-version = Version de l'API
 setup-help = Ces réglages se modifient dans le fichier .env du serveur.
 
@@ -433,12 +479,40 @@ file-kind = Type
 file-owner = Responsable
 file-changed = Modifié
 file-size = Taille
+new-project = Nouveau projet
+new-folder = Nouveau dossier
+new-text = Nouveau document
+add-files = Ajouter des fichiers
+adding-files = Envoi…
+rename = Renommer
+rename-title = Renommer { $name }
+edit-text = Modifier
+name-with-slash = Un nom ne peut pas contenir / ni \.
+file-delete-help = La suppression est définitive.
+folder-delete-help = Le dossier et tout ce qu'il contient seront définitivement supprimés.
+project-delete-help = Son historique et tous ses fichiers seront définitivement supprimés.
+file-deleted = { $name } a été supprimé.
+files-added = { $count ->
+    [one] { $count } fichier ajouté
+   *[other] { $count } fichiers ajoutés
+}
+file-not-added = { $name } n'a pas été ajouté : { $reason }
+files-replace-question = { $count ->
+    [one] Remplacer { $name } ?
+   *[other] Remplacer { $count } fichiers ?
+}
+files-replace-help = Déjà dans ce dossier : { $names }. Leur contenu actuel sera perdu.
+files-replace = Remplacer
 changed-at = Modifié : { $when }
 date-format = %d/%m/%Y
 size-bytes = { $size } o
 size-kilobytes = { $size } Ko
 size-megabytes = { $size } Mo
 folder-empty = Aucun fichier
+preview-failed = Aperçu impossible. Téléchargez le fichier pour l'ouvrir.
+preview-empty = Cette feuille est vide.
+preview-slide = Diapositive { $number }
+download = Télécharger
 files-omitted = { $count ->
     [one] { $count } autre élément non affiché
    *[other] { $count } autres éléments non affichés
@@ -474,6 +548,7 @@ project-used = { $name ->
     [replace_own_file] Fichier modifié
     [send_mail] E-mail envoyé
     [read_mail] E-mail lu
+    [run_script] Calcul exécuté
     [read_web_page] Page web lue
     [read_trusted_page] Page web lue
    *[other] { skill }

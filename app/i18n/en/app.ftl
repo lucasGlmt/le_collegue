@@ -117,8 +117,17 @@ error-refused = { $code ->
     [unknown_file] This file no longer exists, or cannot be read.
     [unknown_folder] This folder no longer exists, or can't be read.
     [unknown_project] This project no longer exists.
+    [name_taken] This name is already used.
+    [invalid_project] Empty name, or too long (80 characters at most).
+    [file_exists] This name is already used in this folder.
+    [file_reserved] This item is managed by the server.
+    [file_too_big] File too big (20 MB at most).
+    [invalid_file] This name cannot be used.
+    [file_changed] This file has changed since it was opened. Copy your text, then open it again.
+    [not_a_text] This file is not a text.
     [invalid_site] This site cannot be allowed.
     [unknown_plugin] This connector does not exist on the server.
+    [invalid_account] This name is already used, or too long.
     [invalid_settings] Incomplete or invalid configuration.
     [unknown_price] No limit can be set: the price of the model is unknown.
     [agent_stopped] This colleague stopped after an error. See the server logs.
@@ -140,7 +149,12 @@ colleague-created = { $name } joined your colleagues.
 instructions = Role and instructions
 instructions-example = You are an accountant. Check every figure twice.
 instructions-help = Optional. Applies to all of their conversations and missions. For a one-off or recurring task, create a mission instead.
-instructions-saved = Instructions saved.
+round = Daily round
+round-never = Never
+round-help = Monday to Friday, looks at where the work stands and makes a suggestion if there is one worth making.
+colleague-saved = Settings saved.
+promise-due = due { $time }
+promise-late = late since { $time }
 instructions-too-long = Instructions are too long: { $length } characters, { $max } at most.
 name-taken = { $name } already exists.
 delete = Delete
@@ -160,10 +174,13 @@ general-help = All your colleagues, or @Name for a single one
 write = Write a message
 write-help = Enter to send, Shift + Enter for a new line
 send = Send
+attach = Attach files
+detach = Remove
 actions = Actions
 configure = Configure
 memory = Memory
 no-message = No messages.
+say-hello = Say hello to { $name }.
 last-message = Go to the latest message
 older-messages = Older messages
 conversation-paused = Conversation paused. Your messages will be read once it is resumed, from "Journal" in the menu.
@@ -189,6 +206,7 @@ approval = { $skill ->
     [add_event] { $name } asks to add this event to your calendar:
    *[other] { $name } asks to use { $skill } with this data:
 }
+approval-account = Account “{ $account }”. { $text }
 approval-change-mission = { $name } suggests a new objective for "{ $mission }":
 approval-resume-mission = { $name } suggests resuming this mission:
 approval-cancel-mission = { $name } suggests permanently stopping this mission:
@@ -264,6 +282,7 @@ status = { $status ->
    *[cancelled] Stopped
 }
 state-stopped = Stopped by an error, see the server logs
+notification-general = { $name } in General
 state-thinking = Thinking…
 state-busy = Busy · { $step }
 sprint-step = Step { $step } of { $count }
@@ -287,6 +306,7 @@ skill = { $name ->
     [read_mail] Read an email
     [send_mail] Send an email
     [notify_human] Send a notification
+    [run_script] Run a calculation
     [read_web_page] Read a web page
     [read_trusted_page] Read a web page
     [run_mission] Run a mission
@@ -302,6 +322,7 @@ skill = { $name ->
     [list_alerts] Read alerts
    *[other] { $name }
 }
+with-account = { $text } ({ $account })
 event-skill-succeeded = { $skill }: succeeded
 event-skill-failed = { $skill }: failed
 event-approval-requested = { $skill }: approval requested
@@ -318,6 +339,12 @@ event-mission-budget = { $mission }: { $budget }
 event-note-saved = Note saved: { $title }
 event-note-deleted = Note deleted: { $title }
 event-note-rejected = Note rejected: { $title }
+event-promise = { $change ->
+    [kept] Promise kept: { $title }
+    [dropped] Promise given up: { $title }
+   *[made] Promise made: { $title }
+}
+event-round = Daily round
 event-sprint = Sprint, step { $step } of { $count }: { $title }
 event-sprint-done = Sprint done
 event-sprint-stopped = Sprint given up
@@ -396,6 +423,27 @@ plugin-saved = { $name } is configured.
 plugin-removed = Connector removed.
 plugin-remove-help = Its configuration will be deleted from the server and will have to be entered again.
 plugin-failed = Not working, trying again automatically: { $reason }
+plugin-off = Account not configured. Remove it, then add it again.
+
+# The name of a connector, then the one of the account.
+account-named = { $plugin } · { $name }
+account-add = Add an account…
+account-change = Account…
+account-name = Account name
+account-access = Allowed colleagues
+account-for-all = All colleagues
+account-for = Only for: { $names }
+account-for-nobody = No colleague allowed
+account-saved = Account changed.
+setting-optional = { $label } (optional)
+tools = Tools…
+tools-used = { $count ->
+    [0] No tool enabled
+    [one] { $count } tool enabled
+   *[other] { $count } tools enabled
+}
+tools-saved = Tools changed.
+tool-free = Without asking for your approval
 
 sites = Sites always allowed
 sites-none = No sites
@@ -413,8 +461,6 @@ setup-price-value = { $input } for input, { $output } for output, per million to
 setup-price-unknown = Unknown
 setup-sites = Sites read without approval
 setup-sites-none = None
-setup-mail = Email address
-setup-mail-none = None
 setup-version = API version
 setup-help = These settings are changed in the .env file of the server.
 
@@ -430,12 +476,40 @@ file-kind = Type
 file-owner = Owner
 file-changed = Modified
 file-size = Size
+new-project = New project
+new-folder = New folder
+new-text = New document
+add-files = Add files
+adding-files = Sending…
+rename = Rename
+rename-title = Rename { $name }
+edit-text = Edit
+name-with-slash = A name cannot contain / or \.
+file-delete-help = This cannot be undone.
+folder-delete-help = The folder and all it contains will be permanently deleted.
+project-delete-help = Its history and all its files will be permanently deleted.
+file-deleted = { $name } was deleted.
+files-added = { $count ->
+    [one] { $count } file added
+   *[other] { $count } files added
+}
+file-not-added = { $name } was not added: { $reason }
+files-replace-question = { $count ->
+    [one] Replace { $name }?
+   *[other] Replace { $count } files?
+}
+files-replace-help = Already in this folder: { $names }. Their current content will be lost.
+files-replace = Replace
 changed-at = Modified: { $when }
 date-format = %Y-%m-%d
 size-bytes = { $size } B
 size-kilobytes = { $size } KB
 size-megabytes = { $size } MB
 folder-empty = No file
+preview-failed = No preview. Download the file to open it.
+preview-empty = This sheet is empty.
+preview-slide = Slide { $number }
+download = Download
 files-omitted = { $count ->
     [one] { $count } more item not shown
    *[other] { $count } more items not shown
@@ -471,6 +545,7 @@ project-used = { $name ->
     [replace_own_file] File changed
     [send_mail] Email sent
     [read_mail] Email read
+    [run_script] Calculation run
     [read_web_page] Web page read
     [read_trusted_page] Web page read
    *[other] { skill }

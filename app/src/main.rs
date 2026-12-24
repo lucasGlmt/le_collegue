@@ -3,10 +3,13 @@
 // Without a console next to the window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod account_form;
 mod app_view;
 mod cap_form;
 mod colleague_form;
 mod components;
+mod file_form;
+mod file_viewer;
 mod i18n;
 mod labels;
 mod login_form;
@@ -20,6 +23,7 @@ mod site;
 mod state;
 mod storage;
 mod theme;
+mod tools_form;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -82,12 +86,16 @@ fn start() -> Result<Start, Box<dyn std::error::Error>> {
     })
 }
 
+/// The one of the app on macOS, and the name of its desktop file on Linux, to find its icon.
+const APP_ID: &str = "io.github.lucasglmt.le-collegue";
+
 fn run(start: Start) {
     gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
+            cx.set_app_identity(APP_ID, APP_NAME);
             // The demo must not change anything.
             theme::init(std::env::args().len() == 1, cx);
 
@@ -95,8 +103,7 @@ fn run(start: Start) {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    // The name of the desktop file on Linux, to find its icon.
-                    app_id: Some("io.github.lucasglmt.le-collegue".into()),
+                    app_id: Some(APP_ID.into()),
                     window_min_size: Some(size(px(720.0), px(480.0))),
                     // Drawn by `top_bar`, but the system still names the window.
                     titlebar: Some(TitlebarOptions {

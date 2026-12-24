@@ -8,6 +8,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::BoxError;
+use crate::promise::MAX_PROMISES;
 use crate::review::{
     Document, Dossier, MAX_FILES, MAX_FINDINGS, MAX_READINGS, MAX_REVIEWS, Material, Reading,
     ReviewDecision, ReviewError,
@@ -15,11 +16,14 @@ use crate::review::{
 use crate::{
     Activity, Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory,
     MemoryError, Mission, MissionBrief, MissionError, MissionStatus, OpenProject, Project,
-    ProjectError, Report, SignalInfo, Skill, SkillInfo, Snapshot, Sprint, SprintError, project,
+    ProjectError, Promise, PromiseChange, PromiseError, Report, SignalInfo, Skill, SkillInfo,
+    Snapshot, Sprint, SprintError, project, promise,
 };
 
 /// Failures after which a review is given up, so that the agent goes on.
 const MAX_REVIEW_FAILURES: usize = 3;
+/// Shortest sleep before the time of a promise, so that an agent does not run in circles.
+const MIN_PROMISE_SLEEP: Duration = Duration::from_secs(60);
 /// Longest message that a human can write, in characters.
 pub const MAX_MESSAGE: usize = 4_000;
 
@@ -104,6 +108,8 @@ pub enum State {
     Inactive(MissionStatus),
 }
 
+type FindProject = dyn Fn(&str) -> Result<Project, BoxError> + Send;
+
 /// Runs one mission: wakes up, asks the [`Brain`] what to do, applies it, logs
 /// it, and goes back to sleep.
 ///
@@ -143,14 +149,18 @@ pub struct Engine {
     colleague: Option<Colleague>,
     /// Lists the other missions of the colleague.
     missions: Box<dyn Fn() -> Vec<MissionBrief> + Send>,
+    /// Lists the names of the other colleagues.
+    others: Box<dyn Fn() -> Vec<String> + Send>,
     /// Reads what a colleague knows, whatever the mission.
     shared: Box<dyn Fn(Uuid) -> Memory + Send>,
     /// Lists what can be followed.
-    signals: Box<dyn Fn() -> Vec<SignalInfo> + Send>,
+    signals: Box<dyn Fn(Option<Uuid>) -> Vec<SignalInfo> + Send>,
     /// Lists all projects, the latest active first.
     projects: Box<dyn Fn() -> Vec<Project> + Send>,
     /// Reads a project, unless it was deleted.
     project: Box<dyn Fn(Uuid) -> Option<OpenProject> + Send>,
+    /// Finds a project by name, or creates it.
+    find_project: Box<FindProject>,
     /// What reviewers need, if there can be any.
     reviews: Option<Reviews>,
     /// What the current reviewer looks at. Read again after a restart.
@@ -159,6 +169,9 @@ pub struct Engine {
     budget: Box<dyn Fn(Uuid, SystemTime) -> Option<SystemTime> + Send>,
     brain: Box<dyn Brain>,
     skills: Vec<Box<dyn Skill>>,
+    /// How many of them are always there. The others come from `tools`.
+    fixed: usize,
+    tools: Box<dyn Fn(Uuid) -> Vec<Box<dyn Skill>> + Send>,
     /// Same order as `skills`. Read once, so that a skill can't change its name
     /// or its need for approval afterwards.
     infos: Vec<SkillInfo>,
@@ -217,15 +230,19 @@ impl Engine {
             mission,
             colleague: None,
             missions: Box::new(Vec::new),
+            others: Box::new(Vec::new),
             shared: Box::new(|_| Memory::default()),
-            signals: Box::new(Vec::new),
+            signals: Box::new(|_| Vec::new()),
             projects: Box::new(Vec::new),
             project: Box::new(|_| None),
+            find_project: Box::new(|name| Ok(Project::new(name)?)),
             reviews: None,
             material: None,
             budget: Box::new(|_, _| None),
             brain: Box::new(brain),
             skills: Vec::new(),
+            fixed: 0,
+            tools: Box::new(|_| Vec::new()),
             infos: Vec::new(),
             limits: Limits::default(),
             journal,
@@ -257,7 +274,34 @@ impl Engine {
 
         self.infos.push(info);
         self.skills.push(Box::new(skill));
+        self.fixed = self.skills.len();
         Ok(self)
+    }
+
+    /// Lets the agent use skills that may come and go: `tools` lists those of its
+    /// colleague, before each decision and each use. Those with the name of another skill
+    /// are left out.
+    pub fn with_tools(
+        mut self,
+        tools: impl Fn(Uuid) -> Vec<Box<dyn Skill>> + Send + 'static,
+    ) -> Self {
+        self.tools = Box::new(tools);
+        self
+    }
+
+    fn find_tools(&mut self) {
+        self.skills.truncate(self.fixed);
+        self.infos.truncate(self.fixed);
+        let Some(colleague) = self.mission.colleague_id() else {
+            return;
+        };
+        for skill in (self.tools)(colleague) {
+            let info = info(&*skill);
+            if self.infos.iter().all(|other| other.name != info.name) {
+                self.infos.push(info);
+                self.skills.push(skill);
+            }
+        }
     }
 
     /// Lets the agent see the other missions of its colleague, listed before each
@@ -270,6 +314,13 @@ impl Engine {
         self
     }
 
+    /// Lets the agent know the names of the other colleagues that hear the human in the
+    /// general channel, listed before each decision. Meant for conversations.
+    pub fn with_others(mut self, others: impl Fn() -> Vec<String> + Send + 'static) -> Self {
+        self.others = Box::new(others);
+        self
+    }
+
     /// Lets the agent see what its colleague knows whatever the mission: the notes
     /// of its conversation, read before each decision. `shared` is given the id
     /// of the colleague, which may change. Meant for missions, not for
@@ -279,24 +330,31 @@ impl Engine {
         self
     }
 
-    /// Lets the agent follow what happens outside: `signals` lists what it can, before
-    /// each decision. The caller must then [tell](Self::signal) it when they happen.
-    pub fn with_signals(mut self, signals: impl Fn() -> Vec<SignalInfo> + Send + 'static) -> Self {
+    /// Lets the agent follow what happens outside: `signals` lists what its colleague,
+    /// if any, can follow, before each decision. The caller must then [tell](Self::signal) it when they happen.
+    pub fn with_signals(
+        mut self,
+        signals: impl Fn(Option<Uuid>) -> Vec<SignalInfo> + Send + 'static,
+    ) -> Self {
         self.signals = Box::new(signals);
         self
     }
 
     /// Lets the agent work on projects with others: `projects` lists them, the latest
     /// active first, and `project` reads one with its history, before each decision.
+    /// `find` finds the one that [has a name](Project::is_named), or creates it: others may
+    /// do the same meanwhile, and must get the same one.
     ///
     /// The caller must save what agents do in them: see [`project::trace`].
     pub fn with_projects(
         mut self,
         projects: impl Fn() -> Vec<Project> + Send + 'static,
         project: impl Fn(Uuid) -> Option<OpenProject> + Send + 'static,
+        find: impl Fn(&str) -> Result<Project, BoxError> + Send + 'static,
     ) -> Self {
         self.projects = Box::new(projects);
         self.project = Box::new(project);
+        self.find_project = Box::new(find);
         self
     }
 
@@ -381,6 +439,67 @@ impl Engine {
         last.filter(|sprint| sprint.is_running())
     }
 
+    /// What the agent promised to the human and has yet to do, the oldest first.
+    pub fn promises(&self) -> &[Promise] {
+        let mut events = self.journal.iter().rev().map(|entry| &entry.event);
+        events
+            .find_map(|event| match event {
+                Event::PromiseChanged { open, .. } => Some(open.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Lets the agent look by itself at what could help the human, at the next tick. It
+    /// can only read, and write a single message: anything more needs the agreement of
+    /// the human. Then it rests as it did before.
+    ///
+    /// Returns `false`, doing nothing, if this is not a conversation or if the agent is not
+    /// resting.
+    pub fn start_round(&mut self, now: SystemTime) -> bool {
+        let is_resting = match self.state() {
+            State::Idle => true,
+            State::Sleeping { .. } => !self.is_out_of_budget(),
+            _ => false,
+        };
+        if !is_resting || !self.mission.is_conversation() {
+            return false;
+        }
+        self.log(now, Event::RoundStarted);
+        self.state = State::Ready;
+        true
+    }
+
+    /// Position in the journal of the start of the round that is running, if any.
+    fn round(&self) -> Option<usize> {
+        let mut entries = self.journal.iter().enumerate().rev();
+        entries
+            .find_map(|(position, entry)| match entry.event {
+                Event::RoundStarted => Some(Some(position)),
+                Event::HumanSaid { .. }
+                | Event::AgentSaid { .. }
+                | Event::Slept { .. }
+                | Event::Idled
+                | Event::OutOfBudget { .. } => Some(None),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    /// Goes back to what the agent did before the round that started there.
+    fn end_round(&mut self, now: SystemTime, start: usize) {
+        let mut before = self.journal[..start].iter().rev();
+        let slept = before.find_map(|entry| match entry.event {
+            Event::Slept { until } => Some(Some(until)),
+            Event::Idled => Some(None),
+            _ => None,
+        });
+        match slept.flatten() {
+            Some(until) => self.sleep(now, until),
+            None => self.rest(now),
+        }
+    }
+
     /// Tells the agent that something happened. If it follows this signal, it reads it
     /// at the next tick, even if it was sleeping. Otherwise, or if the mission is not
     /// active, this does nothing.
@@ -389,7 +508,12 @@ impl Engine {
     /// reads it once it can act again.
     pub fn signal(&mut self, now: SystemTime, signal: &str, text: impl Into<String>) {
         let is_followed = self.followed().iter().any(|name| name == signal);
-        if !is_followed || self.mission.status() != MissionStatus::Active {
+        // It may not be allowed to know anymore.
+        let is_known = || {
+            let signals = (self.signals)(self.mission.colleague_id());
+            signals.iter().any(|known| known.name == signal)
+        };
+        if !is_followed || !is_known() || self.mission.status() != MissionStatus::Active {
             return;
         }
         let can_act = match self.state {
@@ -464,6 +588,7 @@ impl Engine {
             }
         }
         self.infos = infos;
+        self.fixed = skills.len();
         self.skills = skills;
         Ok(())
     }
@@ -542,6 +667,11 @@ impl Engine {
         }
 
         self.log(now, Event::StepLimitReached);
+        if let Some(start) = self.round() {
+            self.end_round(now, start);
+            after_step(self)?;
+            return Ok(self.state());
+        }
         // Without any, there is nothing to stop.
         let _ = self.change_sprint(now, Sprint::stop);
         self.sleep(now, now);
@@ -874,16 +1004,20 @@ impl Engine {
 
     /// Asks the brain for one decision and applies it.
     fn step(&mut self, now: SystemTime) {
+        self.find_tools();
         if let Some(start) = self.review() {
             return self.step_review(now, start);
         }
+        let round = self.round();
         let missions = (self.missions)();
+        let others = (self.others)();
         let shared = self.mission.colleague_id().map(&self.shared);
         let skills: Vec<_> = std::iter::zip(&self.skills, &self.infos)
             .filter(|(skill, _)| skill.is_available())
+            .filter(|(skill, _)| round.is_none() || skill.is_read_only())
             .map(|(_, info)| info.clone())
             .collect();
-        let signals = (self.signals)();
+        let signals = (self.signals)(self.mission.colleague_id());
         let followed = self.followed().to_vec();
         let sprint = self.sprint().cloned();
         let projects = (self.projects)();
@@ -892,11 +1026,13 @@ impl Engine {
             (Some(_), Some(_)) => self.reviews_left(),
             _ => 0,
         };
+        let promises = self.promises().to_vec();
         let decision = self.brain.decide(&Context {
             now,
             colleague: self.colleague.as_ref(),
             mission: &self.mission,
             missions: &missions,
+            others: &others,
             journal: &self.journal,
             memory: &self.memory,
             shared: &shared.unwrap_or_default(),
@@ -904,6 +1040,8 @@ impl Engine {
             signals: &signals,
             followed: &followed,
             sprint: sprint.as_ref(),
+            promises: &promises,
+            is_round: round.is_some(),
             projects: &projects,
             project: project.as_ref(),
             reviews_left,
@@ -911,6 +1049,9 @@ impl Engine {
         });
         let known: Vec<_> = signals.into_iter().map(|signal| signal.name).collect();
 
+        if let Some(start) = round {
+            return self.step_round(now, start, decision);
+        }
         match decision {
             Ok(Decision::UseSkill { skill, input }) => {
                 let sensitive = self
@@ -956,27 +1097,22 @@ impl Engine {
             Ok(Decision::Say { text, channel }) => {
                 self.log(now, Event::AgentSaid { text, channel });
             }
-            Ok(Decision::Wait) => {
-                self.log(now, Event::Idled);
-                self.state = State::Idle;
-            }
+            Ok(Decision::Wait) => self.rest(now),
             Ok(Decision::Follow { mut signals }) => {
                 signals.retain(|name| known.contains(name));
                 self.log(now, Event::Followed { signals });
             }
-            Ok(Decision::SaveNote { title, text }) => {
-                let event = match self.memory.save(now, Author::Agent, &title, &text) {
-                    Ok(()) => Event::NoteSaved { title, text },
-                    Err(error) => rejected(title, &error),
-                };
-                self.log(now, event);
+            Ok(Decision::SaveNote { title, text }) => self.write_note(now, title, text),
+            Ok(Decision::DeleteNote { title }) => self.erase_note(now, title),
+            Ok(Decision::Promise { title, start, due }) => {
+                if let Err(error) = self.promise(now, &title, start, due) {
+                    self.brain_failed(now, &error);
+                }
             }
-            Ok(Decision::DeleteNote { title }) => {
-                let event = match self.memory.delete(Author::Agent, &title) {
-                    Ok(()) => Event::NoteDeleted { title },
-                    Err(error) => rejected(title, &error),
-                };
-                self.log(now, event);
+            Ok(Decision::EndPromise { title, is_kept }) => {
+                if let Err(error) = self.end_promise(now, &title, is_kept) {
+                    self.brain_failed(now, &error);
+                }
             }
             Ok(Decision::PlanSprint { steps }) => {
                 let planned = match self.sprint() {
@@ -998,13 +1134,11 @@ impl Engine {
                     self.brain_failed(now, &error);
                 }
             }
-            Ok(Decision::OpenProject { name }) => {
-                let known = projects.into_iter().find(|project| project.is_named(&name));
-                match known.map_or_else(|| Project::new(&name), Ok) {
-                    Ok(project) => self.log(now, Event::ProjectOpened { project }),
-                    Err(error) => self.brain_failed(now, &error),
-                }
-            }
+            // Not among `projects`: others may have created it while the brain was thinking.
+            Ok(Decision::OpenProject { name }) => match (self.find_project)(&name) {
+                Ok(project) => self.log(now, Event::ProjectOpened { project }),
+                Err(error) => self.brain_failed(now, &*error),
+            },
             Ok(Decision::NoteProject { text }) => {
                 let checked = match text.trim() {
                     "" => Err(ProjectError::BlankNote),
@@ -1058,6 +1192,103 @@ impl Engine {
         }
     }
 
+    /// Applies a decision of the round that started there. All that is not allowed ends it.
+    fn step_round(&mut self, now: SystemTime, start: usize, decision: Result<Decision, BoxError>) {
+        match decision {
+            Ok(Decision::UseSkill { skill, input }) => {
+                let known = self.infos.iter().position(|info| info.name == skill);
+                let output = match known {
+                    Some(index) if self.skills[index].is_read_only() => {
+                        self.read_only(&skill, &input)
+                    }
+                    _ => Err("the human must ask for it".into()),
+                };
+                self.log(now, skill_event(skill, input, output));
+            }
+            Ok(Decision::SaveNote { title, text }) => self.write_note(now, title, text),
+            Ok(Decision::DeleteNote { title }) => self.erase_note(now, title),
+            Ok(Decision::Say { text, .. }) => {
+                let channel = Channel::Private;
+                self.log(now, Event::AgentSaid { text, channel });
+                self.end_round(now, start);
+            }
+            // There will be another round: no need to insist.
+            Err(error) => {
+                let error = error.to_string();
+                self.log(now, Event::BrainFailed { error });
+                self.end_round(now, start);
+            }
+            Ok(_) => self.end_round(now, start),
+        }
+    }
+
+    fn write_note(&mut self, now: SystemTime, title: String, text: String) {
+        let event = match self.memory.save(now, Author::Agent, &title, &text) {
+            Ok(()) => Event::NoteSaved { title, text },
+            Err(error) => rejected(title, &error),
+        };
+        self.log(now, event);
+    }
+
+    fn erase_note(&mut self, now: SystemTime, title: String) {
+        let event = match self.memory.delete(Author::Agent, &title) {
+            Ok(()) => Event::NoteDeleted { title },
+            Err(error) => rejected(title, &error),
+        };
+        self.log(now, event);
+    }
+
+    fn promise(
+        &mut self,
+        now: SystemTime,
+        title: &str,
+        start: SystemTime,
+        due: SystemTime,
+    ) -> Result<(), PromiseError> {
+        let promise = Promise::new(now, title, start, due)?;
+        let title = promise.title.clone();
+        let mut open = self.promises().to_vec();
+        match open.iter().position(|known| known.title == title) {
+            Some(known) => open[known] = promise,
+            None if open.len() >= MAX_PROMISES => return Err(PromiseError::TooMany),
+            None => open.push(promise),
+        }
+        let change = PromiseChange::Made;
+        self.log(
+            now,
+            Event::PromiseChanged {
+                title,
+                change,
+                open,
+            },
+        );
+        Ok(())
+    }
+
+    fn end_promise(
+        &mut self,
+        now: SystemTime,
+        title: &str,
+        is_kept: bool,
+    ) -> Result<(), PromiseError> {
+        let mut open = self.promises().to_vec();
+        let known = open.iter().position(|known| known.title == title.trim());
+        let title = open.remove(known.ok_or(PromiseError::Unknown)?).title;
+        let change = match is_kept {
+            true => PromiseChange::Kept,
+            false => PromiseChange::Dropped,
+        };
+        self.log(
+            now,
+            Event::PromiseChanged {
+                title,
+                change,
+                open,
+            },
+        );
+        Ok(())
+    }
+
     /// Reads what a reviewer needs.
     fn gather(&self, files: &[String]) -> Result<Material, String> {
         let (Some(reviews), Some(project)) = (&self.reviews, self.project()) else {
@@ -1065,7 +1296,7 @@ impl Engine {
         };
         let is_reading = |name: &str| {
             let mut skills = std::iter::zip(&self.skills, &self.infos);
-            skills.any(|(skill, info)| info.name == name && skill.is_read_only())
+            skills.any(|(skill, info)| info.name == name && skill.is_source())
         };
         let history = (reviews.history)(project);
         let source = |path: &str| (reviews.source)(project, path);
@@ -1179,24 +1410,14 @@ impl Engine {
     }
 
     fn run_skill(&mut self, now: SystemTime, skill: String, input: String) {
+        // The human may take long to approve.
+        self.find_tools();
         let result = match self.infos.iter().position(|info| info.name == skill) {
             Some(index) => self.skills[index].run(&input),
             None => Err("unknown skill".into()),
         };
 
-        let event = match result {
-            Ok(output) => Event::SkillSucceeded {
-                skill,
-                input,
-                output,
-            },
-            Err(error) => Event::SkillFailed {
-                skill,
-                input,
-                error: error.to_string(),
-            },
-        };
-        self.log(now, event);
+        self.log(now, skill_event(skill, input, result));
     }
 
     /// Retries later.
@@ -1208,7 +1429,25 @@ impl Engine {
 
     /// Sleeps until the given time, or longer to respect `min_sleep`.
     fn sleep(&mut self, now: SystemTime, until: SystemTime) {
-        self.sleep_exactly(now, until.max(now + self.limits.min_sleep));
+        let until = until.max(now + self.limits.min_sleep);
+        let promise = self.next_promise(now);
+        self.sleep_exactly(now, promise.map_or(until, |promise| until.min(promise)));
+    }
+
+    /// Waits for a message, or for the time of a promise.
+    fn rest(&mut self, now: SystemTime) {
+        self.log(now, Event::Idled);
+        self.state = match self.next_promise(now) {
+            Some(until) => State::Sleeping { until },
+            None => State::Idle,
+        };
+    }
+
+    /// When to wake up for a promise. It may be sooner than the agent can choose by itself:
+    /// the human relies on it.
+    fn next_promise(&self, now: SystemTime) -> Option<SystemTime> {
+        let next = promise::next(self.promises(), now)?;
+        Some(next.max(now + MIN_PROMISE_SLEEP.min(self.limits.min_sleep)))
     }
 
     fn sleep_exactly(&mut self, now: SystemTime, until: SystemTime) {
@@ -1239,6 +1478,21 @@ fn info(skill: &dyn Skill) -> SkillInfo {
         name: skill.name().to_owned(),
         description: skill.description().to_owned(),
         requires_approval: skill.requires_approval(),
+    }
+}
+
+fn skill_event(skill: String, input: String, result: Result<String, BoxError>) -> Event {
+    match result {
+        Ok(output) => Event::SkillSucceeded {
+            skill,
+            input,
+            output,
+        },
+        Err(error) => Event::SkillFailed {
+            skill,
+            input,
+            error: error.to_string(),
+        },
     }
 }
 

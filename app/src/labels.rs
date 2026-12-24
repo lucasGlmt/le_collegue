@@ -1,14 +1,14 @@
 //! How the data is said to the human. Texts themselves are in `i18n`.
 
 use crate::i18n::tr;
-use crate::state::Change;
+use crate::state::{Change, FileError};
 use client::Error;
-use jiff::civil::Date;
+use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Event, Mission, MissionStatus, Note, Plugin, PluginStatus,
-    ProjectAction, Report, Spent, Sprint, State,
+    Action, Administration, Author, Event, Mission, MissionStatus, Note, PluginStatus,
+    ProjectAction, PromiseChange, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
 
@@ -92,11 +92,19 @@ pub fn changed(change: &Change, name: Option<&str>) -> String {
     }
 }
 
-/// Whether a plugin works, or its description if it is not used.
-pub fn plugin(plugin: &Plugin) -> String {
+/// Names an account of a plugin.
+pub fn account(plugin: &str, name: &str) -> String {
+    match name {
+        "" => plugin.into(),
+        _ => tr!("account-named", plugin = plugin, name = name),
+    }
+}
+
+/// Whether an account works.
+pub fn plugin_status(status: &PluginStatus) -> String {
     let language = crate::i18n::language().code();
-    match &plugin.status {
-        PluginStatus::Off => plugin.description.get(language).into(),
+    match status {
+        PluginStatus::Off => tr!("plugin-off"),
         PluginStatus::Starting => tr!("connecting"),
         PluginStatus::ToLink { text, .. } | PluginStatus::On { text } => text.get(language).into(),
         PluginStatus::Failed { error } => tr!("plugin-failed", reason = error.get(language)),
@@ -187,6 +195,16 @@ pub fn event(event: &Event) -> (String, Vec<&str>) {
             vec![error],
         ),
         Event::SprintChanged { sprint } => (self::sprint(sprint), vec![]),
+        Event::PromiseChanged { title, change } => {
+            let change = match change {
+                PromiseChange::Made => "made",
+                PromiseChange::Kept => "kept",
+                PromiseChange::Dropped => "dropped",
+            };
+            let title = title.as_str();
+            (tr!("event-promise", change = change, title = title), vec![])
+        }
+        Event::RoundStarted => (tr!("event-round"), vec![]),
         Event::ProjectOpened { name, .. } => {
             let title = tr!("event-project-opened", name = name.as_str());
             (title, vec![])
@@ -248,11 +266,33 @@ pub fn activity(event: &Event) -> String {
 
 /// Those that are not known here keep their name.
 fn skill(name: &str) -> String {
-    tr!("skill", name = name)
+    let (name, account) = of_account(name);
+    with_account(tr!("skill", name = name), account)
 }
 
 fn signal(name: &str) -> String {
-    tr!("signal", name = name)
+    let (name, account) = of_account(name);
+    with_account(tr!("signal", name = name), account)
+}
+
+/// Splits the name of a skill or signal, which may end with its account.
+fn of_account(name: &str) -> (&str, Option<&str>) {
+    // Other services may use the same characters in their names.
+    match name.rsplit_once("__") {
+        Some((name, account)) => (name, Some(account)),
+        None => (name, None),
+    }
+}
+
+/// Adds the account to what a skill or signal does.
+fn with_account(text: String, account: Option<&str>) -> String {
+    match account {
+        Some(account) => {
+            let account = account.replace('_', " ");
+            tr!("with-account", text = text, account = account)
+        }
+        None => text,
+    }
 }
 
 /// Names a mission in a few words.
@@ -278,6 +318,14 @@ pub fn report(report: &Report) -> String {
         Report::NeedsApproval { skill } => tr!("report-approval", skill = self::skill(skill)),
         Report::Completed { summary } => tr!("report-completed", summary = summary.as_str()),
         Report::OutOfBudget { until } => tr!("report-budget", time = time(*until)),
+    }
+}
+
+/// Why a file could not be read or sent.
+pub fn file_error(error: &FileError) -> String {
+    match error {
+        FileError::Api(error) => self::error(error),
+        FileError::Disk(error) => error.to_string(),
     }
 }
 
@@ -337,7 +385,7 @@ pub fn requests(spent: &Spent) -> String {
 }
 
 /// The settings of the server, each with its name.
-pub fn setup(administration: &Administration) -> [(String, String); 5] {
+pub fn setup(administration: &Administration) -> [(String, String); 4] {
     let setup = &administration.setup;
     let price = match setup.price {
         Some(price) => tr!(
@@ -352,15 +400,10 @@ pub fn setup(administration: &Administration) -> [(String, String); 5] {
         sites => sites.join(", "),
     };
     let model = format!("{} ({})", setup.model, setup.provider);
-    let mail = setup.mail.clone();
     [
         (tr!("setup-model"), model),
         (tr!("setup-price"), price),
         (tr!("setup-sites"), sites),
-        (
-            tr!("setup-mail"),
-            mail.unwrap_or_else(|| tr!("setup-mail-none")),
-        ),
         (tr!("setup-version"), administration.version.clone()),
     ]
 }
@@ -431,7 +474,15 @@ pub fn approval<'a>(
         ("cancel_mission", Some(objective)) => {
             (tr!("approval-cancel-mission", name = name), objective)
         }
-        _ => (tr!("approval", name = name, skill = skill), input),
+        _ => {
+            let (skill, account) = of_account(skill);
+            let title = tr!("approval", name = name, skill = skill);
+            let title = match account.map(|account| account.replace('_', " ")) {
+                Some(account) => tr!("approval-account", account = account, text = title),
+                None => title,
+            };
+            (title, input)
+        }
     }
 }
 
@@ -524,6 +575,23 @@ fn formatted(at: Timestamp, format: &str) -> String {
     let at = at.to_zoned_datetime(TimeZone::system());
     // The format comes from a translation.
     jiff::fmt::strtime::format(format, &at).unwrap_or_else(|_| at.to_string())
+}
+
+/// When a colleague makes its daily round.
+pub fn round(time: Option<Time>) -> String {
+    match time {
+        Some(time) => jiff::fmt::strtime::format(tr!("hour-format"), time)
+            .unwrap_or_else(|_| time.to_string()),
+        None => tr!("round-never"),
+    }
+}
+
+/// When a promise must be kept.
+pub fn due(at: Timestamp, now: Timestamp) -> String {
+    match at <= now {
+        true => tr!("promise-late", time = time(at)),
+        false => tr!("promise-due", time = time(at)),
+    }
 }
 
 /// Names a day, seen from `today`.

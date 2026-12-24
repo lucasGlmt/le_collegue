@@ -3,9 +3,9 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use api::{Action, AgentFactory, Meter, MissionView, Supervisor, SupervisorError};
+use api::{Action, AgentFactory, ColleagueView, Meter, MissionView, Supervisor, SupervisorError};
 use common::{COST, Database, eventually, send_ask_complete, sleep};
 use engine::review::{Dossier, Finding, ReviewDecision};
 use engine::{
@@ -330,6 +330,10 @@ fn echo(context: &Context<'_>) -> Decision {
         },
         _ => Decision::Wait,
     }
+}
+
+fn is_idle_or_sleeping(state: &State) -> bool {
+    is_idle(state) || is_sleeping(state)
 }
 
 fn is_idle(state: &State) -> bool {
@@ -1124,6 +1128,8 @@ struct Pipe {
     /// Those of the last private messages.
     threads: Arc<Mutex<Vec<String>>>,
     sent: Arc<Mutex<Vec<String>>>,
+    /// The ids of the approvals.
+    asked: Arc<Mutex<Vec<String>>>,
     /// How many times it showed that someone writes.
     writing: Arc<Mutex<usize>>,
     fails: Arc<Mutex<bool>>,
@@ -1153,12 +1159,23 @@ impl plugins::Messenger for Pipe {
     fn receive(&self, _: &dyn plugins::Host) -> Result<Vec<plugins::Incoming>, plugins::Problem> {
         std::thread::sleep(Duration::from_millis(10));
         let heard = std::mem::take(&mut *self.heard.lock().unwrap());
-        let incoming = |text: String| match text.strip_prefix("reply ") {
-            Some(text) => plugins::Incoming {
+        let approval = |position: &str| {
+            let position: usize = position.parse().unwrap();
+            self.asked.lock().unwrap()[position].clone()
+        };
+        let incoming = |text: String| match text.split_once(' ') {
+            Some(("reply", text)) => plugins::Incoming::Message {
                 text: text.into(),
                 thread: self.threads.lock().unwrap().last().cloned(),
             },
-            None => plugins::Incoming { text, thread: None },
+            Some(("approve", position)) => plugins::Incoming::Approved {
+                id: approval(position),
+            },
+            Some(("deny", position)) => plugins::Incoming::Denied {
+                id: approval(position),
+                reason: "nope".into(),
+            },
+            _ => plugins::Incoming::Message { text, thread: None },
         };
         Ok(heard.into_iter().map(incoming).collect())
     }
@@ -1182,6 +1199,40 @@ impl plugins::Messenger for Pipe {
             .unwrap()
             .extend(thread.map(str::to_owned));
         let text = format!("{author}{place}: {text}");
+        self.sent.lock().unwrap().push(text);
+        Ok(())
+    }
+
+    fn ask(
+        &self,
+        _: &dyn plugins::Host,
+        approval: &plugins::Approval<'_>,
+    ) -> Result<String, plugins::Problem> {
+        if std::mem::take(&mut *self.fails.lock().unwrap()) {
+            return Err(plugins::Problem(Text::untranslated("once")));
+        }
+        let plugins::Approval {
+            author,
+            skill,
+            mission,
+            text,
+            ..
+        } = approval;
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(approval.id.into());
+        let mission = mission.map(|name| format!(" {name}")).unwrap_or_default();
+        let text = format!("{author} asks {skill}{mission}: {text}");
+        self.sent.lock().unwrap().push(text);
+        Ok((asked.len() - 1).to_string())
+    }
+
+    fn settle(
+        &self,
+        _: &dyn plugins::Host,
+        message: &str,
+        outcome: plugins::Outcome,
+    ) -> Result<(), plugins::Problem> {
+        let text = format!("{message} is {outcome:?}");
         self.sent.lock().unwrap().push(text);
         Ok(())
     }
@@ -1236,10 +1287,32 @@ impl AgentFactory for Pipe {
                         text: format!("done: {text}"),
                         channel: Channel::Private,
                     },
+                    Some(Event::HumanSaid { text, .. }) if text.starts_with("cancel ") => {
+                        Decision::UseSkill {
+                            skill: "cancel_mission".into(),
+                            input: format!("{}\nBe nice", text.replace("cancel ", "")),
+                        }
+                    }
+                    Some(Event::SkillSucceeded { output, .. })
+                        if output.starts_with("write_diary") =>
+                    {
+                        Decision::Say {
+                            text: "written".into(),
+                            channel: Channel::Private,
+                        }
+                    }
                     Some(Event::HumanSaid { text, .. }) if text.starts_with("write") => {
                         Decision::UseSkill {
                             skill: "write_diary".into(),
                             input: text.replace("write ", ""),
+                        }
+                    }
+                    Some(Event::HumanSaid { text, channel }) if text == "list tools" => {
+                        let names = context.skills.iter().map(|skill| skill.name.as_str());
+                        let names: Vec<_> = names.filter(|n| n.contains("write_")).collect();
+                        Decision::Say {
+                            text: names.join(", "),
+                            channel: *channel,
                         }
                     }
                     Some(Event::HumanSaid { text, channel }) if text == "tools?" => Decision::Say {
@@ -1266,7 +1339,7 @@ impl AgentFactory for Pipe {
     }
 
     fn plugins(&self) -> Vec<Arc<dyn plugins::Plugin>> {
-        vec![Arc::new(self.clone()), Arc::new(Diary)]
+        vec![Arc::new(self.clone()), Arc::new(Diary), Arc::new(Toolbox)]
     }
 }
 
@@ -1285,15 +1358,16 @@ impl plugins::Plugin for Diary {
         Ok(Text::untranslated("ready"))
     }
 
-    fn tools(&self) -> Vec<plugins::Tool> {
+    fn tools(&self, _: &dyn plugins::Host) -> Vec<plugins::Tool> {
         vec![plugins::Tool {
             name: "write_diary".into(),
             description: String::new(),
             requires_approval: true,
+            input: None,
         }]
     }
 
-    fn check(&self, _: &str, input: &str) -> Result<(), plugins::Problem> {
+    fn check(&self, _: &dyn plugins::Host, _: &str, input: &str) -> Result<(), plugins::Problem> {
         match input {
             "nonsense" => Err(plugins::Problem(Text::untranslated("unreadable"))),
             _ => Ok(()),
@@ -1518,8 +1592,9 @@ fn colleagues_use_the_tools_of_plugins_once_set_up() {
     let id = ada.conversation.overview.mission.id();
     let last = |text: &str| {
         // Nothing else must be written meanwhile.
-        let is_done = |state: &State| is_idle(state) || is_sleeping(state);
-        let from = wait_for(&supervisor, id, is_done).overview.journal_len;
+        let from = wait_for(&supervisor, id, is_idle_or_sleeping)
+            .overview
+            .journal_len;
         let say = Action::Say {
             text: text.into(),
             channel: Channel::Private,
@@ -1560,6 +1635,262 @@ fn colleagues_use_the_tools_of_plugins_once_set_up() {
 
     supervisor.remove_plugin("diary").unwrap();
     assert!(!sees_it());
+}
+
+#[test]
+fn approvals_are_given_from_plugins() {
+    let database = Database::new();
+    let pipe = Pipe::default();
+    let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let id = ada.conversation.overview.mission.id();
+    let hear = |text: &str| pipe.heard.lock().unwrap().push(text.into());
+    let sent = |expected: &[&str]| {
+        let expected: Vec<_> = expected.iter().map(ToString::to_string).collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut sent = pipe.sent.lock().unwrap();
+            if sent.len() >= expected.len() || Instant::now() > deadline {
+                assert_eq!(*sent, expected);
+                sent.clear();
+                return;
+            }
+            drop(sent);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let say = |supervisor: &Supervisor, text: &str| {
+        wait_for(supervisor, id, is_idle_or_sleeping);
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+    };
+    let settings = || [("token".to_owned(), "1".to_owned())].into();
+    supervisor.set_up_plugin("diary", settings()).unwrap();
+
+    // It was already waiting when the plugin is linked, which first fails.
+    say(&supervisor, "write one");
+    wait_for(&supervisor, id, is_awaiting_approval);
+    *pipe.fails.lock().unwrap() = true;
+    supervisor.set_up_plugin("telegram", settings()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pipe.sent.lock().unwrap().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sent(&["Ada asks write_diary: one"]);
+
+    // What comes out of it is told there too, and a second reply does nothing.
+    hear("approve 0");
+    hear("deny 0");
+    let mut both = eventually(|| {
+        let mut sent = pipe.sent.lock().unwrap();
+        (sent.len() >= 2).then(|| std::mem::take(&mut *sent))
+    });
+    both.sort();
+    assert_eq!(both, ["0 is Approved", "Ada (private): written"]);
+
+    // From the app, nothing else goes there.
+    say(&supervisor, "write two");
+    sent(&["Ada asks write_diary: two"]);
+    let request = wait_for(&supervisor, id, is_awaiting_approval)
+        .pending_request()
+        .unwrap();
+    supervisor.act(id, Action::Approve { request }).unwrap();
+    sent(&["1 is Approved"]);
+
+    // An old one never approves what is asked now.
+    say(&supervisor, "write three");
+    sent(&["Ada asks write_diary: three"]);
+    hear("approve 1");
+    std::thread::sleep(Duration::from_millis(200));
+    sent(&[]);
+    wait_for(&supervisor, id, is_awaiting_approval);
+
+    // Not asked again after a restart, but still settled.
+    supervisor.stop(Duration::from_secs(5));
+    drop(supervisor);
+    let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    sent(&[]);
+    hear("deny 2");
+    sent(&["2 is Denied"]);
+    let journal = supervisor.journal(id, 0, 100).unwrap();
+    assert!(journal.iter().any(
+        |entry| matches!(&entry.event, Event::ApprovalDenied { reason, .. } if reason == "nope")
+    ));
+
+    // It is clear which mission would change.
+    let mission = supervisor
+        .create_mission(ada.colleague.id(), "Read mails")
+        .unwrap();
+    let mission = mission.overview.mission.id();
+    say(&supervisor, &format!("cancel {mission}"));
+    sent(&["Ada asks cancel_mission Read mails: Read mails"]);
+    supervisor.act(id, Action::Pause).unwrap();
+    sent(&["3 is Outdated"]);
+    supervisor.act(id, Action::Resume).unwrap();
+    sent(&["Ada asks cancel_mission Read mails: Read mails"]);
+    supervisor.delete_colleague(ada.colleague.id()).unwrap();
+    sent(&["4 is Outdated"]);
+}
+
+/// Gives tools that nobody knows in advance.
+struct Toolbox;
+
+impl plugins::Plugin for Toolbox {
+    fn manifest(&self) -> plugins::Manifest {
+        plugins::Manifest {
+            id: "box".into(),
+            has_choice: true,
+            ..plugins::Telegram.manifest()
+        }
+    }
+
+    fn test(&self, _: &dyn plugins::Host) -> Result<Text, plugins::Problem> {
+        Ok(Text::untranslated("ready"))
+    }
+
+    fn tools(&self, _: &dyn plugins::Host) -> Vec<plugins::Tool> {
+        let long = format!("write_{}", "x".repeat(100));
+        let names = [
+            "write_a.b",
+            "write_a b",
+            long.as_str(),
+            &format!("{long}y"),
+            "write_unused",
+        ];
+        let tools = names.map(|name| plugins::Tool {
+            name: name.into(),
+            description: String::new(),
+            requires_approval: true,
+            input: None,
+        });
+        tools.into()
+    }
+
+    fn run(&self, _: &dyn plugins::Host, tool: &str, _: &str) -> Result<String, plugins::Problem> {
+        Ok(tool.into())
+    }
+}
+
+#[test]
+fn only_chosen_tools_are_given_with_names_for_models() {
+    let database = Database::new();
+    let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
+    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let new = protocol::NewAccount {
+        name: "Work".into(),
+        values: [("token".to_owned(), "1".to_owned())].into(),
+    };
+    supervisor.add_account("box", new).unwrap();
+    let tools = || {
+        let id = ada.conversation.overview.mission.id();
+        let from = wait_for(&supervisor, id, is_idle_or_sleeping)
+            .overview
+            .journal_len;
+        let say = Action::Say {
+            text: "list tools".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        match eventually(|| supervisor.journal(id, from + 1, 1).unwrap().pop()).event {
+            Event::AgentSaid { text, .. } => text,
+            event => panic!("{event:?}"),
+        }
+    };
+    assert_eq!(tools(), "");
+    let long = format!("write_{}", "x".repeat(100));
+    let names = ["write_a.b", "write_a b", long.as_str(), &format!("{long}y")];
+    let choice = names.map(|name| (name.to_owned(), protocol::ToolAccess::Always));
+    supervisor
+        .choose_tools("box__work", &choice.into())
+        .unwrap();
+    let expected = format!(
+        "write_a_b__work, 2_write_a_b__work, write_{}__work, 2_write_{}__work",
+        "x".repeat(52),
+        "x".repeat(50)
+    );
+    assert_eq!(tools(), expected);
+}
+
+#[test]
+fn accounts_are_for_some_colleagues() {
+    let database = Database::new();
+    let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
+    let token = || [("token".to_owned(), "1".to_owned())].into();
+    let new = |name: &str| protocol::NewAccount {
+        name: name.into(),
+        values: token(),
+    };
+    let accounts = |supervisor: &Supervisor| {
+        let mut plugins = supervisor.administration().unwrap().plugins;
+        plugins.remove(1).accounts
+    };
+    let [ada, bob] = ["Ada", "Bob"].map(|name| supervisor.create_colleague(name, "").unwrap());
+
+    supervisor.set_up_plugin("diary", token()).unwrap();
+    supervisor
+        .add_account("diary", new(" Équipe n° 2 "))
+        .unwrap();
+    for name in ["équipe N° 2", " ", &"a".repeat(41)] {
+        let refused = supervisor.add_account("diary", new(name));
+        assert!(matches!(refused, Err(SupervisorError::InvalidAccount(_))));
+    }
+    // A messenger is for the human.
+    let refused = supervisor.add_account("telegram", new("Work"));
+    assert!(matches!(refused, Err(SupervisorError::InvalidAccount(_))));
+    let id = "diary__equipe_n_2";
+    let ids: Vec<_> = accounts(&supervisor).into_iter().map(|a| a.id).collect();
+    assert_eq!(ids, ["diary", id]);
+
+    let tools = |supervisor: &Supervisor, colleague: &ColleagueView| {
+        let id = colleague.conversation.overview.mission.id();
+        let from = wait_for(supervisor, id, is_idle_or_sleeping)
+            .overview
+            .journal_len;
+        let say = Action::Say {
+            text: "list tools".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        match eventually(|| supervisor.journal(id, from + 1, 1).unwrap().pop()).event {
+            Event::AgentSaid { text, .. } => text,
+            event => panic!("{event:?}"),
+        }
+    };
+    let both = "write_diary, write_diary__equipe_n_2";
+    assert_eq!(tools(&supervisor, &ada), both);
+    assert_eq!(tools(&supervisor, &bob), both);
+
+    let details = |colleagues| protocol::AccountDetails {
+        name: "Work".into(),
+        colleagues,
+    };
+    let only_ada = || details(Some(vec![ada.colleague.id()]));
+    supervisor.change_account(id, only_ada()).unwrap();
+    assert_eq!(tools(&supervisor, &ada), both);
+    assert_eq!(tools(&supervisor, &bob), "write_diary");
+    let unknown = supervisor.change_account(id, details(Some(vec![Uuid::new_v4()])));
+    assert!(matches!(unknown, Err(SupervisorError::UnknownColleague(_))));
+    let unknown = supervisor.change_account("telegram", details(None));
+    assert!(matches!(unknown, Err(SupervisorError::UnknownPlugin(_))));
+
+    // This outlives the program, and new settings.
+    supervisor.set_up_plugin(id, token()).unwrap();
+    supervisor.stop(Duration::from_secs(5));
+    drop(supervisor);
+    let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
+    assert_eq!(accounts(&supervisor)[1].name, "Work");
+    assert_eq!(tools(&supervisor, &ada), both);
+    assert_eq!(tools(&supervisor, &bob), "write_diary");
+
+    supervisor.delete_colleague(ada.colleague.id()).unwrap();
+    assert_eq!(accounts(&supervisor)[1].colleagues, Some(vec![]));
+    supervisor.change_account(id, details(None)).unwrap();
+    supervisor.remove_plugin("diary").unwrap();
+    assert_eq!(tools(&supervisor, &bob), "write_diary__equipe_n_2");
 }
 
 /// Finds what the test puts in it. Its position counts what was found.
@@ -1817,6 +2148,80 @@ fn work_together(context: &Context<'_>) -> Decision {
 }
 
 #[test]
+fn colleagues_who_create_a_project_at_the_same_time_share_it() {
+    /// All decide before any project exists.
+    fn all_at_once(context: &Context<'_>) -> Decision {
+        match context.journal.last().map(|entry| &entry.event) {
+            Some(Event::HumanSaid { .. }) => {
+                assert!(context.projects.is_empty());
+                std::thread::sleep(Duration::from_millis(300));
+                let name = context.colleague.unwrap().name();
+                let name = if name == "Ada" {
+                    "ÉTÉ 2027"
+                } else {
+                    "été 2027"
+                };
+                Decision::OpenProject { name: name.into() }
+            }
+            _ => Decision::Wait,
+        }
+    }
+    let database = Database::new();
+    let supervisor = database.start(all_at_once);
+    for name in ["Ada", "Bob", "Zoé"] {
+        supervisor.create_colleague(name, "").unwrap();
+    }
+    supervisor.announce("Create it").unwrap();
+    let project = eventually(|| {
+        let mut projects = supervisor.projects().unwrap();
+        assert!(projects.len() <= 1, "{projects:?}");
+        let (project, _) = projects.pop()?;
+        // Each one is asked, then joins.
+        (project.history_len == 6).then_some(project)
+    });
+    let history = supervisor
+        .project_history(project.project.id, 0, 100)
+        .unwrap();
+    let mut authors: Vec<_> = history
+        .into_iter()
+        .filter(|line| line.action == ProjectAction::Joined)
+        .map(|line| line.author.unwrap().name)
+        .collect();
+    authors.sort();
+    assert_eq!(authors, ["Ada", "Bob", "Zoé"]);
+}
+
+#[test]
+fn colleagues_know_who_else_hears_the_human() {
+    fn name_others(context: &Context<'_>) -> Decision {
+        match context.journal.last().map(|entry| &entry.event) {
+            Some(Event::HumanSaid { channel, .. }) => Decision::Say {
+                text: format!("with {}", context.others.join(", ")),
+                channel: *channel,
+            },
+            _ => Decision::Wait,
+        }
+    }
+    let database = Database::new();
+    let supervisor = database.start(name_others);
+    let [_, _, zoe] = ["Ada", "Bob", "Zoé"].map(|name| {
+        let view = supervisor.create_colleague(name, "").unwrap();
+        view.conversation.overview.mission.id()
+    });
+    // It does not hear anything for now.
+    supervisor.act(zoe, Action::Pause).unwrap();
+    supervisor.announce("Hello").unwrap();
+    let mut said = eventually(|| {
+        let messages = supervisor.general(10).unwrap();
+        let said = messages.into_iter().filter(|it| it.author.is_some());
+        let said: Vec<_> = said.map(|message| message.text).collect();
+        (said.len() == 2).then_some(said)
+    });
+    said.sort();
+    assert_eq!(said, ["with Ada", "with Bob"]);
+}
+
+#[test]
 fn colleagues_share_the_history_of_a_project() {
     let database = Database::new();
     let supervisor = database.start(work_together);
@@ -1933,6 +2338,90 @@ impl AgentFactory for Office {
     fn workspace(&self) -> Option<Workspace> {
         Some(self.0.clone())
     }
+}
+
+/// Joins the project that the human prepared, then tells what is explained there.
+fn learn(context: &Context<'_>) -> Decision {
+    match (
+        context.journal.last().map(|entry| &entry.event),
+        context.project,
+    ) {
+        (Some(Event::Idled), _) => Decision::Wait,
+        (Some(Event::AgentSaid { .. }), _) => Decision::Wait,
+        (_, None) => Decision::OpenProject {
+            name: "ventes".into(),
+        },
+        (Some(Event::SkillSucceeded { output, .. }), _) => Decision::Say {
+            text: output.clone(),
+            channel: Channel::Private,
+        },
+        (_, Some(open)) => Decision::UseSkill {
+            skill: "read_file".into(),
+            input: open.resources[0].clone(),
+        },
+    }
+}
+
+/// Its agents work on files, and only [`learn`].
+struct Library(Workspace);
+
+impl AgentFactory for Library {
+    fn workspace(&self) -> Option<Workspace> {
+        Some(self.0.clone())
+    }
+
+    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        struct Learner;
+        impl Brain for Learner {
+            fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+                Ok(learn(context))
+            }
+        }
+        Ok(Box::new(Learner))
+    }
+
+    fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
+        self.0.skills(mission.id())
+    }
+}
+
+#[test]
+fn colleagues_learn_from_what_the_human_gives_to_a_project() {
+    let database = Database::new();
+    let root = std::env::temp_dir().join(format!("api-test-{}", Uuid::new_v4()));
+    let workspace = Workspace::open(&root).unwrap();
+    let supervisor = Supervisor::start(database.store(), Library(workspace)).unwrap();
+    let (project, folder) = supervisor.create_project("Ventes").unwrap();
+    let folder = folder.unwrap();
+    let path = format!("{folder}/ressources/regles.md");
+    supervisor.save_file(&path, b"In euros", false).unwrap();
+    let sheet = || std::fs::read_to_string(root.join(&folder).join("projet.md")).unwrap();
+    assert_eq!(
+        sheet(),
+        "# Ventes\n\n## Ressources\n\n- ressources/regles.md\n"
+    );
+
+    let view = supervisor.create_colleague("Ada", "").unwrap();
+    let id = view.conversation.overview.mission.id();
+    let say = Action::Say {
+        text: "Go".into(),
+        channel: Channel::Private,
+    };
+    supervisor.act(id, say).unwrap();
+    let said = eventually(|| {
+        let journal = supervisor.journal(id, 0, 100).unwrap();
+        journal.into_iter().find_map(|entry| match entry.event {
+            Event::AgentSaid { text, .. } => Some(text),
+            _ => None,
+        })
+    });
+    assert_eq!(said, "In euros");
+    supervisor
+        .rename_project(project.project.id, "Sales")
+        .unwrap();
+    assert!(sheet().starts_with("# Sales\n"));
+    drop(supervisor);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

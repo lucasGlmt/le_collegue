@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
+use jiff::civil::Time;
 use protocol::{Action, Colleague, Mission, Sprint};
 use uuid::Uuid;
 
@@ -132,14 +133,24 @@ impl Missions {
         self.save(cx, move |api| api.create_colleague(&name, &instructions))
     }
 
-    /// Replaces the instructions of a colleague.
-    pub fn instruct(
+    /// Replaces the instructions of a colleague, and when it makes its daily round.
+    pub fn configure(
         &self,
-        id: Uuid,
+        colleague: &Colleague,
         instructions: String,
+        round: Option<Time>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Colleague, Error>> {
-        self.save(cx, move |api| api.instruct(id, &instructions))
+        let id = colleague.id;
+        // Choosing the same time again could cancel the round of today.
+        let is_same_round = colleague.round == round;
+        self.save(cx, move |api| {
+            let saved = api.instruct(id, &instructions)?;
+            match is_same_round {
+                true => Ok(saved),
+                false => api.set_round(id, round),
+            }
+        })
     }
 
     fn save(

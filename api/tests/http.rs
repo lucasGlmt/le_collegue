@@ -163,6 +163,12 @@ async fn journal_is_read_by_pages() {
     assert_eq!(page["next"], Value::Null);
     assert_eq!(page["entries"][0]["position"], 2);
     assert_eq!(page["entries"][0]["event"]["type"], "human_asked");
+
+    // Bigger than what the database can hold.
+    let far = format!("{mission}/journal?from={}", usize::MAX);
+    let (status, page) = client.get(&far).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page, json!({ "entries": [], "next": null }));
 }
 
 #[tokio::test]
@@ -264,6 +270,24 @@ async fn other_hosts_are_rejected() {
 }
 
 #[tokio::test]
+async fn nothing_is_kept_nor_framed_by_browsers() {
+    let client = Client::new(sleep);
+    for path in ["/v1/colleagues", "/v1/files?path=no", "/docs/", "/nope"] {
+        let request = request(Method::GET, path, "");
+        let response = client.router.clone().oneshot(request).await.unwrap();
+        for (name, value) in [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ] {
+            assert_eq!(response.headers()[&name], value, "{path} {name}");
+        }
+        let origin = header::ACCESS_CONTROL_ALLOW_ORIGIN;
+        assert!(!response.headers().contains_key(origin), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn all_routes_need_the_token_unless_documented_otherwise() {
     let client = Client::new(sleep);
     let openapi = serde_json::to_value(api::openapi()).unwrap();
@@ -314,6 +338,7 @@ async fn openapi_describes_all_routes() {
         routes,
         [
             "delete /v1/colleagues/{id}",
+            "delete /v1/files",
             "delete /v1/plugins/{id}",
             "delete /v1/projects/{id}",
             "delete /v1/sites/{domain}",
@@ -334,16 +359,25 @@ async fn openapi_describes_all_routes() {
             "get /v1/workspace",
             "post /v1/colleagues",
             "post /v1/colleagues/{id}/read",
+            "post /v1/files/move",
             "post /v1/general/messages",
             "post /v1/general/read",
             "post /v1/missions",
             "post /v1/missions/{id}/actions",
+            "post /v1/plugins/{id}/accounts",
             "post /v1/plugins/{id}/test",
+            "post /v1/projects",
             "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
+            "put /v1/colleagues/{id}/round",
+            "put /v1/files",
             "put /v1/missions/{id}/colleague",
             "put /v1/plugins/{id}",
+            "put /v1/plugins/{id}/details",
+            "put /v1/plugins/{id}/tools",
+            "put /v1/projects/{id}/name",
             "put /v1/sites/{domain}",
+            "put /v1/workspace",
         ]
     );
     assert_references_exist(&openapi, &openapi);

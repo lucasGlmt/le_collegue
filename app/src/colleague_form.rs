@@ -7,7 +7,10 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dialog::DialogId;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
+use gpui_component::searchable_list::SearchableVec;
+use gpui_component::select::{Select, SelectEvent, SelectState};
+use gpui_component::{ActiveTheme, Disableable, IndexPath, WindowExt, h_flex, v_flex};
+use jiff::civil::Time;
 use protocol::{Colleague, MAX_INSTRUCTIONS};
 
 use crate::components::toast;
@@ -15,13 +18,19 @@ use crate::i18n::tr;
 use crate::labels;
 use crate::state::Missions;
 
-/// A dialog to add a colleague, or to change the instructions of one.
+/// When a daily round can start, in hours.
+const HOURS: std::ops::RangeInclusive<i8> = 6..=20;
+
+/// A dialog to add a colleague, or to configure one.
 pub struct ColleagueForm {
     missions: Entity<Missions>,
     /// The one to change, or `None` to add one.
     colleague: Option<Colleague>,
     name: Entity<InputState>,
     instructions: Entity<TextareaState>,
+    /// When the colleague can make its daily round. `None` for never.
+    times: Vec<Option<Time>>,
+    round: Entity<SelectState<SearchableVec<String>>>,
     is_saving: bool,
     error: Option<String>,
     dialog: Option<DialogId>,
@@ -107,11 +116,24 @@ impl ColleagueForm {
         })
         .detach();
 
+        let current = colleague.as_ref().and_then(|colleague| colleague.round);
+        let times = times(current);
+        let names: Vec<_> = times.iter().map(|time| labels::round(*time)).collect();
+        let chosen = times.iter().position(|time| *time == current);
+        let round = cx.new(|cx| {
+            let chosen = chosen.map(|index| IndexPath::default().row(index));
+            SelectState::new(SearchableVec::new(names), chosen, window, cx)
+        });
+        cx.subscribe(&round, |this, _, _: &SelectEvent<_>, cx| this.edited(cx))
+            .detach();
+
         Self {
             missions,
             colleague,
             name,
             instructions,
+            times,
+            round,
             is_saving: false,
             error: None,
             dialog: None,
@@ -147,11 +169,14 @@ impl ColleagueForm {
 
         self.is_saving = true;
         let is_new = self.colleague.is_none();
-        let id = self.colleague.as_ref().map(|colleague| colleague.id);
-        let saved = self.missions.update(cx, |missions, cx| match id {
-            Some(id) => missions.instruct(id, instructions, cx),
-            None => missions.create_colleague(name, instructions, cx),
-        });
+        let chosen = self.round.read(cx).selected_index(cx);
+        let round = chosen.and_then(|index| self.times.get(index.row).copied().flatten());
+        let saved = self
+            .missions
+            .update(cx, |missions, cx| match &self.colleague {
+                Some(colleague) => missions.configure(colleague, instructions, round, cx),
+                None => missions.create_colleague(name, instructions, cx),
+            });
         cx.spawn_in(window, async move |this, cx| {
             let saved = saved.await;
             // Fails if the dialog was closed: this is saved anyway.
@@ -162,7 +187,7 @@ impl ColleagueForm {
                         this.close(window, cx);
                         let text = match is_new {
                             true => tr!("colleague-created", name = colleague.name.as_str()),
-                            false => tr!("instructions-saved"),
+                            false => tr!("colleague-saved"),
                         };
                         toast(text, window, cx);
                         if is_new {
@@ -184,6 +209,18 @@ impl ColleagueForm {
     }
 }
 
+/// The choices, with the current one even if the app does not offer it.
+fn times(current: Option<Time>) -> Vec<Option<Time>> {
+    let mut times: Vec<_> = HOURS
+        .map(|hour| Some(Time::constant(hour, 0, 0, 0)))
+        .collect();
+    times.extend((!times.contains(&current)).then_some(current));
+    times.push(None);
+    times.sort_unstable();
+    times.dedup();
+    times
+}
+
 impl Render for ColleagueForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
@@ -192,6 +229,17 @@ impl Render for ColleagueForm {
                 .gap_1()
                 .child(tr!("colleague-name"))
                 .child(Input::new(&self.name).disabled(self.is_saving))
+        });
+        let round = self.colleague.is_some().then(|| {
+            v_flex()
+                .gap_1()
+                .child(tr!("round"))
+                .child(
+                    div()
+                        .debug_selector(|| "round".into())
+                        .child(Select::new(&self.round).disabled(self.is_saving)),
+                )
+                .child(div().text_sm().text_color(muted).child(tr!("round-help")))
         });
         let is_incomplete =
             self.colleague.is_none() && self.name.read(cx).value().trim().is_empty();
@@ -220,6 +268,7 @@ impl Render for ColleagueForm {
                             .child(tr!("instructions-help")),
                     ),
             )
+            .children(round)
             .children(
                 self.error
                     .clone()

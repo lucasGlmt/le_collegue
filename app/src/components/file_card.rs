@@ -15,21 +15,27 @@ pub struct FileOpener(pub Rc<Open>);
 
 impl Global for FileOpener {}
 
-/// A file that a colleague gives, to open it.
+/// A file given in a message, to open it.
 pub fn file_card(path: SharedString, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let highlight = theme.accent;
+    // Over any color, as the messages of the human have another one.
+    let (fill, highlight) = (
+        theme.foreground.opacity(0.07),
+        theme.foreground.opacity(0.13),
+    );
     let name = SharedString::from(chart::file_name(&path).to_owned());
     h_flex()
         .id(path.clone())
         .debug_selector(|| "file".into())
         .max_w_full()
+        .my_1()
         .gap_2()
-        .px_3()
+        .pl_3()
+        .pr_4()
         .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
+        .rounded(px(14.0))
+        .bg(fill)
+        .text_color(theme.foreground)
         .cursor_pointer()
         .hover(move |style| style.bg(highlight))
         .on_click(move |_, window, cx| {

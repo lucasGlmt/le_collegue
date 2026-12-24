@@ -265,7 +265,7 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{ACCENTS, Tint, tint_of};
+    use crate::theme::{ACCENTS, Tint, human_message_of, request_of, tint_of};
 
     #[track_caller]
     fn check(theme: &Theme, what: &str, color: Hsla, behind: Hsla, least: f32) {
@@ -288,6 +288,9 @@ mod tests {
                 for behind in [theme.background, theme.muted, theme.popover] {
                     check(theme, "text", theme.foreground, behind, TEXT);
                     check(theme, "muted", theme.muted_foreground, behind, TEXT);
+                }
+                for behind in [human_message_of(theme), request_of(theme)] {
+                    check(theme, "message", theme.foreground, behind, TEXT);
                 }
                 for behind in [theme.background, theme.muted] {
                     check(theme, "link", theme.link, behind, TEXT);

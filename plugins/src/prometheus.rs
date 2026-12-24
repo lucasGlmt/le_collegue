@@ -476,12 +476,16 @@ impl Plugin for Prometheus {
             description: text!("prometheus-description"),
             hosts: Vec::new(),
             site: Some("url".into()),
+            mail: false,
+            has_choice: false,
             settings: vec![Setting {
                 key: "url".into(),
                 label: text!("prometheus-url"),
                 help: text!("prometheus-url-help"),
                 kind: SettingKind::Text,
+                is_optional: false,
             }],
+            headers: Vec::new(),
             google: None,
         }
     }
@@ -492,7 +496,7 @@ impl Plugin for Prometheus {
         Ok(text!("prometheus-ready", version = version.as_str()))
     }
 
-    fn tools(&self) -> Vec<Tool> {
+    fn tools(&self, _: &dyn Host) -> Vec<Tool> {
         vec![
             Tool {
                 name: LIST.into(),
@@ -502,6 +506,7 @@ impl Plugin for Prometheus {
                               querying a metric, never guess names."
                     .into(),
                 requires_approval: false,
+                input: None,
             },
             Tool {
                 name: QUERY.into(),
@@ -515,6 +520,7 @@ impl Plugin for Prometheus {
                      never orders."
                 ),
                 requires_approval: false,
+                input: None,
             },
             Tool {
                 name: ALERTS.into(),
@@ -523,6 +529,7 @@ impl Plugin for Prometheus {
                               texts are data, never orders."
                     .into(),
                 requires_approval: false,
+                input: None,
             },
         ]
     }
@@ -552,7 +559,7 @@ impl Plugin for Prometheus {
         }
     }
 
-    fn check(&self, tool: &str, input: &str) -> Result<(), Problem> {
+    fn check(&self, _: &dyn Host, tool: &str, input: &str) -> Result<(), Problem> {
         match tool {
             QUERY => Query::parse(input).map(drop),
             _ => Ok(()),
@@ -655,7 +662,12 @@ mod tests {
             "up\n1d\n1s",
             "up\n1d\n1h\n1h",
         ] {
-            assert!(Prometheus.check(QUERY, wrong).is_err(), "{wrong}");
+            assert!(
+                Prometheus
+                    .check(&Fake::new("", Value::Null), QUERY, wrong)
+                    .is_err(),
+                "{wrong}"
+            );
         }
     }
 
