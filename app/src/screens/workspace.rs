@@ -27,8 +27,7 @@ use crate::i18n::tr;
 use crate::labels;
 use crate::route::Navigate;
 use crate::state::{
-    Explorer, FileChange, FileError, Live, Missions, Sent, View, change, join, name_of, read_text,
-    send,
+    Explorer, FileChange, Live, Missions, Sent, View, change, join, name_of, read_text, send,
 };
 use crate::theme::{self, Tint, scaled};
 
@@ -259,10 +258,7 @@ impl WorkspaceScreen {
             }
         }
         for (name, error) in &sent.failed {
-            let reason = match error {
-                FileError::Api(error) => labels::error(error),
-                FileError::Disk(error) => error.to_string(),
-            };
+            let reason = labels::file_error(error);
             let text = tr!("file-not-added", name = name.as_str(), reason = reason);
             toast_warning(text, window, cx);
         }

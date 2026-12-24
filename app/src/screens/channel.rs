@@ -1,12 +1,15 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use chart::Part;
 use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ListAlignment, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div, px,
+    Anchor, AnyElement, App, AppContext, Context, Entity, EventEmitter, ExternalPaths, Focusable,
+    FontWeight, InteractiveElement, IntoElement, ListAlignment, ParentElement, PathPromptOptions,
+    Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window,
+    div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{
@@ -24,15 +27,35 @@ use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
 use crate::components::{
-    Arrival, Content, Message, Pace, Reference, Typing, confirm, entrance, error_alert, message,
-    presence, promises, raw_text, replying, sprint as sprint_steps, suggestions, toast,
+    Arrival, Content, Message, Pace, Reference, Typing, confirm, entrance, error_alert, file_icon,
+    message, presence, promises, raw_text, replying, sprint as sprint_steps, suggestions, toast,
     toast_error, toast_warning, top_bar,
 };
 use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
 use crate::route::{Navigate, Route};
-use crate::state::{Line, Live, Missions, Notice, Place, Projects, Thread, Unsent, is_waiting};
+use crate::state::{
+    Line, Live, Missions, Notice, Place, Projects, Thread, Unsent, attach, is_waiting, name_of,
+};
 use crate::{labels, site, theme as colors};
+
+/// A file that goes with the next message.
+#[derive(Debug, Clone, PartialEq)]
+enum Attachment {
+    /// On this computer.
+    Chosen(PathBuf),
+    /// Already in the workspace.
+    Sent(String),
+}
+
+impl Attachment {
+    fn name(&self) -> String {
+        match self {
+            Self::Chosen(file) => name_of(file),
+            Self::Sent(path) => chart::file_name(path).to_owned(),
+        }
+    }
+}
 
 /// A channel, where the human writes to one or all colleagues.
 pub struct ChannelScreen {
@@ -42,6 +65,9 @@ pub struct ChannelScreen {
     /// Knows the names of colleagues.
     missions: Entity<Missions>,
     draft: Entity<TextareaState>,
+    attachments: Vec<Attachment>,
+    /// Whether they are being sent, before the message.
+    is_attaching: bool,
     /// Can be referred to in `draft`.
     projects: Entity<Projects>,
     /// Which of the suggested names is chosen by Enter.
@@ -81,11 +107,18 @@ impl ChannelScreen {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| this.mark_read(window, cx))
             .detach();
-        cx.subscribe_in(&thread, window, |this, _, Unsent(text), window, cx| {
+        cx.subscribe_in(&thread, window, |this, _, Unsent(message), window, cx| {
+            let mut texts = Vec::new();
+            for part in chart::split(message) {
+                match part {
+                    Part::File(path) => this.attachments.push(Attachment::Sent(path.to_owned())),
+                    Part::Text(text) | Part::Chart(_, text) => texts.push(text.trim()),
+                }
+            }
             this.draft.update(cx, |draft, cx| {
                 // Something else may have been written meanwhile.
-                let text = format!("{text}\n{}", draft.value());
-                draft.set_value(text.trim_end().to_owned(), window, cx);
+                let text = format!("{}\n{}", texts.join("\n"), draft.value());
+                draft.set_value(text.trim().to_owned(), window, cx);
             });
         })
         .detach();
@@ -123,6 +156,8 @@ impl ChannelScreen {
             thread,
             missions,
             draft,
+            attachments: Vec::new(),
+            is_attaching: false,
             projects,
             suggestion: 0,
             is_unhelped: false,
@@ -318,15 +353,146 @@ impl ChannelScreen {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.draft.read(cx).value().trim().to_owned();
-        if text.is_empty() {
+        if self.is_attaching || self.is_empty(cx) {
             return;
         }
+        let is_ready = |attachment: &Attachment| matches!(attachment, Attachment::Sent(_));
+        if !self.attachments.iter().all(is_ready) {
+            self.send_attachments(window, cx);
+            return;
+        }
+        let mut text = self.draft.read(cx).value().trim().to_owned();
+        for attachment in self.attachments.drain(..) {
+            if let Attachment::Sent(path) = attachment {
+                text.push_str(&format!("\n\n```file\n{path}\n```"));
+            }
+        }
+        let text = text.trim().to_owned();
         self.draft
             .update(cx, |draft, cx| draft.set_value("", window, cx));
         self.thread.update(cx, |thread, cx| thread.say(text, cx));
         self.scroller
             .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+    }
+
+    /// Whether there is nothing to send.
+    fn is_empty(&self, cx: &App) -> bool {
+        self.attachments.is_empty() && self.draft.read(cx).value().trim().is_empty()
+    }
+
+    fn add_attachments(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // The message is already leaving with the others.
+        if self.is_attaching {
+            return;
+        }
+        for file in files.into_iter().map(Attachment::Chosen) {
+            if !self.attachments.contains(&file) {
+                self.attachments.push(file);
+            }
+        }
+        cx.notify();
+    }
+
+    fn choose_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // Otherwise the human gave up.
+            if let Ok(Ok(Some(files))) = chosen.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.add_attachments(files, cx);
+                    this.draft.update(cx, |draft, cx| draft.focus(window, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Puts the files in the workspace, then sends the message if they are all there.
+    fn send_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_attaching = true;
+        cx.notify();
+        let api = Arc::clone(&self.api);
+        let attachments = self.attachments.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut failures = Vec::new();
+            for (index, attachment) in attachments.into_iter().enumerate() {
+                let Attachment::Chosen(file) = attachment else {
+                    continue;
+                };
+                let name = name_of(&file);
+                let Ok(sending) = cx.update(|_, cx| attach(&api, file, cx)) else {
+                    return;
+                };
+                match sending.await {
+                    Ok(path) => {
+                        // Not sent again if another one fails.
+                        let _ = this.update(cx, |this, _| {
+                            this.attachments[index] = Attachment::Sent(path);
+                        });
+                    }
+                    Err(error) => failures.push((name, error)),
+                }
+            }
+            // Fails if the screen was closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.is_attaching = false;
+                for (name, error) in &failures {
+                    let reason = labels::file_error(error);
+                    let text = tr!("file-not-added", name = name.as_str(), reason = reason);
+                    toast_warning(text, window, cx);
+                }
+                if failures.is_empty() {
+                    this.send(window, cx);
+                }
+                if this.is_shown {
+                    this.draft.update(cx, |draft, cx| draft.focus(window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The files that go with the message, above it.
+    fn attachments(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme();
+        let files = self.attachments.iter().enumerate().map(|(index, file)| {
+            let name = file.name();
+            h_flex()
+                .debug_selector(move || format!("attachment-{index}"))
+                .max_w(px(260.0))
+                .gap_2()
+                .pl_2()
+                .pr_1()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .text_sm()
+                .child(file_icon(&name, px(16.0), cx))
+                .child(div().min_w_0().truncate().child(name))
+                .child(
+                    Button::new(("detach", index))
+                        .debug_selector(move || format!("detach-{index}"))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .tooltip(tr!("detach"))
+                        .disabled(self.is_attaching)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.attachments.remove(index);
+                            cx.notify();
+                        })),
+                )
+        });
+        let files: Vec<_> = files.collect();
+        (!files.is_empty()).then(|| h_flex().flex_wrap().gap_2().px_1().pt_1().children(files))
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -715,7 +881,7 @@ impl ChannelScreen {
     }
 
     fn composer(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let is_empty = self.draft.read(cx).value().trim().is_empty();
+        let is_empty = self.is_empty(cx);
         let theme = cx.theme();
         let is_focused = self.draft.focus_handle(cx).is_focused(window);
         let suggested = self.suggested(cx).filter(|_| is_focused);
@@ -752,29 +918,52 @@ impl ChannelScreen {
             }))
             .children(suggested)
             .child(
-                h_flex()
-                    .items_end()
-                    .gap_2()
+                v_flex()
+                    .gap_1()
                     .p(px(6.0))
                     .rounded(px(12.0))
                     .border_1()
                     .border_color(if is_focused { theme.ring } else { theme.input })
                     .bg(colors::field(cx))
+                    .children(self.attachments(cx))
                     .child(
-                        div()
-                            .debug_selector(|| "draft".into())
-                            .flex_1()
-                            .min_w_0()
-                            .child(Textarea::new(&self.draft).appearance(false)),
-                    )
-                    .child(
-                        Button::new("send")
-                            .debug_selector(|| "send".into())
-                            .primary()
-                            .icon(IconName::ArrowUp)
-                            .tooltip(tr!("send"))
-                            .disabled(is_empty)
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        h_flex()
+                            .items_end()
+                            .gap_2()
+                            .child(
+                                Button::new("attach")
+                                    .debug_selector(|| "attach".into())
+                                    .ghost()
+                                    .icon(IconName::Paperclip)
+                                    .tooltip(tr!("attach"))
+                                    .disabled(self.is_attaching)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_attachments(window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "draft".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        Textarea::new(&self.draft)
+                                            .appearance(false)
+                                            .disabled(self.is_attaching),
+                                    ),
+                            )
+                            .child(
+                                Button::new("send")
+                                    .debug_selector(|| "send".into())
+                                    .primary()
+                                    .icon(IconName::ArrowUp)
+                                    .tooltip(tr!("send"))
+                                    .loading(self.is_attaching)
+                                    .disabled(is_empty || self.is_attaching)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.send(window, cx)),
+                                    ),
+                            ),
                     ),
             )
             .child(
@@ -819,8 +1008,16 @@ impl Render for ChannelScreen {
             replying(names.map(Into::into), cx)
         });
 
+        let over = cx.theme().drop_target;
         v_flex()
+            .id("channel")
+            .debug_selector(|| "channel".into())
             .size_full()
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(over))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.add_attachments(files.paths().to_vec(), cx);
+                this.draft.update(cx, |draft, cx| draft.focus(window, cx));
+            }))
             .child(self.header(cx))
             .children(older)
             .child(self.messages(cx))

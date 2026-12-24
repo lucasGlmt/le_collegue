@@ -15,7 +15,7 @@ pub struct FileOpener(pub Rc<Open>);
 
 impl Global for FileOpener {}
 
-/// A file that a colleague gives, to open it.
+/// A file given in a message, to open it.
 pub fn file_card(path: SharedString, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let highlight = theme.accent;
@@ -30,6 +30,9 @@ pub fn file_card(path: SharedString, cx: &App) -> impl IntoElement + use<> {
         .rounded_md()
         .border_1()
         .border_color(theme.border)
+        // Also in the messages of the human, which have another color.
+        .bg(theme.background)
+        .text_color(theme.foreground)
         .cursor_pointer()
         .hover(move |style| style.bg(highlight))
         .on_click(move |_, window, cx| {

@@ -21,7 +21,7 @@ use protocol::{Action, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 pub use administration::Overview;
-pub use changes::{FileChange, Sent, change, join, name_of, read_text, send};
+pub use changes::{FileChange, Sent, attach, change, join, name_of, read_text, send};
 pub use connection::{Connect, Credentials, connect, forget, load, save};
 pub use explorer::{Explorer, View};
 #[cfg(test)]

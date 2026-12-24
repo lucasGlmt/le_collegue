@@ -9,7 +9,7 @@ use gpui::{App, AppContext, Task};
 use super::ask;
 
 /// Copies tried before giving up, when files have the same name.
-const MAX_COPIES: usize = 1000;
+pub(super) const MAX_COPIES: usize = 1000;
 
 /// Why a file can't be opened.
 #[derive(Debug)]
@@ -49,15 +49,8 @@ pub fn downloads() -> PathBuf {
 fn save(folder: &Path, name: &str, content: &[u8]) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     let name = safe(name);
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
-        _ => (name.as_str(), String::new()),
-    };
     for copy in 0..MAX_COPIES {
-        let path = folder.join(match copy {
-            0 => name.clone(),
-            _ => format!("{stem} ({copy}){extension}"),
-        });
+        let path = folder.join(numbered(&name, copy));
         match fs::File::create_new(&path) {
             Ok(mut file) => {
                 if let Err(error) = file.write_all(content) {
@@ -80,8 +73,19 @@ fn save(folder: &Path, name: &str, content: &[u8]) -> io::Result<PathBuf> {
     Err(ErrorKind::AlreadyExists.into())
 }
 
+/// The name of a copy of a file: the first one keeps its name.
+pub(super) fn numbered(name: &str, copy: usize) -> String {
+    match (copy, name.rsplit_once('.')) {
+        (0, _) => name.into(),
+        (_, Some((stem, extension))) if !stem.is_empty() => {
+            format!("{stem} ({copy}).{extension}")
+        }
+        _ => format!("{name} ({copy})"),
+    }
+}
+
 /// A name that all systems accept, and that stays in its folder.
-fn safe(name: &str) -> String {
+pub(super) fn safe(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| match c {

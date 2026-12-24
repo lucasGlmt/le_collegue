@@ -6,9 +6,10 @@ use std::sync::Arc;
 use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, SystemNotification, Window, div, px,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, ExternalPaths, FontWeight,
+    InputEvent, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, SystemNotification,
+    Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
@@ -543,6 +544,23 @@ fn show<S: Render + EventEmitter<Navigate>>(
     (screen.into(), navigation)
 }
 
+/// While the last thing used is the keyboard, nothing reacts to the mouse, and files dropped from
+/// another program are ignored: dragging them only counts as a move of the mouse if it is sent
+/// again.
+fn wake_mouse(window: &mut Window, cx: &mut App) {
+    if !window.last_input_was_keyboard() {
+        return;
+    }
+    window.defer(cx, |window, cx| {
+        let moved = MouseMoveEvent {
+            position: window.mouse_position(),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: window.modifiers(),
+        };
+        window.dispatch_event(moved.to_platform_input(), cx);
+    });
+}
+
 impl Render for AppView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font_size = cx.theme().font_size;
@@ -552,6 +570,7 @@ impl Render for AppView {
             .text_size(font_size)
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_drag_move::<ExternalPaths>(|_, window, cx| wake_mouse(window, cx))
             .child(self.sidebar(cx))
             .child(div().flex_1().min_w_0().h_full().child(self.screen.clone()))
     }
@@ -996,6 +1015,96 @@ mod tests {
         assert_eq!(content, demo.file("ventes/bilan.pdf").unwrap());
     }
 
+    /// Drops a file of this computer on what has this selector.
+    fn drop_on(cx: &mut VisualTestContext, selector: &'static str, file: &Path) {
+        let position = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position,
+            paths: gpui::ExternalPaths(std::iter::once(file.to_owned()).collect()),
+        });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn files_go_with_messages(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        cx.executor().allow_parking();
+        let name = format!("app-attached-{}.txt", std::process::id());
+        let given = std::env::temp_dir().join(&name);
+        std::fs::write(&given, "one").unwrap();
+        let said = || {
+            let id = demo.colleagues().unwrap()[1].conversation.id;
+            let entries = demo.journal(id, 0).unwrap().entries.into_iter().rev();
+            let mut said = entries.filter_map(|entry| match entry.event {
+                protocol::Event::HumanSaid { text, .. } => Some(text),
+                _ => None,
+            });
+            said.next().unwrap_or_default()
+        };
+        let block = |name: &str| format!("```file\npieces-jointes/{name}\n```");
+
+        // Anywhere in the conversation, the text field included. Once is enough.
+        drop_on(cx, "channel", &given);
+        drop_on(cx, "draft", &given);
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        assert!(cx.debug_bounds("attachment-1").is_none());
+        cx.simulate_input("Résume ce fichier");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(said(), format!("Résume ce fichier\n\n{}", block(&name)));
+        assert!(cx.debug_bounds("attachment-0").is_none());
+        let path = format!("pieces-jointes/{name}");
+        assert_eq!(demo.file(&path).unwrap(), b"one");
+
+        // Another one of the same name replaces nothing, and needs no text.
+        std::fs::write(&given, "two").unwrap();
+        drop_on(cx, "channel", &given);
+        click(cx, "send");
+        let copy = name.replace(".txt", " (1).txt");
+        assert_eq!(said(), block(&copy));
+        assert_eq!(demo.file(&path).unwrap(), b"one");
+
+        // Nothing is lost if a file can't be sent.
+        drop_on(cx, "channel", &given);
+        std::fs::remove_file(&given).unwrap();
+        cx.simulate_input("Et là ?");
+        click(cx, "send");
+        assert_eq!(said(), block(&copy));
+        click(cx, "detach-0");
+        assert!(cx.debug_bounds("attachment-0").is_none());
+        click(cx, "send");
+        assert_eq!(said(), "Et là ?");
+    }
+
+    /// The API refuses this message: its file is already there, and stays with it.
+    #[gpui::test]
+    fn files_of_refused_messages_are_kept(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        cx.executor().allow_parking();
+        let name = format!("app-refused-{}.txt", std::process::id());
+        let given = std::env::temp_dir().join(&name);
+        std::fs::write(&given, "one").unwrap();
+        drop_on(cx, "channel", &given);
+        // Much quicker than typing it.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("a".repeat(4_000)));
+        cx.simulate_keystrokes("secondary-v");
+        click(cx, "send");
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        assert_eq!(demo.folder("pieces-jointes").unwrap().entries.len(), 1);
+        std::fs::remove_file(&given).unwrap();
+        // The text alone would be accepted.
+        click(cx, "detach-0");
+        click(cx, "send");
+        let id = demo.colleagues().unwrap()[1].conversation.id;
+        let entries = demo.journal(id, 0).unwrap().entries;
+        assert!(entries.iter().any(|entry| {
+            matches!(&entry.event, protocol::Event::HumanSaid { text, .. } if *text == "a".repeat(4_000))
+        }));
+    }
+
     #[gpui::test]
     fn the_workspace_is_browsed(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
@@ -1048,15 +1157,7 @@ mod tests {
         let given = std::env::temp_dir().join(format!("app-given-{}.md", std::process::id()));
         std::fs::write(&given, "Blue").unwrap();
         cx.executor().allow_parking();
-        let drop_file = |cx: &mut VisualTestContext| {
-            let position = cx.debug_bounds("files").unwrap().center();
-            cx.simulate_event(gpui::FileDropEvent::Entered {
-                position,
-                paths: gpui::ExternalPaths(std::iter::once(given.clone()).collect()),
-            });
-            cx.simulate_event(gpui::FileDropEvent::Submit { position });
-            cx.run_until_parked();
-        };
+        let drop_file = |cx: &mut VisualTestContext| drop_on(cx, "files", &given);
         drop_file(cx);
         let folder = format!("{}/ressources", project.folder.unwrap());
         let names = || {

@@ -12,6 +12,8 @@ Demandez les choses simplement :
 
 Ce qu'il doit retenir, dites-le-lui aussi. Vous pouvez relire et corriger sa mémoire depuis son canal.
 
+Pour lui donner un fichier, déposez-le dans la conversation ou cliquez sur le trombone. Il est rangé dans `pieces-jointes/`, 20 Mo au maximum.
+
 ## Donner votre accord
 
 Un collègue vous demande avant d'envoyer un mail, de créer une mission, de remplacer un fichier qui n'est pas de lui ou de lire un site inconnu. Un point orange signale qu'il attend. Vous voyez exactement ce qu'il veut faire.

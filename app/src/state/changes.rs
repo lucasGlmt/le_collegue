@@ -9,6 +9,7 @@ use gpui::{App, AppContext, Task};
 use protocol::MAX_FILE;
 use uuid::Uuid;
 
+use super::files::{MAX_COPIES, numbered, safe};
 use super::{FileError, ask};
 
 /// A change of the workspace. Paths are relative to it.
@@ -129,14 +130,48 @@ pub fn send(
 }
 
 fn send_one(api: &dyn Api, file: &Path, path: &str, replace: bool) -> Result<(), FileError> {
+    let content = read(file)?;
+    api.save_file(path, &content, replace)
+        .map_err(FileError::Api)
+}
+
+fn read(file: &Path) -> Result<Vec<u8>, FileError> {
     // Before reading it.
     let size = fs::metadata(file).map_err(FileError::Disk)?.len();
     if size > MAX_FILE as u64 {
         return Err(FileError::Api(refused("file_too_big")));
     }
-    let content = fs::read(file).map_err(FileError::Disk)?;
-    api.save_file(path, &content, replace)
-        .map_err(FileError::Api)
+    fs::read(file).map_err(FileError::Disk)
+}
+
+/// Where the files given in messages are kept.
+const ATTACHMENTS: &str = "pieces-jointes";
+
+/// Sends a file of this computer that goes with a message. Returns its path in the workspace,
+/// where it never replaces another one.
+pub fn attach(api: &Arc<dyn Api>, file: PathBuf, cx: &App) -> Task<Result<String, FileError>> {
+    let api = Arc::clone(api);
+    cx.background_spawn(async move { attach_one(&*api, &file) })
+}
+
+fn attach_one(api: &dyn Api, file: &Path) -> Result<String, FileError> {
+    let content = read(file)?;
+    // It would end the block that holds the path in the message.
+    let name = safe(&name_of(file)).replace('`', "_");
+    for copy in 0..MAX_COPIES {
+        let path = join(ATTACHMENTS, &numbered(&name, copy));
+        match api.save_file(&path, &content, false) {
+            Ok(()) => return Ok(path),
+            Err(Error::Refused { code, .. }) if code == "file_exists" => {
+                // Given again.
+                if api.file(&path).is_ok_and(|known| known == content) {
+                    return Ok(path);
+                }
+            }
+            Err(error) => return Err(FileError::Api(error)),
+        }
+    }
+    Err(FileError::Api(refused("file_exists")))
 }
 
 /// The path of what has this name in a folder.

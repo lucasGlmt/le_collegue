@@ -1,7 +1,7 @@
 //! How the data is said to the human. Texts themselves are in `i18n`.
 
 use crate::i18n::tr;
-use crate::state::Change;
+use crate::state::{Change, FileError};
 use client::Error;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -318,6 +318,14 @@ pub fn report(report: &Report) -> String {
         Report::NeedsApproval { skill } => tr!("report-approval", skill = self::skill(skill)),
         Report::Completed { summary } => tr!("report-completed", summary = summary.as_str()),
         Report::OutOfBudget { until } => tr!("report-budget", time = time(*until)),
+    }
+}
+
+/// Why a file could not be read or sent.
+pub fn file_error(error: &FileError) -> String {
+    match error {
+        FileError::Api(error) => self::error(error),
+        FileError::Disk(error) => error.to_string(),
     }
 }
 
