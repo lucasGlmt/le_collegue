@@ -372,6 +372,14 @@ On peut y donner un plafond mensuel à un collègue, pour sa conversation et tou
 
 Les prix sont dans `llm/src/price.rs`. Pour un modèle qui n'y est pas, ou si un prix a changé, règle `LLM_INPUT_PRICE` et `LLM_OUTPUT_PRICE`. Sans prix, les demandes sont comptées mais pas leur coût, et les plafonds sont refusés.
 
+### Sauvegardes
+
+Le serveur copie sa base une fois par jour dans `backups/`, à côté d'elle (`.le_collegue/backups/api-2026-12-24.db`, ou `/data/backups/` dans le conteneur), et garde les 14 dernières copies. Il en fait aussi une avant chaque mise à jour qui change la base (`api.db.v14-….bak`) ; celles-là ne sont jamais supprimées.
+
+Pour revenir à une copie : arrête le serveur, supprime `api.db-wal` et `api.db-shm` s'ils existent, remplace `api.db` par la copie, puis redémarre. Ce qui a été fait depuis est perdu.
+
+Ces copies sont sur le même disque et ne contiennent pas les fichiers du workspace : copie aussi le dossier ailleurs de temps en temps. Elles contiennent les mêmes secrets que la base, comme les mots de passe des comptes.
+
 ## Conteneur
 
 L'image contient l'API. Elle est publiée sur `ghcr.io/lucasglmt/le_collegue` (voir Développement), à mettre à la place de `le-collegue` dans les commandes suivantes. Pour la construire toi-même :

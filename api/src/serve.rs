@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use engine::BoxError;
+use jiff::ZonedDateTime;
 use skills::files::Workspace;
 use skills::mail::Account as MailAccount;
 use skills::script::Scripts;
@@ -15,6 +16,9 @@ use tokio::net::TcpListener;
 
 use crate::{AgentFactory, Config, LlmFactory, Supervisor, router};
 
+/// How often to look whether the database must be copied: once a day, but sleeping for a whole
+/// day would skip some.
+const BACKUP_PAUSE: Duration = Duration::from_secs(60 * 60);
 /// How long to wait for agents when stopping. After that, a step may be lost.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -51,6 +55,8 @@ pub async fn serve(config: Config) -> Result<(), BoxError> {
         import_mail(&mut store, account)?;
     }
     let supervisor = Supervisor::start(store, factory)?;
+    // Ends with the program: a copy that is interrupted is made again.
+    tokio::spawn(back_up_every_day(config.database));
 
     tracing::info!("documentation: http://{}/docs", config.address);
     let app = axum::serve(
@@ -69,6 +75,22 @@ pub async fn serve(config: Config) -> Result<(), BoxError> {
     })
     .await?;
     Ok(())
+}
+
+/// Copies the database every day, as soon as the server runs. Failures are only logged.
+async fn back_up_every_day(database: PathBuf) {
+    loop {
+        let path = database.clone();
+        let day = ZonedDateTime::now().date().to_string();
+        let copied = tokio::task::spawn_blocking(move || store::back_up(&path, &day)).await;
+        match copied {
+            Ok(Ok(Some(copy))) => tracing::info!(copy = %copy.display(), "database backed up"),
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => tracing::error!(%error, "can't back up the database"),
+            Err(error) => tracing::error!(%error, "can't back up the database"),
+        }
+        tokio::time::sleep(BACKUP_PAUSE).await;
+    }
 }
 
 /// Turns the mail account of the environment, as in previous versions, into one of the
