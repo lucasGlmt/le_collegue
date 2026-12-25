@@ -12,15 +12,16 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Icon, Sizable, TitleBar, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit_assets::IconName;
-use protocol::Colleague;
 
 use crate::colleague_form::{ColleagueForm, Created};
-use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence};
+use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast_info};
 use crate::file_viewer::{FileViewer, save_and_open};
 use crate::i18n::{APP_NAME, tr};
 use crate::labels;
+use crate::mission_form::{self, MissionForm};
+use crate::palette::{Command, Palette, TogglePalette};
 use crate::route::{Navigate, Route};
 use crate::screens::{
     AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
@@ -45,6 +46,8 @@ pub struct AppView {
     notified: HashMap<SharedString, Route>,
     /// Those already opened, to keep what is being written there.
     channels: HashMap<Place, Entity<ChannelScreen>>,
+    /// The latest one, maybe closed.
+    palette: Option<Entity<Palette>>,
 }
 
 /// Emitted when the human wants to use another API.
@@ -89,6 +92,19 @@ impl AppView {
             });
         });
 
+        // Wherever the cursor is, unlike what the elements of this view listen to.
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        App::on_action(cx, move |_: &TogglePalette, cx| {
+            let this = this.clone();
+            // The window is busy with the key.
+            cx.defer(move |cx| {
+                // Fails if the human signed out.
+                let _ = handle.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.toggle_palette(window, cx))
+                });
+            });
+        });
+
         let general = cx.new(|cx| {
             let api = Arc::clone(&api);
             ChannelScreen::new(api, &live, missions.clone(), Place::General, window, cx)
@@ -106,6 +122,7 @@ impl AppView {
             seen: None,
             notified: HashMap::new(),
             channels: HashMap::from([(Place::General, general)]),
+            palette: None,
         }
     }
 
@@ -193,7 +210,7 @@ impl AppView {
                 let is_conversation = colleague.is_some_and(|it| it.conversation.id == id);
                 let (text, route) = match colleague {
                     Some(colleague) if is_conversation => {
-                        (state, Route::Channel(private(colleague)))
+                        (state, Route::Channel(Place::private(colleague)))
                     }
                     _ => {
                         let mission = labels::mission(&mission.objective);
@@ -233,6 +250,68 @@ impl AppView {
         if let Some(route) = self.notified.remove(tag) {
             self.navigate(route, window, cx);
         }
+    }
+
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.take()
+            && palette.read(cx).is_open()
+        {
+            palette.update(cx, |palette, cx| palette.close(window, cx));
+            return;
+        }
+        // Something else is being written there.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let palette = Palette::open(Arc::clone(&self.api), self.missions.clone(), window, cx);
+        cx.subscribe_in(&palette, window, |this, _, command, window, cx| {
+            this.run(command.clone(), window, cx);
+        })
+        .detach();
+        self.palette = Some(palette);
+    }
+
+    fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Go(route) => self.navigate(route, window, cx),
+            Command::Say(place, text) => {
+                // The human stays where they are. If this fails, the channel tells it and keeps
+                // the text.
+                let channel = self.channel(place, window, cx);
+                channel.update(cx, |channel, cx| channel.say(text, cx));
+                let sending = match place {
+                    Place::General => tr!("sending-general"),
+                    Place::Private { colleague, .. } => {
+                        let name = self.missions.read(cx).colleague_name(colleague);
+                        tr!("sending-to", name = labels::name(name))
+                    }
+                };
+                toast_info(sending, window, cx);
+            }
+            Command::AddMission => {
+                let form = MissionForm::open(self.missions.clone(), window, cx);
+                cx.subscribe_in(&form, window, |this, _, created, window, cx| {
+                    let mission_form::Created(mission) = created;
+                    this.navigate(Route::Mission(mission.id), window, cx);
+                })
+                .detach();
+            }
+            Command::AddColleague => self.add_colleague(window, cx),
+        }
+    }
+
+    /// The screen of a channel, which may not be the current one.
+    fn channel(
+        &mut self,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ChannelScreen> {
+        let (api, missions) = (Arc::clone(&self.api), self.missions.clone());
+        let screen = self.channels.entry(place).or_insert_with(|| {
+            cx.new(|cx| ChannelScreen::new(api, &self.live, missions, place, window, cx))
+        });
+        screen.clone()
     }
 
     fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -298,10 +377,7 @@ impl AppView {
                 show(screen, window, cx)
             }
             Route::Channel(place) => {
-                let screen = self.channels.entry(place).or_insert_with(|| {
-                    cx.new(|cx| ChannelScreen::new(api, live, missions, place, window, cx))
-                });
-                let screen = screen.clone();
+                let screen = self.channel(place, window, cx);
                 screen.update(cx, |screen, cx| screen.enter(window, cx));
                 show(screen, window, cx)
             }
@@ -330,7 +406,7 @@ impl AppView {
                     colleague.name.clone(),
                     Some(presence(&colleague.conversation, is_busy, cx).into_any_element()),
                     colleague.unread,
-                    Route::Channel(private(colleague)),
+                    Route::Channel(Place::private(colleague)),
                     cx,
                 )
             })
@@ -385,6 +461,18 @@ impl AppView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.sidebar_accent_foreground)
                                 .child(APP_NAME),
+                        )
+                        .child(
+                            Button::new("open-palette")
+                                .debug_selector(|| "open-palette".into())
+                                .ghost()
+                                .small()
+                                .mr_2()
+                                .icon(IconName::Search)
+                                .tooltip_with_action(tr!("palette"), &TogglePalette, None)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_palette(window, cx);
+                                })),
                         ),
                 ),
             )
@@ -436,7 +524,7 @@ impl AppView {
     fn add_colleague(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = ColleagueForm::open(self.missions.clone(), None, window, cx);
         cx.subscribe_in(&form, window, |this, _, Created(colleague), window, cx| {
-            this.navigate(Route::Channel(private(colleague)), window, cx);
+            this.navigate(Route::Channel(Place::private(colleague)), window, cx);
         })
         .detach();
     }
@@ -495,14 +583,6 @@ impl AppView {
     }
 }
 
-/// The channel of a colleague.
-fn private(colleague: &Colleague) -> Place {
-    Place::Private {
-        colleague: colleague.id,
-        conversation: colleague.conversation.id,
-    }
-}
-
 fn show<S: Render + EventEmitter<Navigate>>(
     screen: Entity<S>,
     window: &mut Window,
@@ -552,13 +632,14 @@ mod tests {
 
     use client::Demo;
     use gpui::{Modifiers, SystemNotificationResponse, TestAppContext, VisualTestContext};
-    use gpui_component::{Root, WindowExt};
+    use gpui_component::Root;
     use protocol::{Action, State};
 
     use super::*;
 
     fn open_app(cx: &mut TestAppContext) -> (Arc<Demo>, Entity<AppView>, &mut VisualTestContext) {
         cx.update(gpui_component::init);
+        cx.update(crate::palette::init);
         let demo = Arc::new(Demo::new());
         let api = Arc::clone(&demo);
         let live = cx.new(|_| Live::silent());
@@ -720,6 +801,85 @@ mod tests {
             demo.general().unwrap()[before].text,
             "/Refonte de la carte ou @"
         );
+    }
+
+    #[gpui::test]
+    fn colleagues_are_written_to_from_anywhere(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let press = |cx: &mut VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+        let write = |cx: &mut VisualTestContext, text: &str| {
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| cx.debug_bounds("palette").is_some();
+        let route = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.route);
+        // Nothing there has the cursor.
+        click(cx, "administration");
+        press(cx, crate::palette::SHORTCUT);
+        assert!(is_open(cx));
+        write(cx, "@ad");
+        press(cx, "enter");
+        // There is nothing to send yet.
+        press(cx, "enter");
+        assert!(is_open(cx));
+        write(cx, "check les résultats du T2 dans /bil");
+        press(cx, "tab");
+        press(cx, "tab");
+        assert!(is_open(cx));
+        press(cx, "enter");
+        assert!(!is_open(cx));
+        let ada = demo.colleagues().unwrap()[0].clone();
+        let journal = demo.journal(ada.conversation.id, 0).unwrap().entries;
+        let expected = protocol::Event::HumanSaid {
+            text: "check les résultats du T2 dans /Bilan des ventes T4".into(),
+            channel: protocol::Channel::Private,
+        };
+        assert_eq!(journal.last().unwrap().event, expected);
+        assert_eq!(route(cx), Route::Administration);
+
+        // Those who are named together all read it.
+        let before = demo.general().unwrap().len();
+        press(cx, crate::palette::SHORTCUT);
+        write(cx, "@Zoé vois avec @Ada ");
+        press(cx, "enter");
+        assert_eq!(demo.general().unwrap()[before].text, "@Zoé vois avec @Ada");
+    }
+
+    #[gpui::test]
+    fn the_palette_leads_everywhere(cx: &mut TestAppContext) {
+        let (_, view, cx) = open_app(cx);
+        let press = |cx: &mut VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| cx.debug_bounds("palette").is_some();
+        let route = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.route);
+        click(cx, "open-palette");
+        assert!(is_open(cx));
+        press(cx, crate::palette::SHORTCUT);
+        assert!(!is_open(cx));
+        press(cx, crate::palette::SHORTCUT);
+        press(cx, "escape");
+        assert!(!is_open(cx));
+
+        // After the general channel, Ada then Marcel.
+        press(cx, crate::palette::SHORTCUT);
+        press(cx, "down down enter");
+        assert!(matches!(route(cx), Route::Channel(Place::Private { .. })));
+        press(cx, crate::palette::SHORTCUT);
+        cx.simulate_input("general");
+        press(cx, "enter");
+        assert_eq!(route(cx), Route::Channel(Place::General));
+        press(cx, crate::palette::SHORTCUT);
+        cx.simulate_input("coll");
+        press(cx, "enter");
+        assert!(cx.debug_bounds("save-colleague").is_some());
+        // What is written there is not covered.
+        press(cx, crate::palette::SHORTCUT);
+        assert!(!is_open(cx));
     }
 
     #[gpui::test]
@@ -900,7 +1060,7 @@ mod tests {
         });
         cx.run_until_parked();
         let route = view.read_with(cx, |view, _| view.route);
-        assert_eq!(route, Route::Channel(private(&marcel)));
+        assert_eq!(route, Route::Channel(Place::private(&marcel)));
 
         let count = cx.shown_system_notifications().len();
         cx.update(|window, _| window.activate_window());
@@ -984,7 +1144,7 @@ mod tests {
         assert_eq!(leon.name, "Léon");
         assert_eq!(leon.instructions, "Sois bref\net poli");
         let route = view.read_with(cx, |view, _| view.route);
-        assert_eq!(route, Route::Channel(private(&leon)));
+        assert_eq!(route, Route::Channel(Place::private(&leon)));
 
         cx.simulate_input("Bienvenue");
         cx.simulate_keystrokes("enter");

@@ -595,3 +595,15 @@ provider = { $id ->
    *[other] { $id }
 }
 model-price = { $input } / { $output }
+
+## Command palette
+
+palette = Command palette
+palette-example = @Ada sum up /project, or the name of a page
+palette-help = @ colleague · / project · ↑ ↓ choose · Enter confirm · Esc close
+palette-incomplete = Write your message after @Name.
+palette-nothing = Nothing has this name. To write to a colleague, start with @.
+send-to = Send to { $name }
+send-general = Send in General
+sending-to = Sending to { $name }…
+sending-general = Sending in General…

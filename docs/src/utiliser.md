@@ -14,6 +14,8 @@ Ce qu'il doit retenir, dites-le-lui aussi. Vous pouvez relire et corriger sa mé
 
 Pour lui donner un fichier, déposez-le dans la conversation ou cliquez sur le trombone. Il est rangé dans `pieces-jointes/`, 20 Mo au maximum.
 
+**Plus vite, au clavier** : `Cmd+P` (`Ctrl+P` sur Windows et Linux) ouvre la palette de commandes, où que vous soyez. « @Ada vérifie les chiffres de /Bilan des ventes » part dans le canal privé d'Ada sans changer d'écran. Si vous nommez plusieurs collègues, le message va dans « Général ». La palette ouvre aussi un canal, une page ou une mission par son nom.
+
 ## Donner votre accord
 
 Un collègue vous demande avant d'envoyer un mail, de créer une mission, de remplacer un fichier qui n'est pas de lui ou de lire un site inconnu. Un point orange signale qu'il attend. Vous voyez exactement ce qu'il veut faire.

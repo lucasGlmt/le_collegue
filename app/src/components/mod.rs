@@ -46,5 +46,5 @@ pub use sprint::{Pace, sprint};
 pub use status_tag::status_tag;
 pub use suggestions::{Reference, Typing, suggestions};
 pub use timeline::timeline;
-pub use toast::{toast, toast_error, toast_warning};
+pub use toast::{toast, toast_error, toast_info, toast_warning};
 pub use top_bar::{TOP_BAR_HEIGHT, top_bar};
