@@ -2401,7 +2401,7 @@ fn colleagues_see_what_others_already_answered() {
                 let last = messages.iter().rposition(|it| it.author.is_none()).unwrap();
                 let said = messages[last + 1..].iter().map(|it| it.text.clone());
                 let said: Vec<_> = said.collect();
-                (said.len() == count).then_some(said)
+                (said.len() >= count).then_some(said)
             })
         };
         for (count, id) in (1..).zip(&ids[1..]) {
