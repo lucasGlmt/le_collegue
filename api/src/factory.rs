@@ -10,6 +10,7 @@ use skills::web::Web;
 use protocol::{Model, Price, Setup};
 use store::Expense;
 
+use crate::metrics::Measured;
 use crate::{AgentFactory, Meter};
 
 /// The agents run in production: their brain is an LLM, by default the one
@@ -55,8 +56,9 @@ impl AgentFactory for LlmFactory {
                 .ok_or_else(|| format!("no model is {id:?}"))?,
             None => &self.llm,
         };
+        let measured = Measured::new(llm.connect()?, llm);
         let llm::Settings { model, price, .. } = llm.clone();
-        let brain = LlmBrain::new(llm.connect()?).with_meter(move |usage| {
+        let brain = LlmBrain::new(measured).with_meter(move |usage| {
             meter(Expense {
                 model: model.clone(),
                 input: usage.input + usage.cache_writes,

@@ -11,6 +11,7 @@ futures-util = { version = "0.3.34", default-features = false }
 jiff = { version = "1.1.1", features = ["serde"] }
 llm = { version = "0.1.0", path = "../llm" }
 plugins = { version = "0.1.0", path = "../plugins" }
+prometheus = { version = "0.14.0", default-features = false }
 protocol = { version = "0.1.0", path = "../protocol", features = ["openapi"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -26,6 +27,10 @@ utoipa = { version = "6.0.0", features = ["uuid"] }
 utoipa-axum = "0.3.0"
 utoipa-swagger-ui = { version = "10.0.2", features = ["axum", "vendored"] }
 uuid = { version = "1.30.0", features = ["serde"] }
+
+# Tells the memory and the processor time of the server.
+[target.'cfg(target_os = "linux")'.dependencies]
+prometheus = { version = "0.14.0", default-features = false, features = ["process"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
