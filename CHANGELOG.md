@@ -1,6 +1,21 @@
 # Versions
 
 
+## 1.1.0-rc.1 (2026-12-25)
+
+### Nouveautés
+
+- Tell when a new version is available
+- Gather all requests in one page
+- Follow repositories of GitHub, and write there once approved
+- Let colleagues look at images
+
+### Corrections
+
+- Stay in a project that is renamed
+- Have colleagues see what others already answered in the general channel
+
+
 ## 1.0.0 (2026-12-25)
 
 ### Nouveautés
