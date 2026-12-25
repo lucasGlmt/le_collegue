@@ -665,8 +665,14 @@ impl Supervisor {
     ///
     /// [`SupervisorError::Store`].
     pub fn missions(&self) -> Result<Vec<MissionView>, SupervisorError> {
-        let mut missions = self.store().missions()?;
-        missions.retain(|overview| !overview.mission.is_conversation());
+        let mut missions = self.all_missions()?;
+        missions.retain(|view| !view.overview.mission.is_conversation());
+        Ok(missions)
+    }
+
+    /// With the conversations.
+    pub(crate) fn all_missions(&self) -> Result<Vec<MissionView>, SupervisorError> {
+        let missions = self.store().missions()?;
         Ok(missions.into_iter().map(|m| self.view(m)).collect())
     }
 

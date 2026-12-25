@@ -10,6 +10,7 @@ mod extract;
 mod files;
 mod general;
 mod health;
+mod metrics;
 mod missions;
 mod models;
 mod plugins;
@@ -36,6 +37,7 @@ use utoipa_axum::routes;
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::Supervisor;
+use crate::metrics::measure_http;
 use error::ApiError;
 
 /// State shared by all handlers.
@@ -97,9 +99,16 @@ fn private_routes() -> OpenApiRouter<Shared> {
         .nest("/v1/workspace", workspace::router())
 }
 
+/// The route of Prometheus. It needs the token, but can be reached through any name, such as
+/// the one of a container: without the token, a website that tricks a browser learns nothing.
+fn metrics_routes() -> OpenApiRouter<Shared> {
+    OpenApiRouter::new().routes(routes!(metrics::metrics))
+}
+
 /// The OpenAPI description of the API.
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    public_routes().merge(private_routes()).into_openapi()
+    let routes = public_routes().merge(private_routes());
+    routes.merge(metrics_routes()).into_openapi()
 }
 
 /// The whole API, for clients knowing the token, reached through a local name or
@@ -107,20 +116,24 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 /// `/docs`, and its OpenAPI description at `/openapi.json`.
 pub fn router(supervisor: Arc<Supervisor>, token: Secret, host: Option<String>) -> Router {
     let authenticated = middleware::from_fn_with_state(Arc::new(token), authenticated);
-    let (router, openapi) = public_routes()
-        .merge(private_routes().layer(authenticated))
+    let (metrics, _) = metrics_routes()
+        .layer(authenticated.clone())
         .split_for_parts();
+    let router = public_routes().merge(private_routes().layer(authenticated));
+    let (router, _) = router.split_for_parts();
 
     router
-        .with_state(supervisor)
-        .merge(SwaggerUi::new("/docs").url("/openapi.json", openapi))
+        .with_state(Arc::clone(&supervisor))
+        .merge(SwaggerUi::new("/docs").url("/openapi.json", openapi()))
         .fallback(async || ApiError::not_found("this route does not exist"))
         .method_not_allowed_fallback(async || ApiError::method_not_allowed())
         .layer(middleware::from_fn_with_state(
             host.map(Arc::from),
             only_known_hosts,
         ))
+        .merge(metrics.with_state(supervisor))
         .layer(middleware::map_response(protected))
+        .layer(middleware::from_fn(measure_http))
         .layer(TraceLayer::new_for_http())
 }
 
