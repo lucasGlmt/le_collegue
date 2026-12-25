@@ -1181,6 +1181,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn same_actions_are_told_on_demand(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(2000.0)));
+        click(cx, "channel-2");
+        assert!(cx.debug_bounds("reason-2-0").is_none());
+        click(cx, "failure-2");
+        // A line for each page.
+        let height = cx.debug_bounds("reason-2-0").unwrap().size.height;
+        assert!(height > gpui::px(50.0), "{height}");
+        click(cx, "failure-2");
+        assert!(cx.debug_bounds("reason-2-0").is_none());
+    }
+
+    #[gpui::test]
     fn the_model_changes_at_any_time(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
         let ada = || demo.colleagues().unwrap()[0].clone();
@@ -1624,7 +1638,7 @@ mod tests {
     fn a_mission_is_opened_from_what_it_reports(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         click(cx, "channel-2");
-        click(cx, "report-2");
+        click(cx, "report-3");
         let zoe = demo.colleagues().unwrap()[2].id;
         let missions = demo.missions().unwrap();
         let mission = missions

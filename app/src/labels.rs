@@ -7,7 +7,7 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Event, Mission, MissionStatus, Note, PluginStatus,
+    Action, Administration, Author, Entry, Event, Mission, MissionStatus, Note, PluginStatus,
     ProjectAction, PromiseChange, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
@@ -270,6 +270,19 @@ pub fn activity(event: &Event) -> String {
     }
 }
 
+/// On what a skill was used each time, one per line.
+pub fn targets(entries: &[Entry]) -> String {
+    let targets = entries.iter().filter_map(|entry| match &entry.event {
+        Event::SkillSucceeded { input, .. } => {
+            let lines = input.lines().map(str::trim).filter(|line| !line.is_empty());
+            Some(cut(&lines.collect::<Vec<_>>().join(" · "), 160))
+        }
+        _ => None,
+    });
+    let targets: Vec<_> = targets.filter(|target| !target.is_empty()).collect();
+    targets.join("\n")
+}
+
 /// Those that are not known here keep their name.
 fn skill(name: &str) -> String {
     let (name, account) = of_account(name);
@@ -307,11 +320,14 @@ pub fn mission(objective: &str) -> String {
 }
 
 fn shortened(objective: &str) -> String {
-    const MAX: usize = 50;
-    let line = objective.lines().next().unwrap_or_default();
-    match line.char_indices().nth(MAX) {
-        Some((end, _)) => format!("{}…", line[..end].trim_end()),
-        None => line.into(),
+    cut(objective.lines().next().unwrap_or_default(), 50)
+}
+
+/// The start of a text that has more than `max` characters.
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.into(),
     }
 }
 

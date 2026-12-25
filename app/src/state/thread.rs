@@ -90,8 +90,8 @@ pub enum Line {
         mission: Option<(Uuid, String)>,
         sprint: Sprint,
     },
-    /// Something else that the agent did.
-    Activity(Entry),
+    /// Something else that the agent did, or the same thing several times in a row.
+    Activity(Vec<Entry>),
 }
 
 /// A message of the human, until it is seen in the channel.
@@ -622,9 +622,25 @@ fn private_lines(entries: &[Entry], colleague: Uuid) -> Vec<Line> {
                 continue;
             }
         }
+        if let Some(Line::Activity(known)) = lines.last_mut()
+            && known.last().is_some_and(|last| is_same(last, entry))
+        {
+            known.push(entry.clone());
+            continue;
+        }
         lines.push(new);
     }
     lines
+}
+
+/// Whether an agent did the same thing twice. Failures stay apart, each with its reason.
+fn is_same(a: &Entry, b: &Entry) -> bool {
+    match (&a.event, &b.event) {
+        (Event::SkillSucceeded { skill, .. }, Event::SkillSucceeded { skill: other, .. }) => {
+            skill == other
+        }
+        _ => false,
+    }
 }
 
 /// What the private channel shows of an entry. The journal has the rest.
@@ -701,7 +717,7 @@ fn line(entry: &Entry, colleague: Uuid) -> Option<Line> {
         | Event::Assigned { .. }
         | Event::Unassigned
         | Event::Redefined { .. }
-        | Event::Completed { .. } => Some(Line::Activity(entry.clone())),
+        | Event::Completed { .. } => Some(Line::Activity(vec![entry.clone()])),
     }
 }
 
@@ -946,6 +962,59 @@ mod tests {
             .collect();
         // What it does meanwhile is hidden, but not before nor after.
         assert_eq!(shown, ["-", "2/2", "1/1", "0/1", "-", "0/1"]);
+    }
+
+    #[test]
+    fn same_actions_in_a_row_are_a_single_line() {
+        let used = |skill: &str, input: &str| Event::SkillSucceeded {
+            skill: skill.into(),
+            input: input.into(),
+            output: String::new(),
+        };
+        let failed = || Event::SkillFailed {
+            skill: "read_web_page".into(),
+            input: "3500".into(),
+            error: "invalid".into(),
+        };
+        let said = Event::AgentSaid {
+            text: "Hi".into(),
+            channel: Channel::Private,
+        };
+        let page = |start: &str| used("read_web_page", &format!("https://a.fr\n{start}"));
+        let events = [
+            page(""),
+            page("3500"),
+            Event::Idled,
+            page("7000"),
+            failed(),
+            failed(),
+            page(""),
+            used("read_file", "a.txt"),
+            page(""),
+            said,
+            page(""),
+        ];
+        let entry = |(position, event)| Entry {
+            position,
+            at: Timestamp::UNIX_EPOCH,
+            event,
+        };
+        let entries: Vec<_> = events.into_iter().enumerate().map(entry).collect();
+        let counts = |entries: &[Entry]| {
+            let lines = private_lines(entries, Uuid::nil()).into_iter();
+            let counts = lines.map(|line| match line {
+                Line::Activity(entries) => entries.len(),
+                _ => 0,
+            });
+            counts.collect::<Vec<_>>()
+        };
+        assert_eq!(counts(&entries), [3, 1, 1, 1, 1, 1, 0, 1]);
+        // The older ones come later.
+        assert_eq!(counts(&entries[1..]), [2, 1, 1, 1, 1, 1, 0, 1]);
+        assert_eq!(
+            crate::labels::targets(&entries[..4]),
+            "https://a.fr\nhttps://a.fr · 3500\nhttps://a.fr · 7000"
+        );
     }
 
     #[test]

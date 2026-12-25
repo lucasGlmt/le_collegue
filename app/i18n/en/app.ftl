@@ -339,6 +339,7 @@ skill = { $name ->
    *[other] { $name }
 }
 with-account = { $text } ({ $account })
+activity-times = { $activity } (x { $count })
 event-skill-succeeded = { $skill }: succeeded
 event-skill-failed = { $skill }: failed
 event-approval-requested = { $skill }: approval requested

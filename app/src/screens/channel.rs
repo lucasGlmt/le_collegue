@@ -285,7 +285,7 @@ impl ChannelScreen {
         cx.notify();
     }
 
-    /// Shows or hides why something failed.
+    /// Shows or hides the details of what a colleague did.
     fn unfold(&mut self, index: usize, position: usize, cx: &mut Context<Self>) {
         if !self.unfolded.remove(&position) {
             self.unfolded.insert(position);
@@ -864,19 +864,29 @@ impl ChannelScreen {
                 };
                 message(said, cx).into_any_element()
             }
-            Line::Activity(entry) => self.activity(index, entry, this, cx),
+            Line::Activity(entries) => self.activity(index, entries, this, cx),
         }
     }
 
-    /// What a colleague did, and why it failed once the human clicks on it.
+    /// What a colleague did. A click tells why it failed, or on what it did the same thing
+    /// several times.
     fn activity(
         &self,
         index: usize,
-        entry: &Entry,
+        entries: &[Entry],
         this: &WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
+        let (Some(first), Some(entry)) = (entries.first(), entries.last()) else {
+            return div().into_any_element();
+        };
         let theme = cx.theme();
+        let mut done = labels::activity(&entry.event);
+        let mut targets = String::new();
+        if entries.len() > 1 {
+            done = tr!("activity-times", activity = done, count = entries.len());
+            targets = labels::targets(entries);
+        }
         let line = h_flex()
             .gap_3()
             .text_xs()
@@ -889,18 +899,19 @@ impl ChannelScreen {
                     .justify_center()
                     .child(div().size(px(5.0)).rounded_full().bg(theme.input)),
             )
-            .child(labels::activity(&entry.event))
+            .child(done)
             .child(labels::hour(entry.at));
         let mut details = match entry.event {
             Event::SkillFailed { .. } | Event::BrainFailed { .. } => labels::event(&entry.event).1,
-            _ => Vec::new(),
+            _ => vec![targets.as_str()],
         };
         details.retain(|text| !text.trim().is_empty());
         if details.is_empty() {
             return line.into_any_element();
         }
 
-        let position = entry.position;
+        // The last one changes while the agent goes on.
+        let position = first.position;
         let is_unfolded = self.unfolded.contains(&position);
         let icon = match is_unfolded {
             true => IconName::ChevronDown,
@@ -1330,7 +1341,7 @@ fn day(line: &Line) -> Date {
     let at = match line {
         Line::Message { at, .. } => at.unwrap_or_else(Timestamp::now),
         Line::Report { at, .. } | Line::Sprint { at, .. } => *at,
-        Line::Activity(entry) => entry.at,
+        Line::Activity(entries) => entries.last().map_or_else(Timestamp::now, |last| last.at),
     };
     at.to_zoned_datetime(TimeZone::system()).date()
 }

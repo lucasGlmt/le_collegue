@@ -155,6 +155,14 @@ impl Demo {
 
         let conversation = &mut world.members[2].conversation;
         conversation.hear("Récupère les actualités", Channel::Private);
+        let blog = "https://blog.rust-lang.org";
+        for page in [
+            blog.to_owned(),
+            format!("{blog}\n3500"),
+            format!("{blog}/releases"),
+        ] {
+            conversation.log(succeeded("read_web_page", &page, "Rust 1.96"));
+        }
 
         let conversation = &mut world.members[1].conversation;
         conversation.hear("Tu as fini le bilan des ventes ?", Channel::Private);
