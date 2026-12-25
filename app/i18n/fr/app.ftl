@@ -179,6 +179,7 @@ write = Écrire un message
 write-help = Entrée pour envoyer, Maj + Entrée pour aller à la ligne
 send = Envoyer
 attach = Joindre des fichiers
+pasted-image = Capture { $time }
 detach = Retirer
 actions = Actions
 configure = Configurer

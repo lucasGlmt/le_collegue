@@ -19,7 +19,7 @@ gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 i18n-embed = { version = "0.16.0", features = ["fluent-system", "rust-embed"] }
 i18n-embed-fl = "0.10.1"
 # The one of gpui.
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "png", "pnm", "tiff", "webp"] }
 jiff = "1.1.1"
 protocol = { path = "../protocol" }
 serde_json = "1.0.157"

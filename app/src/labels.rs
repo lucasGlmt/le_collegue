@@ -601,6 +601,11 @@ fn formatted(at: Timestamp, format: &str) -> String {
     jiff::fmt::strtime::format(format, &at).unwrap_or_else(|_| at.to_string())
 }
 
+/// To name a file.
+pub fn file_time(at: Timestamp) -> String {
+    formatted(at, "%Y-%m-%d %H.%M.%S")
+}
+
 /// When a colleague makes its daily round.
 pub fn round(time: Option<Time>) -> String {
     match time {

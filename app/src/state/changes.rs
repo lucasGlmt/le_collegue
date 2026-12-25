@@ -1,11 +1,12 @@
 //! What the human changes in the workspace.
 
 use std::fs;
+use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use client::{Api, Error};
-use gpui::{App, AppContext, Task};
+use gpui::{App, AppContext, Image, ImageFormat, Task};
 use protocol::MAX_FILE;
 use uuid::Uuid;
 
@@ -159,20 +160,60 @@ fn read(file: &Path) -> Result<Vec<u8>, FileError> {
 /// Where the files given in messages are kept.
 const ATTACHMENTS: &str = "pieces-jointes";
 
-/// Sends a file of this computer that goes with a message. Returns its path in the workspace,
-/// where it never replaces another one.
-pub fn attach(api: &Arc<dyn Api>, file: PathBuf, cx: &App) -> Task<Result<String, FileError>> {
-    let api = Arc::clone(api);
-    cx.background_spawn(async move { attach_one(&*api, &file) })
+/// What goes with a message.
+#[derive(Debug, Clone)]
+pub enum Attached {
+    /// A file of this computer.
+    File(PathBuf),
+    /// An image that was copied, with its name.
+    Image(String, Arc<Image>),
 }
 
-fn attach_one(api: &dyn Api, file: &Path) -> Result<String, FileError> {
-    let content = read(file)?;
+/// Copied images have none. Those that colleagues can't look at will become PNG ones.
+pub fn image_extension(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Svg => "svg",
+        _ => "png",
+    }
+}
+
+/// The content of an image, as its [extension](image_extension) says.
+fn converted(image: &Image) -> Result<Vec<u8>, FileError> {
+    if matches!(
+        image.format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Svg
+    ) {
+        return Ok(image.bytes.clone());
+    }
+    let mut png = Cursor::new(Vec::new());
+    image::load_from_memory(&image.bytes)
+        .and_then(|image| image.write_to(&mut png, image::ImageFormat::Png))
+        .map_err(|error| FileError::Disk(io::Error::other(error)))?;
+    Ok(png.into_inner())
+}
+
+/// Sends what goes with a message. Returns its path in the workspace, where it never replaces
+/// another file.
+pub fn attach(api: &Arc<dyn Api>, it: Attached, cx: &App) -> Task<Result<String, FileError>> {
+    let api = Arc::clone(api);
+    cx.background_spawn(async move {
+        match it {
+            Attached::File(file) => attach_one(&*api, &name_of(&file), &read(&file)?),
+            Attached::Image(name, image) => attach_one(&*api, &name, &converted(&image)?),
+        }
+    })
+}
+
+fn attach_one(api: &dyn Api, name: &str, content: &[u8]) -> Result<String, FileError> {
+    if content.len() > MAX_FILE {
+        return Err(FileError::Api(refused("file_too_big")));
+    }
     // It would end the block that holds the path in the message.
-    let name = safe(&name_of(file)).replace('`', "_");
+    let name = safe(name).replace('`', "_");
     for copy in 0..MAX_COPIES {
         let path = join(ATTACHMENTS, &numbered(&name, copy));
-        match api.save_file(&path, &content, false) {
+        match api.save_file(&path, content, false) {
             Ok(()) => return Ok(path),
             Err(Error::Refused { code, .. }) if code == "file_exists" => {
                 // Given again.

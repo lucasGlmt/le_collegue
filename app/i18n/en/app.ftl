@@ -176,6 +176,7 @@ write = Write a message
 write-help = Enter to send, Shift + Enter for a new line
 send = Send
 attach = Attach files
+pasted-image = Screenshot { $time }
 detach = Remove
 actions = Actions
 configure = Configure

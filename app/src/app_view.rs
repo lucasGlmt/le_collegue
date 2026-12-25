@@ -1340,6 +1340,80 @@ mod tests {
         assert_eq!(said(), "Et là ?");
     }
 
+    #[gpui::test]
+    fn copied_images_and_files_go_with_messages(cx: &mut TestAppContext) {
+        use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat};
+
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        cx.executor().allow_parking();
+        let encoded = |format| {
+            let mut content = std::io::Cursor::new(Vec::new());
+            let image = image::RgbImage::from_pixel(2, 3, image::Rgb([255, 0, 0]));
+            image.write_to(&mut content, format).unwrap();
+            content.into_inner()
+        };
+        let paste = |cx: &mut VisualTestContext, entries: Vec<ClipboardEntry>| {
+            cx.write_to_clipboard(ClipboardItem { entries });
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-v"
+            });
+            cx.run_until_parked();
+        };
+        let sent = || {
+            let files = demo.folder("pieces-jointes").unwrap().entries;
+            let is_ours = |name: &String| name.starts_with("Screenshot ");
+            let names = files.into_iter().map(|it| it.name).filter(is_ours);
+            names.collect::<Vec<_>>()
+        };
+        click(cx, "draft");
+
+        // Once is enough, and what comes with a text is that text.
+        let tiff = encoded(image::ImageFormat::Tiff);
+        let copied = Image::from_bytes(ImageFormat::Tiff, tiff);
+        paste(cx, vec![ClipboardEntry::Image(copied.clone())]);
+        paste(cx, vec![ClipboardEntry::Image(copied.clone())]);
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        assert!(cx.debug_bounds("attachment-1").is_none());
+        let text = ClipboardEntry::String(ClipboardString::new("Look".into()));
+        paste(cx, vec![ClipboardEntry::Image(copied), text]);
+        assert!(cx.debug_bounds("attachment-1").is_none());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let [name] = sent().try_into().unwrap();
+        assert!(name.ends_with(".png"), "{name}");
+        let content = demo.file(&format!("pieces-jointes/{name}")).unwrap();
+        let image = image::load_from_memory(&content).unwrap();
+        assert_eq!((image.width(), image.height()), (2, 3));
+
+        // Something else than an image is refused, and stays there.
+        let broken = Image::from_bytes(ImageFormat::Webp, b"nothing".to_vec());
+        paste(cx, vec![ClipboardEntry::Image(broken)]);
+        click(cx, "send");
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        assert_eq!(sent().len(), 1);
+        click(cx, "detach-0");
+
+        // The system also gives the path as a text.
+        let given = std::env::temp_dir().join(format!("app-pasted-{}.txt", std::process::id()));
+        std::fs::write(&given, "one").unwrap();
+        let files = gpui::ExternalPaths(std::iter::once(given.clone()).collect());
+        let path = ClipboardString::new(given.to_string_lossy().into_owned());
+        paste(
+            cx,
+            vec![
+                ClipboardEntry::ExternalPaths(files),
+                ClipboardEntry::String(path),
+            ],
+        );
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        click(cx, "send");
+        std::fs::remove_file(&given).unwrap();
+        assert!(cx.debug_bounds("attachment-0").is_none());
+    }
+
     /// The API refuses this message: its file is already there, and stays with it.
     #[gpui::test]
     fn files_of_refused_messages_are_kept(cx: &mut TestAppContext) {

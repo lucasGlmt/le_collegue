@@ -12,7 +12,7 @@ Demandez les choses simplement :
 
 Ce qu'il doit retenir, dites-le-lui aussi. Vous pouvez relire et corriger sa mémoire depuis son canal.
 
-Pour lui donner un fichier, déposez-le dans la conversation ou cliquez sur le trombone. Il est rangé dans `pieces-jointes/`, 20 Mo au maximum.
+Pour lui donner un fichier, déposez-le dans la conversation, collez-le dans votre message ou cliquez sur le trombone. Une capture d'écran copiée se colle aussi. Il est rangé dans `pieces-jointes/`, 20 Mo au maximum.
 
 **Plus vite, au clavier** : `Cmd+P` (`Ctrl+P` sur Windows et Linux) ouvre la palette de commandes, où que vous soyez. « @Ada vérifie les chiffres de /Bilan des ventes » part dans le canal privé d'Ada sans changer d'écran. Si vous nommez plusieurs collègues, le message va dans « Général ». La palette ouvre aussi un canal, une page ou une mission par son nom.
 

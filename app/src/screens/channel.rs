@@ -8,10 +8,10 @@ use chart::Part;
 use client::Api;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyElement, App, AppContext, BoxShadow, Context, Entity, EventEmitter, ExternalPaths,
-    Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment, ParentElement,
-    PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, StyleRefinement,
-    Styled, WeakEntity, Window, div, point, px,
+    Anchor, AnyElement, App, AppContext, BoxShadow, ClipboardEntry, ClipboardItem, Context, Entity,
+    EventEmitter, ExternalPaths, Focusable, FontWeight, Image, InteractiveElement, IntoElement,
+    ListAlignment, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div, point, px,
 };
 use gpui_base::motion::{Interpolate, Transition, transition};
 use gpui_component::button::{Button, ButtonVariants};
@@ -38,7 +38,8 @@ use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
 use crate::route::{Navigate, Route};
 use crate::state::{
-    Line, Live, Missions, Notice, Place, Projects, Thread, Unsent, attach, is_waiting, name_of,
+    Attached, Line, Live, Missions, Notice, Place, Projects, Thread, Unsent, attach,
+    image_extension, is_waiting, name_of,
 };
 use crate::{labels, site, theme as colors};
 
@@ -53,6 +54,8 @@ const FOCUS: Duration = Duration::from_millis(180);
 enum Attachment {
     /// On this computer.
     Chosen(PathBuf),
+    /// Copied from another app, with the name that it gets.
+    Pasted(String, Arc<Image>),
     /// Already in the workspace.
     Sent(String),
 }
@@ -61,6 +64,7 @@ impl Attachment {
     fn name(&self) -> String {
         match self {
             Self::Chosen(file) => name_of(file),
+            Self::Pasted(name, _) => name.clone(),
             Self::Sent(path) => chart::file_name(path).to_owned(),
         }
     }
@@ -407,6 +411,42 @@ impl ChannelScreen {
         cx.notify();
     }
 
+    /// Adds the files or the image that were copied. Returns `false` if there are none, for
+    /// the text to be written instead.
+    fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let files = item.entries().iter().filter_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
+            _ => None,
+        });
+        let files: Vec<_> = files.flatten().collect();
+        if !files.is_empty() {
+            self.add_attachments(files, cx);
+            return true;
+        }
+        // Spreadsheets and web pages also give their text as an image.
+        if item.text().is_some_and(|text| !text.trim().is_empty()) {
+            return false;
+        }
+        let image = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) if !image.bytes.is_empty() => Some(image),
+            _ => None,
+        });
+        let Some(image) = image else {
+            return false;
+        };
+        let is_known =
+            |it: &Attachment| matches!(it, Attachment::Pasted(_, it) if it.bytes == image.bytes);
+        if !self.is_attaching && !self.attachments.iter().any(is_known) {
+            let time = labels::file_time(Timestamp::now());
+            let extension = image_extension(image.format);
+            let name = format!("{}.{extension}", tr!("pasted-image", time = time));
+            let image = Arc::new(image.clone());
+            self.attachments.push(Attachment::Pasted(name, image));
+            cx.notify();
+        }
+        true
+    }
+
     fn choose_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -435,11 +475,13 @@ impl ChannelScreen {
         cx.spawn_in(window, async move |this, cx| {
             let mut failures = Vec::new();
             for (index, attachment) in attachments.into_iter().enumerate() {
-                let Attachment::Chosen(file) = attachment else {
-                    continue;
+                let name = attachment.name();
+                let attached = match attachment {
+                    Attachment::Chosen(file) => Attached::File(file),
+                    Attachment::Pasted(name, image) => Attached::Image(name, image),
+                    Attachment::Sent(_) => continue,
                 };
-                let name = name_of(&file);
-                let Ok(sending) = cx.update(|_, cx| attach(&api, file, cx)) else {
+                let Ok(sending) = cx.update(|_, cx| attach(&api, attached, cx)) else {
                     return;
                 };
                 match sending.await {
@@ -1113,6 +1155,13 @@ impl ChannelScreen {
                                     .min_w_0()
                                     .child(
                                         Textarea::new(&self.draft)
+                                            .on_paste({
+                                                let this = cx.weak_entity();
+                                                move |item, _, cx| {
+                                                    this.update(cx, |this, cx| this.paste(item, cx))
+                                                        .unwrap_or(false)
+                                                }
+                                            })
                                             .appearance(false)
                                             .disabled(self.is_attaching),
                                     ),
