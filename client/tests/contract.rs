@@ -778,7 +778,44 @@ fn connection_is_checked() {
         let check = |token| Http::new(address, token).unwrap().check();
         assert_eq!(check(TOKEN), Ok(()));
         assert_eq!(check("wrong"), Err(Error::Unauthorized));
+        let api = Http::new(address, TOKEN).unwrap();
+        assert_eq!(api.version().as_deref(), Ok(client::VERSION));
     });
+}
+
+/// The next request gets this answer.
+fn answer(status: &str, body: &str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let length = body.len();
+    let answer =
+        format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        stream.write_all(answer.as_bytes()).unwrap();
+    });
+    address
+}
+
+#[test]
+fn servers_of_other_versions_are_told_apart() {
+    let check = |address: String| Http::new(&address, TOKEN).unwrap().check();
+    let incompatible = |server: &str, is_older| {
+        Err(Error::Incompatible {
+            server: server.into(),
+            is_older,
+        })
+    };
+    let newer = answer("200 OK", r#"{ "version": "999.0.0", "later": true }"#);
+    assert_eq!(check(newer), incompatible("999.0.0", false));
+    // Before versions were told.
+    let missing = r#"{ "code": "not_found", "message": "this route does not exist" }"#;
+    let older = answer("404 Not Found", missing);
+    assert_eq!(check(older), incompatible("", true));
+    let another = answer("404 Not Found", "<html>");
+    assert!(matches!(check(another), Err(Error::InvalidResponse(_))));
 }
 
 #[test]

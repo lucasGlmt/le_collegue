@@ -610,3 +610,11 @@ send-to = Envoyer à { $name }
 send-general = Envoyer dans Général
 sending-to = Envoi à { $name }…
 sending-general = Envoi dans Général…
+
+## Versions
+
+setup-app-version = Version de l'app
+server-outdated = Le serveur (version { $server }) est plus ancien que l'app ({ $app }). Mettez-le à jour : certaines fonctions peuvent manquer.
+incompatible-server = Ce serveur (version { $server }) est trop ancien pour l'app ({ $app }). Mettez le serveur à jour.
+incompatible-server-unknown = Ce serveur est trop ancien pour l'app ({ $app }). Mettez le serveur à jour.
+incompatible-app = L'app ({ $app }) est trop ancienne pour ce serveur (version { $server }). Téléchargez la nouvelle app.
