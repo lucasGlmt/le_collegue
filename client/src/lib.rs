@@ -9,6 +9,7 @@
 
 #![warn(missing_docs)]
 
+mod compatibility;
 mod demo;
 mod demo_files;
 mod http;
@@ -24,6 +25,7 @@ use protocol::{
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use compatibility::{VERSION, is_outdated};
 pub use demo::Demo;
 pub use http::Http;
 
@@ -39,6 +41,14 @@ pub enum Error {
     /// The API refused the token.
     #[error("the token is wrong")]
     Unauthorized,
+    /// The API has a version that this client can't use.
+    #[error("the API has the version {server:?}, which is not compatible")]
+    Incompatible {
+        /// Its version. Empty if it is too old to tell.
+        server: String,
+        /// Whether the API must be updated, rather than the client.
+        is_older: bool,
+    },
     /// The API refused the request.
     #[error("{message}")]
     Refused {
@@ -61,6 +71,9 @@ pub type Updates = Box<dyn Iterator<Item = Update> + Send>;
 /// What can be asked to the API. See its documentation for the details.
 #[allow(clippy::missing_errors_doc)] // Any `Error`.
 pub trait Api: Send + Sync {
+    /// The version of the API.
+    fn version(&self) -> Result<String, Error>;
+
     /// All colleagues, oldest first.
     fn colleagues(&self) -> Result<Vec<Colleague>, Error>;
 

@@ -46,7 +46,7 @@ Le serveur ne chiffre rien lui-même. Gardez `127.0.0.1:` devant le port, puis c
 
 ## L'app
 
-[Téléchargez-la](https://github.com/lucasGlmt/le_collegue/releases/tag/app-latest), puis saisissez l'adresse du serveur et votre jeton. Ils sont gardés dans le trousseau du système.
+[Téléchargez-la](https://github.com/lucasGlmt/le_collegue/releases/latest), puis saisissez l'adresse du serveur et votre jeton. Ils sont gardés dans le trousseau du système.
 
 | Système | Installation |
 |---|---|
@@ -60,29 +60,20 @@ L'app n'est pas signée. À la première ouverture :
 - **macOS** : Réglages Système > Confidentialité et sécurité > « Ouvrir quand même »
 - **Windows** : « Informations complémentaires », puis « Exécuter quand même »
 
-## Surveiller
+## Mettre à jour
 
-`/metrics` donne à [Prometheus](https://prometheus.io) la mémoire du serveur, les temps de réponse de l'API et des modèles, les tokens et le coût par modèle. Écrivez votre jeton dans un fichier que Prometheus peut lire :
+L'app et le serveur ont le même numéro de version, comme `1.4.2`. Ils se comprennent tant que le premier chiffre est le même. Mettez toujours le serveur à jour avant l'app : elle vous prévient s'il est trop ancien.
 
-```yaml
-scrape_configs:
-  - job_name: le-collegue
-    authorization:
-      credentials_file: /etc/prometheus/le-collegue-token
-    static_configs:
-      - targets: ['le-collegue:3000']
-```
-
-`le-collegue` est ici le nom du conteneur, s'il partage un réseau Docker avec Prometheus. La mémoire n'est mesurée que sous Linux. Quelques requêtes utiles :
-
-| À surveiller | Requête |
+| Image | Ce que vous recevez |
 |---|---|
-| Mémoire | `process_resident_memory_bytes{job="le-collegue"}` |
-| Tokens par modèle, sur un jour | `sum by (model, kind) (increase(le_collegue_llm_tokens_total[1d]))` |
-| Coût par modèle, sur un jour | `sum by (model) (increase(le_collegue_llm_cost_dollars_total[1d]))` |
-| Réponse des modèles, 95 % des cas | `histogram_quantile(0.95, sum by (model, le) (rate(le_collegue_llm_request_duration_seconds_bucket[1h])))` |
-| Réponse de l'API, 95 % des cas | `histogram_quantile(0.95, sum by (route, le) (rate(le_collegue_http_request_duration_seconds_bucket[5m])))` |
-| Agents arrêtés par une erreur | `le_collegue_stopped_agents > 0` |
+| `le_collegue:1` | Les nouveautés, toujours compatibles avec votre app |
+| `le_collegue:1.4` | Les corrections seulement |
+| `le_collegue:1.4.2` | Toujours la même version |
+| `le_collegue:latest` | La dernière version, même incompatible |
+
+Les changements sont décrits avec [chaque version](https://github.com/lucasGlmt/le_collegue/releases).
+
+Une fois mise à niveau, la base n'est plus lisible par une version plus ancienne : pour revenir en arrière, reprenez aussi une [copie](#sauvegarder).
 
 ## Sauvegarder
 

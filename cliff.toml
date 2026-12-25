@@ -1,0 +1,29 @@
+# Writes CHANGELOG.md and finds the next version from the messages of commits, for
+# `just release`: a fix changes the last number, `feat:` the second one, and `feat!:` or
+# `fix!:` the first one.
+
+[changelog]
+header = "# Versions\n"
+body = """
+
+## {{ version | trim_start_matches(pat="v") }} ({{ timestamp | date(format="%Y-%m-%d") }})
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.breaking %}**Incompatible** : {% endif %}{{ commit.message | upper_first }}
+{% endfor %}{% endfor %}"""
+footer = ""
+trim = false
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+protect_breaking_commits = true
+commit_parsers = [
+    { message = "^feat", group = "<!-- 0 -->Nouveautés" },
+    { message = "^fix", group = "<!-- 1 -->Corrections" },
+    { message = "^perf", group = "<!-- 1 -->Corrections" },
+    { message = ".*", skip = true },
+]

@@ -61,7 +61,7 @@ Les autres réglages sont décrits dans [`.env.example`](.env.example).
 
 ### 2. L'app
 
-Téléchargez-la pour [macOS (puce Apple), Windows ou Linux](https://github.com/lucasGlmt/le_collegue/releases/tag/app-latest), puis connectez-la à `localhost:3000` avec votre jeton. Elle n'est pas signée : votre système vous préviendra à la première ouverture.
+Téléchargez-la pour [macOS (puce Apple), Windows ou Linux](https://github.com/lucasGlmt/le_collegue/releases/latest), puis connectez-la à `localhost:3000` avec votre jeton. Elle n'est pas signée : votre système vous préviendra à la première ouverture.
 
 - **macOS** : Réglages Système > Confidentialité et sécurité > « Ouvrir quand même »
 - **Windows** : « Informations complémentaires », puis « Exécuter quand même »

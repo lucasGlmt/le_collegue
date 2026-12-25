@@ -57,6 +57,14 @@ pub struct NewColleague {
     pub model: Option<String>,
 }
 
+/// Which server this is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Version {
+    #[cfg_attr(feature = "openapi", schema(example = "1.4.2"))]
+    pub version: String,
+}
+
 /// A language model that colleagues can rely on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]

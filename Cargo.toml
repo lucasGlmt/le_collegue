@@ -3,6 +3,10 @@ resolver = "3"
 members = ["api", "app", "chart", "client", "documents", "engine", "llm", "plugins", "protocol", "server", "skills", "store", "typeset"]
 
 [workspace.package]
+# Of everything: the app, the server and what they are made of. `just release` changes it.
+# The app and the server understand each other if the first number is the same: change it by
+# hand, for the next release, before a change that breaks this.
+version = "1.0.0"
 license = "Apache-2.0"
 
 [profile.release]

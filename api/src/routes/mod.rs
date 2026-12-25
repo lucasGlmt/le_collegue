@@ -17,6 +17,7 @@ mod plugins;
 mod projects;
 mod sites;
 mod updates;
+mod version;
 mod workspace;
 
 use std::sync::Arc;
@@ -96,6 +97,7 @@ fn private_routes() -> OpenApiRouter<Shared> {
         .nest("/v1/projects", projects::router())
         .nest("/v1/sites", sites::router())
         .nest("/v1/updates", updates::router())
+        .nest("/v1/version", version::router())
         .nest("/v1/workspace", workspace::router())
 }
 
