@@ -29,6 +29,14 @@ L'accès passe par un compte de service, gratuit :
 
 Ajouter un événement demande votre accord. Vos collègues ne modifient et ne suppriment rien.
 
+## GitHub
+
+1. Créez un [jeton à droits limités](https://github.com/settings/personal-access-tokens/new), réservé aux dépôts voulus
+2. Donnez-lui la lecture sur Actions, Contents, Issues et Pull requests, ou l'écriture sur les deux derniers pour que vos collègues puissent écrire
+3. Dans l'app, donnez les dépôts, comme `moi/mon-app`, et le jeton
+
+Vos collègues lisent issues, pull requests, fichiers, commits et logs de CI. Ils peuvent réagir seuls à un échec de CI, une issue, une pull request ou un commentaire. Créer une issue ou commenter demande votre accord, et se fait à votre nom.
+
 ## Prometheus
 
 Donnez son adresse, telle que votre serveur la voit, comme `http://prometheus:9090`. Les mots de passe ne sont pas pris en charge.
@@ -42,6 +50,6 @@ Tout serveur [MCP](https://modelcontextprotocol.io) joignable par HTTP convient.
 | Service | Adresse | Jeton |
 |---|---|---|
 | n8n | celle du nœud « MCP Server Trigger », une fois le workflow activé | celui de son authentification « Bearer » |
-| GitHub | `https://api.githubcopilot.com/mcp/` | un [jeton d'accès personnel](https://github.com/settings/personal-access-tokens) |
+| GitHub, pour d'autres outils que ceux du connecteur | `https://api.githubcopilot.com/mcp/` | un [jeton d'accès personnel](https://github.com/settings/personal-access-tokens) |
 
 Aucun outil n'est actif au départ : choisissez-les dans « Outils… ». Gardez la demande d'accord pour ceux qui modifient quelque chose. OAuth n'est pas pris en charge.

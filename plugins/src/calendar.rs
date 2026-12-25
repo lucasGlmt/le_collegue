@@ -392,6 +392,7 @@ impl Plugin for Calendar {
             name: "Google Calendar".into(),
             description: text!("calendar-description"),
             hosts: vec!["www.googleapis.com".into(), "oauth2.googleapis.com".into()],
+            downloads: Vec::new(),
             site: None,
             mail: false,
             has_choice: false,

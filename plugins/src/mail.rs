@@ -105,6 +105,7 @@ impl Plugin for Mail {
             name: "E-mail".into(),
             description: text!("mail-description"),
             hosts: Vec::new(),
+            downloads: Vec::new(),
             site: None,
             mail: true,
             has_choice: false,

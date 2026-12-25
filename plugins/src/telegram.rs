@@ -354,6 +354,7 @@ impl Plugin for Telegram {
             name: "Telegram".into(),
             description: text!("telegram-description"),
             hosts: vec!["api.telegram.org".into()],
+            downloads: Vec::new(),
             site: None,
             mail: false,
             has_choice: false,

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use engine::{BoxError, Brain, Mission, Skill};
 use llm::LlmBrain;
-use plugins::{Calendar, Mail, Mcp, Plugin, Prometheus, Telegram};
+use plugins::{Calendar, Github, Mail, Mcp, Plugin, Prometheus, Telegram};
 use skills::files::Workspace;
 use skills::script::Scripts;
 use skills::web::Web;
@@ -100,6 +100,7 @@ impl AgentFactory for LlmFactory {
         vec![
             Arc::new(Telegram),
             Arc::new(Calendar),
+            Arc::new(Github),
             Arc::new(Prometheus),
             Arc::new(Mail),
             Arc::new(Mcp),

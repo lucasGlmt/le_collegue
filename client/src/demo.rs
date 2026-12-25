@@ -1084,6 +1084,7 @@ impl Api for Demo {
             plugins: vec![
                 telegram(world.accounts_of("telegram")),
                 calendar(world.accounts_of("google-calendar")),
+                github(world.accounts_of("github")),
                 prometheus(world.accounts_of("prometheus")),
                 mail(world.accounts_of("mail")),
                 mcp(world.accounts_of("mcp")),
@@ -1228,7 +1229,7 @@ impl Api for Demo {
             return Ok(works(plugin));
         }
         check_settings(plugin, values)?;
-        if matches!(plugin, "google-calendar" | "mail" | "mcp")
+        if matches!(plugin, "google-calendar" | "github" | "mail" | "mcp")
             || values.values().all(|value| value.contains(':'))
         {
             return Ok(works(plugin));
@@ -1284,6 +1285,7 @@ fn works(id: &str) -> Text {
         ),
         "mcp" => text("Connected, 3 tools offered", "Connecté, 3 outils proposés"),
         "mail" => text("Connected to the mailbox", "Connecté à la boîte"),
+        "github" => text("Access to me/my-app", "Accès à moi/mon-app"),
         "prometheus" => text("Prometheus 3.8.1 is responding", "Prometheus 3.8.1 répond"),
         _ => text("@demo_bot is responding.", "@demo_bot répond."),
     }
@@ -1468,6 +1470,44 @@ fn mail(accounts: Vec<Account>) -> Plugin {
     }
 }
 
+fn github(accounts: Vec<Account>) -> Plugin {
+    Plugin {
+        id: "github".into(),
+        name: "GitHub".into(),
+        description: text(
+            "Your colleagues follow your repositories, read issues, code and CI, and write with your approval.",
+            "Vos collègues suivent vos dépôts, lisent issues, code et CI, et écrivent avec votre accord.",
+        ),
+        hosts: vec!["api.github.com".into()],
+        settings: vec![
+            PluginSetting {
+                key: "repositories".into(),
+                label: text("Repositories", "Dépôts"),
+                help: text(
+                    "For example me/my-app, me/my-site (10 at most). The others can't be reached.",
+                    "Par exemple moi/mon-app, moi/mon-site (10 au plus). Les autres restent inaccessibles.",
+                ),
+                kind: SettingKind::Text,
+                is_optional: false,
+            },
+            PluginSetting {
+                key: "token".into(),
+                label: text("Access token", "Jeton d'accès"),
+                help: text(
+                    "A token with limited rights, created in Settings > Developer settings > Fine-grained tokens.",
+                    "Un jeton à droits limités, créé dans Settings > Developer settings > Fine-grained tokens.",
+                ),
+                kind: SettingKind::Secret,
+                is_optional: false,
+            },
+        ],
+        status: first_status(&accounts),
+        has_many: true,
+        has_choice: false,
+        accounts,
+    }
+}
+
 fn prometheus(accounts: Vec<Account>) -> Plugin {
     Plugin {
         id: "prometheus".into(),
@@ -1585,7 +1625,7 @@ fn plugin_of(account: &str) -> &str {
 
 fn check_plugin(id: &str) -> Result<(), Error> {
     match id {
-        "telegram" | "google-calendar" | "prometheus" | "mail" | "mcp" => Ok(()),
+        "telegram" | "google-calendar" | "github" | "prometheus" | "mail" | "mcp" => Ok(()),
         _ => Err(refused("unknown_plugin", "there is no such plugin")),
     }
 }
@@ -1594,6 +1634,7 @@ fn check_settings(id: &str, values: &BTreeMap<String, String>) -> Result<(), Err
     check_plugin(id)?;
     let keys: &[&str] = match id {
         "google-calendar" => &["calendar", "key"],
+        "github" => &["repositories", "token"],
         "prometheus" | "mcp" => &["url"],
         "mail" => &["address", "password", "imap", "smtp"],
         _ => &["token"],

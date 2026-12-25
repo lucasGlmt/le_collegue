@@ -211,6 +211,8 @@ approval = { $skill ->
     [replace_file] { $name } demande à modifier ce fichier :
     [create_mission] { $name } propose cette nouvelle mission :
     [add_event] { $name } demande à ajouter cet événement à votre agenda :
+    [create_issue] { $name } demande à créer cette issue sur GitHub :
+    [comment_issue] { $name } demande à publier ce commentaire sur GitHub :
    *[other] { $name } demande à utiliser { $skill } avec ces données :
 }
 approval-account = Compte « { $account } ». { $text }
@@ -327,6 +329,15 @@ skill = { $name ->
     [list_metrics] Chercher une métrique
     [query_metrics] Consulter les métriques
     [list_alerts] Consulter les alertes
+    [find_issues] Chercher sur GitHub
+    [read_issue] Lire une issue ou une pull request
+    [read_diff] Lire des changements de code
+    [list_ci_runs] Consulter la CI
+    [read_ci_log] Lire les logs de la CI
+    [list_commits] Consulter les commits
+    [read_repository] Lire un fichier sur GitHub
+    [create_issue] Créer une issue sur GitHub
+    [comment_issue] Commenter sur GitHub
    *[other] { $name }
 }
 with-account = { $text } ({ $account })
@@ -369,6 +380,10 @@ signal = { $name ->
     [calendar_changed] agenda modifié
     [alert_firing] nouvelle alerte
     [alert_resolved] alerte terminée
+    [ci_failed] échec de la CI
+    [issue_opened] nouvelle issue
+    [pull_request_opened] nouvelle pull request
+    [new_comment] nouveau commentaire
    *[other] { $name }
 }
 event-project-opened = Projet : { $name }

@@ -1795,18 +1795,18 @@ mod tests {
     #[gpui::test]
     fn an_account_is_added_then_given_to_some_colleagues(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
-        let accounts = || demo.administration().unwrap().plugins.remove(2).accounts;
+        let accounts = || demo.administration().unwrap().plugins.remove(3).accounts;
         let url = "http://10.0.0.1:9090";
         click(cx, "administration");
         click(cx, "tab-connectors");
-        click(cx, "set-up-2");
+        click(cx, "set-up-3");
         assert!(cx.debug_bounds("account-name").is_none());
         click(cx, "setting-url");
         cx.simulate_input(url);
         click(cx, "save-plugin");
         assert_eq!(accounts().len(), 1);
 
-        click(cx, "add-account-2");
+        click(cx, "add-account-3");
         click(cx, "setting-url");
         cx.simulate_input(url);
         // It needs a name.
@@ -1818,7 +1818,7 @@ mod tests {
         assert_eq!(accounts()[1].name, "Home");
         assert_eq!(accounts()[1].colleagues, None);
 
-        click(cx, "change-account-2-1");
+        click(cx, "change-account-3-1");
         assert!(cx.debug_bounds("for-colleague-0").is_none());
         click(cx, "for-all");
         click(cx, "for-colleague-0");
@@ -1832,7 +1832,7 @@ mod tests {
         assert_eq!(allowed.len(), known.len() - 1);
         assert!(!allowed.contains(&known[0].id));
 
-        click(cx, "remove-2-1");
+        click(cx, "remove-3-1");
         click(cx, "confirm");
         assert_eq!(accounts().len(), 1);
     }
@@ -1842,7 +1842,7 @@ mod tests {
         let (demo, _, cx) = open_app(cx);
         click(cx, "administration");
         click(cx, "tab-connectors");
-        click(cx, "set-up-3");
+        click(cx, "set-up-4");
         for (setting, value) in [
             ("setting-address", "ada@example.com"),
             ("setting-password", "secret"),
@@ -1852,7 +1852,7 @@ mod tests {
             cx.simulate_input(value);
         }
         click(cx, "save-plugin");
-        let accounts = || demo.administration().unwrap().plugins.remove(3).accounts;
+        let accounts = || demo.administration().unwrap().plugins.remove(4).accounts;
         assert!(accounts().is_empty());
         click(cx, "setting-smtp");
         cx.simulate_input("smtp.example.com");
@@ -1865,19 +1865,19 @@ mod tests {
         let (demo, _, cx) = open_app(cx);
         click(cx, "administration");
         click(cx, "tab-connectors");
-        click(cx, "set-up-4");
+        click(cx, "set-up-5");
         click(cx, "setting-url");
         cx.simulate_input("https://example.com/mcp");
         // Even the first account needs a name.
         click(cx, "save-plugin");
-        let plugin = || demo.administration().unwrap().plugins.remove(4);
+        let plugin = || demo.administration().unwrap().plugins.remove(5);
         assert!(plugin().accounts.is_empty());
         click(cx, "account-name");
         cx.simulate_input("GitHub");
         click(cx, "save-plugin");
         assert_eq!(plugin().accounts[0].name, "GitHub");
 
-        click(cx, "choose-tools-4");
+        click(cx, "choose-tools-5");
         click(cx, "tool-0");
         click(cx, "tool-1");
         click(cx, "tool-free-0");
@@ -1888,7 +1888,7 @@ mod tests {
         };
         use protocol::ToolAccess::{Always, Ask, Off};
         assert_eq!(access(), [Always, Ask, Off]);
-        click(cx, "choose-tools-4");
+        click(cx, "choose-tools-5");
         click(cx, "tool-0");
         click(cx, "save-tools");
         assert_eq!(access(), [Off, Ask, Off]);

@@ -23,7 +23,8 @@ use ::plugins::{
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
 use protocol::{
-    AccountDetails, AccountTool, NewAccount, PluginSetting, PluginStatus, Text, ToolAccess, Update,
+    AccountDetails, AccountTool, NewAccount, PluginSetting, PluginStatus, SettingKind, Text,
+    ToolAccess, Update,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1579,6 +1580,17 @@ impl Host for PluginHost {
 
     fn get(&self, url: &str) -> Result<Answer, Problem> {
         self.network.ask(&self.manifest, &self.settings, url, None)
+    }
+
+    fn end(&self, url: &str, size: usize) -> Result<Answer, Problem> {
+        self.network.end(&self.manifest, &self.settings, url, size)
+    }
+
+    fn value(&self, key: &str) -> Option<String> {
+        let mut settings = self.manifest.settings.iter();
+        let setting = settings.find(|setting| setting.key == key)?;
+        let is_secret = setting.kind == SettingKind::Secret;
+        self.settings.get(key).filter(|_| !is_secret).cloned()
     }
 
     fn account(&self) -> Result<String, Problem> {

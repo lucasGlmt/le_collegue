@@ -68,6 +68,7 @@ impl AgentFactory for Sleepers {
         vec![
             Arc::new(FakeTelegram),
             Arc::new(plugins::Calendar),
+            Arc::new(plugins::Github),
             Arc::new(plugins::Prometheus),
             Arc::new(plugins::Mail),
             Arc::new(plugins::Mcp),
@@ -509,8 +510,31 @@ fn plugins_behave_the_same() {
     with_api(|address| check_plugins(&Http::new(address, TOKEN).unwrap()));
 }
 
+fn check_github(api: &dyn Api) {
+    let plugin = || api.administration().unwrap().plugins.remove(2);
+    let mut values = BTreeMap::from([("repositories".to_owned(), "me/my-app".to_owned())]);
+    let refused = api.set_up_plugin("github", &values);
+    assert_eq!(code(refused), "invalid_settings");
+    values.insert("token".into(), "secret".into());
+    api.set_up_plugin("github", &values).unwrap();
+    assert_eq!(plugin().accounts.len(), 1);
+    api.remove_plugin("github").unwrap();
+}
+
+#[test]
+fn github_behaves_the_same() {
+    let demo = Demo::empty();
+    check_github(&demo);
+    let shown = demo.administration().unwrap().plugins.remove(2);
+    with_api(|address| {
+        let api = Http::new(address, TOKEN).unwrap();
+        check_github(&api);
+        assert_eq!(api.administration().unwrap().plugins.remove(2), shown);
+    });
+}
+
 fn check_accounts(api: &dyn Api) {
-    let accounts = || api.administration().unwrap().plugins.remove(2).accounts;
+    let accounts = || api.administration().unwrap().plugins.remove(3).accounts;
     let values = || BTreeMap::from([("url".to_owned(), "http://127.0.0.1:9".to_owned())]);
     let new = |name: &str| NewAccount {
         name: name.into(),
@@ -570,7 +594,7 @@ fn accounts_behave_the_same() {
 }
 
 fn check_mail(api: &dyn Api) {
-    let mail = || api.administration().unwrap().plugins.remove(3);
+    let mail = || api.administration().unwrap().plugins.remove(4);
     let mut values = BTreeMap::new();
     for (key, value) in [
         ("address", "ada@example.com"),
@@ -638,7 +662,7 @@ fn mcp_server() -> String {
 }
 
 fn check_tools(api: &dyn Api) {
-    let plugin = || api.administration().unwrap().plugins.remove(4);
+    let plugin = || api.administration().unwrap().plugins.remove(5);
     let mut values = BTreeMap::from([("url".to_owned(), mcp_server())]);
     values.insert("token".into(), "t0ken".into());
     let refused = api.set_up_plugin("mcp", &values);

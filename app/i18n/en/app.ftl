@@ -207,6 +207,8 @@ approval = { $skill ->
     [replace_file] { $name } asks to change this file:
     [create_mission] { $name } suggests this new mission:
     [add_event] { $name } asks to add this event to your calendar:
+    [create_issue] { $name } asks to create this issue on GitHub:
+    [comment_issue] { $name } asks to post this comment on GitHub:
    *[other] { $name } asks to use { $skill } with this data:
 }
 approval-account = Account “{ $account }”. { $text }
@@ -323,6 +325,15 @@ skill = { $name ->
     [list_metrics] Look for a metric
     [query_metrics] Read metrics
     [list_alerts] Read alerts
+    [find_issues] Search on GitHub
+    [read_issue] Read an issue or a pull request
+    [read_diff] Read changes of code
+    [list_ci_runs] Check the CI
+    [read_ci_log] Read the logs of the CI
+    [list_commits] Check the commits
+    [read_repository] Read a file on GitHub
+    [create_issue] Create an issue on GitHub
+    [comment_issue] Comment on GitHub
    *[other] { $name }
 }
 with-account = { $text } ({ $account })
@@ -365,6 +376,10 @@ signal = { $name ->
     [calendar_changed] calendar changed
     [alert_firing] new alert
     [alert_resolved] alert over
+    [ci_failed] failure of the CI
+    [issue_opened] new issue
+    [pull_request_opened] new pull request
+    [new_comment] new comment
    *[other] { $name }
 }
 event-project-opened = Project: { $name }

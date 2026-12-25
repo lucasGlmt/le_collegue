@@ -27,7 +27,7 @@ Le Collègue fait tourner des agents sur votre serveur. Vous leur parlez comme �
 - **Sous contrôle** : envoyer un mail ou remplacer un de vos fichiers demande votre accord, et tout est noté dans un journal
 - **À plusieurs** : un canal commun, des conversations privées et des projets partagés
 - **De vrais livrables** : des PDF relus par un autre agent, des calculs faits par des programmes isolés
-- **Connectés** : e-mail, Google Agenda, Prometheus, Telegram et tout serveur MCP joignable par HTTP
+- **Connectés** : e-mail, Google Agenda, GitHub, Prometheus, Telegram et tout serveur MCP joignable par HTTP
 - **Dépenses visibles** : le coût de chaque collègue, avec un plafond mensuel si vous le voulez
 - **Au choix** : Mistral, OpenAI ou Anthropic, et un modèle différent par collègue, conversation ou mission
 
