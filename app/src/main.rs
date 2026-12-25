@@ -38,7 +38,7 @@ use gpui_component::{Root, TitleBar};
 
 use i18n::{APP_NAME, tr};
 use shell::{Shell, Start};
-use state::{Credentials, connect};
+use state::{Credentials, connect, releases};
 
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -100,6 +100,10 @@ fn run(start: Start) {
             cx.set_app_identity(APP_ID, APP_NAME);
             // The demo must not change anything.
             theme::init(std::env::args().len() == 1, cx);
+            if std::env::args().len() == 1 {
+                let file = storage::file("releases.json");
+                releases::init(Arc::new(client::latest), file, cx);
+            }
 
             let bounds = Bounds::centered(None, size(px(1100.0), px(750.0)), cx);
             cx.open_window(

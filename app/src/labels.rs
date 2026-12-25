@@ -423,6 +423,15 @@ pub fn setup(administration: &Administration) -> [(String, String); 5] {
     ]
 }
 
+/// What to do before using a new version of the app.
+pub fn release_help(release: &client::Release, server: &str) -> String {
+    match release.needs(server) {
+        client::Needs::Nothing => tr!("release-ready"),
+        client::Needs::NewerServer => tr!("release-server-first", server = server),
+        client::Needs::CompatibleServer => tr!("release-incompatible", server = server),
+    }
+}
+
 /// The same address without encryption, if it can be used through a VPN.
 fn without_https(address: &str) -> Option<String> {
     let plain = format!("http://{}", address.strip_prefix("https://")?);

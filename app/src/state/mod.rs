@@ -12,6 +12,7 @@ mod news;
 mod open_mission;
 mod preview;
 mod projects;
+pub mod releases;
 mod thread;
 
 use std::sync::Arc;

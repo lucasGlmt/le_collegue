@@ -72,7 +72,7 @@ L'app et le serveur ont le même numéro de version, comme `1.4.2`. Ils se compr
 | `le_collegue:latest` | La dernière version, même incompatible |
 | `le_collegue:next` | Les versions encore en test, à ne pas utiliser avec vos vraies données |
 
-Les changements sont décrits avec [chaque version](https://github.com/lucasGlmt/le_collegue/releases).
+L'app vous prévient quand une nouvelle version existe : elle le demande à GitHub une fois par jour, ce qui se désactive dans Administration > Réglages. Les changements sont décrits avec [chaque version](https://github.com/lucasGlmt/le_collegue/releases).
 
 Une fois mise à niveau, la base n'est plus lisible par une version plus ancienne : pour revenir en arrière, reprenez aussi une [copie](#sauvegarder).
 

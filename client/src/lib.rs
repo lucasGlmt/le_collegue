@@ -13,6 +13,7 @@ mod compatibility;
 mod demo;
 mod demo_files;
 mod http;
+mod releases;
 
 use std::collections::BTreeMap;
 
@@ -28,6 +29,7 @@ use uuid::Uuid;
 pub use compatibility::{VERSION, is_outdated};
 pub use demo::Demo;
 pub use http::Http;
+pub use releases::{Needs, Release, latest};
 
 /// Errors returned by an [`Api`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
