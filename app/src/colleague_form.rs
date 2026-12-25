@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
@@ -13,7 +14,7 @@ use gpui_component::{ActiveTheme, Disableable, IndexPath, WindowExt, h_flex, v_f
 use jiff::civil::Time;
 use protocol::{Colleague, MAX_INSTRUCTIONS};
 
-use crate::components::toast;
+use crate::components::{Usual, model_menu, toast};
 use crate::i18n::tr;
 use crate::labels;
 use crate::state::Missions;
@@ -31,6 +32,8 @@ pub struct ColleagueForm {
     /// When the colleague can make its daily round. `None` for never.
     times: Vec<Option<Time>>,
     round: Entity<SelectState<SearchableVec<String>>>,
+    /// The id of the model that it usually relies on. `None` for the one of the server.
+    model: Option<String>,
     is_saving: bool,
     error: Option<String>,
     dialog: Option<DialogId>,
@@ -129,6 +132,7 @@ impl ColleagueForm {
 
         Self {
             missions,
+            model: colleague.as_ref().and_then(|it| it.model.clone()),
             colleague,
             name,
             instructions,
@@ -171,11 +175,12 @@ impl ColleagueForm {
         let is_new = self.colleague.is_none();
         let chosen = self.round.read(cx).selected_index(cx);
         let round = chosen.and_then(|index| self.times.get(index.row).copied().flatten());
+        let model = self.model.clone();
         let saved = self
             .missions
             .update(cx, |missions, cx| match &self.colleague {
-                Some(colleague) => missions.configure(colleague, instructions, round, cx),
-                None => missions.create_colleague(name, instructions, cx),
+                Some(colleague) => missions.configure(colleague, instructions, round, model, cx),
+                None => missions.create_colleague(name, instructions, model, cx),
             });
         cx.spawn_in(window, async move |this, cx| {
             let saved = saved.await;
@@ -241,6 +246,29 @@ impl Render for ColleagueForm {
                 )
                 .child(div().text_sm().text_color(muted).child(tr!("round-help")))
         });
+        let this = cx.weak_entity();
+        let choose = Rc::new(move |model, _: &mut Window, cx: &mut App| {
+            // Fails if the dialog was closed.
+            let _ = this.update(cx, |this, cx| {
+                this.model = model;
+                this.edited(cx);
+            });
+        });
+        let models = self.missions.read(cx).models();
+        let model = model_menu(
+            "colleague-model",
+            self.model.as_deref(),
+            Usual::Server,
+            models,
+            choose,
+        );
+        let model = model.map(|menu| {
+            v_flex()
+                .gap_1()
+                .child(tr!("model"))
+                .child(h_flex().child(menu))
+                .child(div().text_sm().text_color(muted).child(tr!("model-help")))
+        });
         let is_incomplete =
             self.colleague.is_none() && self.name.read(cx).value().trim().is_empty();
         let save = match (&self.colleague, self.is_saving) {
@@ -268,6 +296,7 @@ impl Render for ColleagueForm {
                             .child(tr!("instructions-help")),
                     ),
             )
+            .children(model)
             .children(round)
             .children(
                 self.error

@@ -32,6 +32,10 @@ pub struct Colleague {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "09:00:00"))]
     pub round: Option<Time>,
+    /// The id of the [`Model`] that it usually relies on. Null for the one of the server.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(example = "openai/gpt-6-luna"))]
+    pub model: Option<String>,
     /// How many of its messages in this conversation are unread.
     pub unread: usize,
     /// The private conversation with it: a mission that never ends. Messages are
@@ -48,6 +52,37 @@ pub struct NewColleague {
     /// See [`Instructions`].
     #[serde(default)]
     pub instructions: String,
+    /// See [`ModelChoice`].
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// A language model that colleagues can rely on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Model {
+    #[cfg_attr(feature = "openapi", schema(example = "openai/gpt-6-luna"))]
+    pub id: String,
+    /// Who runs it.
+    #[cfg_attr(feature = "openapi", schema(example = "openai"))]
+    pub provider: String,
+    #[cfg_attr(feature = "openapi", schema(example = "GPT-6 Luna"))]
+    pub name: String,
+    /// Null if it is not known.
+    pub price: Option<Price>,
+    /// Whether colleagues rely on it unless told otherwise. Only one is.
+    pub is_default: bool,
+}
+
+/// Which model to rely on, from the next decision on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ModelChoice {
+    /// The id of a [`Model`]. Null for the usual one: the one of the colleague for a mission
+    /// or a conversation, the one of the server for a colleague. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = "openai/gpt-6-luna"))]
+    pub model: Option<String>,
 }
 
 /// Longest instructions, in characters.
@@ -113,6 +148,10 @@ pub struct Mission {
     /// the oldest first.
     #[serde(default)]
     pub promises: Vec<Promise>,
+    /// The id of its own [`Model`]. Null for the one of its colleague.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(example = "anthropic/claude-sonnet-5-6"))]
+    pub model: Option<String>,
 }
 
 /// Something that a colleague will do for the human.
@@ -238,6 +277,9 @@ pub struct NewMission {
         schema(example = "Remind me to take a break every hour")
     )]
     pub objective: String,
+    /// See [`ModelChoice`].
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// Who is in charge of a mission.
@@ -826,7 +868,7 @@ pub struct PluginTest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct Setup {
-    /// Who runs the model.
+    /// Who runs the model that colleagues rely on unless told otherwise.
     #[cfg_attr(feature = "openapi", schema(example = "mistral"))]
     pub provider: String,
     #[cfg_attr(feature = "openapi", schema(example = "mistral-small-latest"))]

@@ -9,7 +9,9 @@ use uuid::Uuid;
 use super::error::ApiError;
 use super::extract::{Json, Path, Query};
 use super::{Shared, blocking};
-use protocol::{Action, Assignment, ErrorBody, JournalPage, Mission, NewMission, Note};
+use protocol::{
+    Action, Assignment, ErrorBody, JournalPage, Mission, ModelChoice, NewMission, Note,
+};
 use schema::{Filter, Page};
 
 pub(super) fn router() -> OpenApiRouter<Shared> {
@@ -20,6 +22,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(notes))
         .routes(routes!(act))
         .routes(routes!(assign))
+        .routes(routes!(set_model))
 }
 
 /// List missions
@@ -73,7 +76,7 @@ async fn create(
     Json(new): Json<NewMission>,
 ) -> Result<(StatusCode, axum::Json<Mission>), ApiError> {
     let mission = blocking(supervisor, move |supervisor| {
-        supervisor.create_mission(new.colleague_id, &new.objective)
+        supervisor.create_mission(new.colleague_id, &new.objective, new.model.as_deref())
     })
     .await?;
     Ok((StatusCode::CREATED, axum::Json(schema::mission(&mission))))
@@ -186,6 +189,40 @@ async fn assign(
 ) -> Result<axum::Json<Mission>, ApiError> {
     let mission = blocking(supervisor, move |supervisor| {
         supervisor.assign(id, assignment.colleague_id)
+    })
+    .await?;
+    Ok(axum::Json(schema::mission(&mission)))
+}
+
+/// Choose the model of a mission or a conversation
+///
+/// Or, with `null`, rely again on the one of its colleague. This applies from its next
+/// decision, without waking it up.
+#[utoipa::path(
+    put,
+    path = "/{id}/model",
+    tag = "missions",
+    operation_id = "choose_mission_model",
+    params(("id" = Uuid, Path, description = "Id of the mission")),
+    request_body = ModelChoice,
+    responses(
+        (status = OK, description = "The updated mission", body = Mission),
+        (status = NOT_FOUND, description = "Unknown mission", body = ErrorBody),
+        (
+            status = CONFLICT,
+            description = "Mission over, or spending limited but price of the model not known",
+            body = ErrorBody
+        ),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown model", body = ErrorBody),
+    )
+)]
+async fn set_model(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(choice): Json<ModelChoice>,
+) -> Result<axum::Json<Mission>, ApiError> {
+    let mission = blocking(supervisor, move |supervisor| {
+        supervisor.set_mission_model(id, choice.model.as_deref())
     })
     .await?;
     Ok(axum::Json(schema::mission(&mission)))

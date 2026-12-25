@@ -78,6 +78,7 @@ pub fn changed(change: &Change, name: Option<&str>) -> String {
         (Change::Assign(Some(_)), Some(name)) => return tr!("mission-assigned-to", name = name),
         (Change::Assign(Some(_)), None) => return tr!("mission-assigned"),
         (Change::Trust { site, .. }, _) => return tr!("trusted", site = site.as_str()),
+        (Change::Model(_), _) => return tr!("model-changed"),
         (Change::Act(actions), _) => actions,
     };
     match actions.last() {
@@ -90,6 +91,11 @@ pub fn changed(change: &Change, name: Option<&str>) -> String {
         Some(Action::Answer { .. }) => tr!("answer-sent"),
         _ => tr!("change-saved"),
     }
+}
+
+/// Who runs a model.
+pub fn provider(id: &str) -> String {
+    tr!("provider", id = id)
 }
 
 /// Names an account of a plugin.
@@ -399,7 +405,7 @@ pub fn setup(administration: &Administration) -> [(String, String); 4] {
         [] => tr!("setup-sites-none"),
         sites => sites.join(", "),
     };
-    let model = format!("{} ({})", setup.model, setup.provider);
+    let model = format!("{} ({})", setup.model, provider(&setup.provider));
     [
         (tr!("setup-model"), model),
         (tr!("setup-price"), price),

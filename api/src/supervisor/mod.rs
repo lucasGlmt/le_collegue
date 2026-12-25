@@ -2,6 +2,7 @@
 
 mod action;
 mod missions;
+mod models;
 mod plugins;
 mod projects;
 mod rounds;
@@ -22,7 +23,7 @@ use engine::{
     Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State, Watch,
 };
 use jiff::civil::Time;
-use protocol::{Setup, Update};
+use protocol::{Model, Setup, Update};
 use skills::files::Workspace;
 use skills::manage::ChangeError;
 use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
@@ -48,13 +49,18 @@ pub type Meter = Box<dyn FnMut(Expense) + Send>;
 
 /// Gives agents what they need to work.
 pub trait AgentFactory: Send + Sync {
-    /// Creates the brain of the agent in charge of a mission. It tells the meter what
-    /// it consumes.
+    /// Creates the brain of the agent in charge of a mission, relying on one of
+    /// [`models`](Self::models), or the default one. It tells the meter what it consumes.
     ///
     /// # Errors
     ///
     /// Any failure. The mission is then not created.
-    fn brain(&self, meter: Meter) -> Result<Box<dyn Brain>, BoxError>;
+    fn brain(&self, model: Option<&str>, meter: Meter) -> Result<Box<dyn Brain>, BoxError>;
+
+    /// The models that brains can rely on. The human can choose none by default.
+    fn models(&self) -> Vec<Model> {
+        Vec::new()
+    }
 
     /// Creates the skills of the agent in charge of a mission.
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>>;
@@ -126,6 +132,9 @@ pub enum SupervisorError {
     /// The agent is now waiting for something else than what was replied to.
     #[error("request {0} is not the one the agent is waiting for")]
     OutdatedRequest(usize),
+    /// This model can't be chosen.
+    #[error("model {0:?} is not available")]
+    UnknownModel(String),
     /// A limit would have no effect.
     #[error("spending can't be limited: the price of the model is not known")]
     UnknownPrice,
@@ -198,6 +207,8 @@ pub struct ColleagueView {
     pub conversation: MissionView,
     /// When it looks by itself at what could help the human, if so.
     pub round: Option<Time>,
+    /// The model that it usually relies on, if it is not the one of the server.
+    pub model: Option<String>,
     /// How many of its messages there are unread.
     pub unread: usize,
 }
@@ -260,7 +271,7 @@ impl Supervisor {
             // Not in the condition either: creating the engine reads the store.
             let snapshot = supervisor.store().load(overview.mission.id())?;
             if let Some(snapshot) = snapshot {
-                engines.push(supervisor.engine(snapshot)?);
+                engines.push(supervisor.engine(snapshot, overview.model.as_deref())?);
             }
         }
         // Only once everything is known to be valid. Plugins first, not to miss
@@ -319,14 +330,18 @@ impl Supervisor {
         &self,
         name: &str,
         instructions: &str,
+        model: Option<&str>,
     ) -> Result<ColleagueView, SupervisorError> {
         let colleague = Colleague::new(name)?.with_instructions(instructions)?;
+        self.check_model(model)?;
         self.store().save_colleague(&colleague)?;
+        self.store().save_model(colleague.id(), model)?;
         let conversation = self.start_conversation(&colleague)?;
         Ok(ColleagueView {
             colleague,
             conversation,
             round: None,
+            model: model.map(str::to_owned),
             unread: 0,
         })
     }
@@ -390,6 +405,7 @@ impl Supervisor {
             } else if let Some(worker) = self.workers().get(&mission_id) {
                 unassigned.push(worker.handle().send(Order::Assign {
                     colleague: None,
+                    brain: None,
                     skills: Vec::new(),
                 }));
             }
@@ -420,7 +436,7 @@ impl Supervisor {
     fn start_conversation(&self, colleague: &Colleague) -> Result<MissionView, SupervisorError> {
         let objective = format!("You are {}, {CONVERSATION}.", colleague.name());
         let mission = Mission::conversation(colleague.id(), objective)?;
-        self.add(Snapshot::new(mission, State::Idle, Vec::new()))
+        self.add(Snapshot::new(mission, State::Idle, Vec::new()), None)
     }
 
     /// All colleagues, oldest first.
@@ -434,13 +450,15 @@ impl Supervisor {
         conversations.retain(|overview| overview.mission.is_conversation());
         let unread = self.store().unread()?;
         let rounds = self.store().rounds()?;
+        let mut models = self.store().models()?;
 
-        let views = colleagues.into_iter().filter_map(|colleague| {
+        let views = colleagues.into_iter().filter_map(move |colleague| {
             let index = conversations
                 .iter()
                 // One that is being created may have none yet.
                 .position(|overview| overview.mission.colleague_id() == Some(colleague.id()))?;
             Some(ColleagueView {
+                model: models.remove(&colleague.id()),
                 round: rounds.get(&colleague.id()).map(|it| rounds::time(it.at)),
                 unread: unread.get(&Some(colleague.id())).copied().unwrap_or(0),
                 colleague,
@@ -579,11 +597,15 @@ impl Supervisor {
         &self,
         colleague_id: Uuid,
         objective: &str,
+        model: Option<&str>,
     ) -> Result<MissionView, SupervisorError> {
         let _assigning = lock(&self.assigning);
         self.find_colleague(colleague_id)?;
+        self.check_model(model)?;
         let mission = Mission::new(colleague_id, objective)?;
-        self.add(Snapshot::new(mission, State::Ready, Vec::new()))
+        let actual = self.model_of(&mission, model)?;
+        self.check_price(colleague_id, actual.as_deref())?;
+        self.add(Snapshot::new(mission, State::Ready, Vec::new()), model)
     }
 
     /// Gives a mission to a colleague, or to nobody: it then waits for one. Its
@@ -601,20 +623,36 @@ impl Supervisor {
     ) -> Result<MissionView, SupervisorError> {
         let _assigning = lock(&self.assigning);
         let colleague = colleague.map(|id| self.find_colleague(id)).transpose()?;
-        let mut mission = self.mission(id)?.overview.mission;
+        let MissionOverview {
+            mut mission, model, ..
+        } = self.mission(id)?.overview;
         if mission.status().is_terminal() {
             return Err(SupervisorError::MissionOver(mission.status()));
         }
         mission.assign(colleague.as_ref().map(Colleague::id))?;
+        let mut brain = None;
+        if let Some(colleague) = &colleague {
+            let actual = self.model_of(&mission, model.as_deref())?;
+            self.check_price(colleague.id(), actual.as_deref())?;
+            brain = Some(self.brain(&mission, model.as_deref())?);
+        }
         let skills = self.skills(&mission);
-        self.order(id, Order::Assign { colleague, skills })
+        self.order(
+            id,
+            Order::Assign {
+                colleague,
+                brain,
+                skills,
+            },
+        )
     }
 
-    /// Saves a new mission and starts its agent.
-    fn add(&self, snapshot: Snapshot) -> Result<MissionView, SupervisorError> {
+    /// Saves a new mission and starts its agent. `model` is its own one, if any.
+    fn add(&self, snapshot: Snapshot, model: Option<&str>) -> Result<MissionView, SupervisorError> {
         let id = snapshot.mission().id();
-        let engine = self.engine(snapshot.clone())?;
+        let engine = self.engine(snapshot.clone(), model)?;
         self.store().save(&snapshot)?;
+        self.store().save_mission_model(id, model)?;
         self.spawn(engine);
         self.publish(Update::Everything);
         self.mission(id)
@@ -728,12 +766,8 @@ impl Supervisor {
         skills
     }
 
-    fn engine(&self, snapshot: Snapshot) -> Result<Engine, SupervisorError> {
-        let meter = spending::meter(&self.store, snapshot.mission().id());
-        let brain = self
-            .factory
-            .brain(meter)
-            .map_err(SupervisorError::Factory)?;
+    fn engine(&self, snapshot: Snapshot, model: Option<&str>) -> Result<Engine, SupervisorError> {
+        let brain = self.brain(snapshot.mission(), model)?;
         let mut skills = self.skills(snapshot.mission());
         let is_conversation = snapshot.mission().is_conversation();
         let colleague = match snapshot.mission().colleague_id() {

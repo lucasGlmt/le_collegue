@@ -40,6 +40,7 @@ pub async fn serve(config: Config) -> Result<(), BoxError> {
         );
     }
     let factory = LlmFactory {
+        others: llm.others(),
         llm,
         workspace: Workspace::open(&config.workspace)?,
         scripts: Scripts::new(std::env::current_exe()?, config.workspace.canonicalize()?),
@@ -47,7 +48,7 @@ pub async fn serve(config: Config) -> Result<(), BoxError> {
         web_sites: config.web_sites,
     };
     // Fails now rather than at the first mission if the LLM is not set up.
-    factory.brain(Box::new(|_| {}))?;
+    factory.brain(None, Box::new(|_| {}))?;
     let _lock = lock(&config.database)?;
     let listener = TcpListener::bind(config.address).await?;
     let mut store = Store::open(&config.database)?;

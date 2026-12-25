@@ -44,10 +44,16 @@ S'il vous promet quelque chose pour jeudi, il le note et s'y tient. Ses engageme
 
 Pour qu'il propose de lui-même, choisissez l'heure de son point du jour dans « Configurer ». Du lundi au vendredi, il regarde où en est le travail, et ne vous écrit que s'il a une idée utile.
 
+## Choisir un modèle
+
+Chaque collègue a un modèle habituel, réglé dans « Configurer ». Pour un travail précis, prenez-en un autre à tout moment : sous le champ de message pour une conversation, ou sur la page d'une mission. Par exemple un modèle économique au quotidien, et un plus puissant pour réfléchir ou coder.
+
+Le changement vaut dès la prochaine étape, et pour ce travail seulement : les autres gardent le modèle habituel. L'app propose les modèles des fournisseurs dont la clé est [sur le serveur](installer.md#le-serveur), avec leur prix.
+
 ## Maîtriser les dépenses
 
 Administration montre le coût estimé par jour, par collègue et par mission. Donnez un plafond mensuel à un collègue : une fois atteint, il vous prévient et s'arrête. Suivre une boîte mail très remplie coûte plus cher, car chaque mail le réveille.
 
 ## Ce qui sort de votre serveur
 
-Ce que vos collègues lisent est envoyé au fournisseur du modèle : fichiers, mails, pages web et réponses des connecteurs. Le reste ne quitte pas votre serveur, sauf ce qui passe par vos connecteurs.
+Ce que vos collègues lisent est envoyé au fournisseur du modèle choisi : fichiers, mails, pages web et réponses des connecteurs. Le reste ne quitte pas votre serveur, sauf ce qui passe par vos connecteurs.

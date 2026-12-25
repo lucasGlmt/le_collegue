@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use client::Api;
@@ -14,8 +15,8 @@ use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
 use crate::components::{
-    Pace, confirm, error_alert, journal, notes, raw_text, sprint as steps, status_tag, toast,
-    toast_error, top_bar,
+    Pace, Usual, confirm, error_alert, journal, model_menu, notes, raw_text, sprint as steps,
+    status_tag, toast, toast_error, top_bar,
 };
 use crate::i18n::tr;
 use crate::route::{Navigate, Route};
@@ -149,6 +150,27 @@ impl MissionScreen {
                     .children(self.cancel(mission, cx)),
             )
             .children(self.colleague(mission, cx))
+            .children(self.model(mission, cx))
+    }
+
+    /// The model it relies on, and those it could. `None` once it is over.
+    fn model(&self, mission: &Mission, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if is_over(mission) {
+            return None;
+        }
+        let missions = self.missions.read(cx);
+        let colleague = mission.colleague_id.and_then(|id| missions.colleague(id));
+        let state = self.state.clone();
+        let menu = model_menu(
+            "mission-model",
+            mission.model.as_deref(),
+            Usual::Colleague(colleague.and_then(|it| it.model.as_deref())),
+            missions.models(),
+            Rc::new(move |model, _, cx| {
+                state.update(cx, |state, cx| state.change(Change::Model(model), cx));
+            }),
+        )?;
+        Some(h_flex().child(menu))
     }
 
     /// A button to give up the mission. `None` for a conversation, or once it is

@@ -11,6 +11,7 @@ mod files;
 mod general;
 mod health;
 mod missions;
+mod models;
 mod plugins;
 mod projects;
 mod sites;
@@ -88,6 +89,7 @@ fn private_routes() -> OpenApiRouter<Shared> {
         .nest("/v1/files", files::router())
         .nest("/v1/general", general::router())
         .nest("/v1/missions", missions::router())
+        .nest("/v1/models", models::router())
         .nest("/v1/plugins", plugins::router())
         .nest("/v1/projects", projects::router())
         .nest("/v1/sites", sites::router())

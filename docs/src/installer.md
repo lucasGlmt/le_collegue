@@ -13,6 +13,8 @@ MISTRAL_API_KEY=votre-clé
 API_TOKEN=votre-jeton
 ```
 
+`LLM_PROVIDER` désigne le modèle par défaut. Ajoutez la clé d'autres fournisseurs (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) pour [choisir aussi leurs modèles](utiliser.md#choisir-un-modèle) dans l'app.
+
 Puis lancez le serveur :
 
 ```bash

@@ -248,8 +248,10 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v12, expected);
     let v13 = check_fixture(include_str!("fixtures/v13.sql"), new_events.clone());
     assert_eq!(v13, expected);
-    let v14 = check_fixture(include_str!("fixtures/v14.sql"), new_events);
+    let v14 = check_fixture(include_str!("fixtures/v14.sql"), new_events.clone());
     assert_eq!(v14, expected);
+    let v15 = check_fixture(include_str!("fixtures/v15.sql"), new_events);
+    assert_eq!(v15, expected);
 }
 
 #[test]
@@ -300,6 +302,32 @@ fn rounds_and_promises_are_kept() {
         store.save(&snapshot).unwrap();
         assert_eq!(store.mission(id).unwrap().unwrap().promises, open);
     }
+}
+
+#[test]
+fn models_are_kept() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v15.sql"));
+    let mut store = database.open();
+    let (colleague, mission) = (Uuid::from_u128(12), Uuid::from_u128(5));
+    let model = |store: &Store| store.mission(mission).unwrap().unwrap().model;
+    assert!(store.models().unwrap().is_empty());
+    assert_eq!(model(&store), None);
+
+    store.save_model(colleague, Some("a/b")).unwrap();
+    store.save_mission_model(mission, Some("c/d")).unwrap();
+    // Saving the rest changes nothing to them.
+    let snapshot = store.load(mission).unwrap().unwrap();
+    store.save(&snapshot).unwrap();
+    let ada = store.colleagues().unwrap().remove(0);
+    store.save_colleague(&ada).unwrap();
+    assert_eq!(store.models().unwrap(), [(colleague, "a/b".into())].into());
+    assert_eq!(model(&store).as_deref(), Some("c/d"));
+
+    store.save_model(colleague, None).unwrap();
+    store.save_mission_model(mission, None).unwrap();
+    assert!(store.models().unwrap().is_empty());
+    assert_eq!(model(&store), None);
 }
 
 #[test]

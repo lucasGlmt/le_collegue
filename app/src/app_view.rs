@@ -929,6 +929,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_model_changes_at_any_time(cx: &mut TestAppContext) {
+        let (demo, _, cx) = open_app(cx);
+        let ada = || demo.colleagues().unwrap()[0].clone();
+        click(cx, "channel-0");
+        click(cx, "model");
+        click(cx, "model-mistral/mistral-large-4-0");
+        let chosen = "mistral/mistral-large-4-0".to_owned();
+        assert_eq!(ada().conversation.model, Some(chosen));
+        // The rest of its work goes on as before.
+        assert_eq!(ada().model, None);
+        click(cx, "model");
+        click(cx, "model-usual");
+        assert_eq!(ada().conversation.model, None);
+
+        click(cx, "missions");
+        click(cx, "mission-1");
+        click(cx, "model");
+        click(cx, "model-anthropic/claude-opus-5-6");
+        let mission = demo.missions().unwrap()[0].clone();
+        assert_eq!(mission.model.as_deref(), Some("anthropic/claude-opus-5-6"));
+
+        // Nobody in particular replies there.
+        click(cx, "general");
+        assert!(cx.debug_bounds("model").is_none());
+        click(cx, "add-colleague");
+        cx.simulate_input("Léon");
+        click(cx, "model");
+        click(cx, "model-anthropic/claude-haiku-5-5");
+        click(cx, "save-colleague");
+        let leon = demo.colleagues().unwrap()[3].clone();
+        assert_eq!(leon.model.as_deref(), Some("anthropic/claude-haiku-5-5"));
+    }
+
+    #[gpui::test]
     fn a_new_colleague_can_be_written_to_at_once(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         click(cx, "add-colleague");
