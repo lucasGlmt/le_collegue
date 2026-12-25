@@ -598,3 +598,15 @@ provider = { $id ->
    *[other] { $id }
 }
 model-price = { $input } / { $output }
+
+## Palette de commandes
+
+palette = Palette de commandes
+palette-example = @Ada fais le point sur /projet, ou le nom d'une page
+palette-help = @ collègue · / projet · ↑ ↓ choisir · Entrée valider · Échap fermer
+palette-incomplete = Écrivez votre message après @Nom.
+palette-nothing = Rien à ce nom. Pour écrire à un collègue, commencez par @.
+send-to = Envoyer à { $name }
+send-general = Envoyer dans Général
+sending-to = Envoi à { $name }…
+sending-general = Envoi dans Général…

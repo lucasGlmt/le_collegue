@@ -188,6 +188,11 @@ impl ChannelScreen {
         self.mark_read(window, cx);
     }
 
+    /// Sends a message written elsewhere, without what is being written here.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.thread.update(cx, |thread, cx| thread.say(text, cx));
+    }
+
     /// Must be called when the language changes.
     pub fn translate(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft.update(cx, |draft, cx| {

@@ -5,7 +5,8 @@ use client::{Api, Error};
 use gpui::{Context, Entity, EventEmitter, Task};
 use jiff::{SignedDuration, Timestamp};
 use protocol::{
-    Action, Channel, Entry, Event, GeneralMessage, Mission, Report, Sprint, State, Update,
+    Action, Channel, Colleague, Entry, Event, GeneralMessage, Mission, Report, Sprint, State,
+    Update,
 };
 use uuid::Uuid;
 
@@ -23,6 +24,16 @@ pub enum Place {
     General,
     /// To one of them, in its conversation.
     Private { colleague: Uuid, conversation: Uuid },
+}
+
+impl Place {
+    /// The channel of a colleague.
+    pub fn private(colleague: &Colleague) -> Self {
+        Self::Private {
+            colleague: colleague.id,
+            conversation: colleague.conversation.id,
+        }
+    }
 }
 
 /// The messages of a channel, kept up to date.
