@@ -1,7 +1,7 @@
 # Versions
 
 
-## 1.1.0-rc.1 (2026-12-25)
+## 1.1.0-rc.2 (2026-12-25)
 
 ### Nouveautés
 
@@ -9,11 +9,17 @@
 - Gather all requests in one page
 - Follow repositories of GitHub, and write there once approved
 - Let colleagues look at images
+- Add the Nord, Dracula and Ayu themes
+- Paste screenshots and copied files in messages
+- Gather the same actions in a row in a single line
+- Name each part of what is asked for approval
 
 ### Corrections
 
 - Stay in a project that is renamed
 - Have colleagues see what others already answered in the general channel
+- Keep colleagues from erasing what others wrote in a file
+- Only ask to read what is a web page
 
 
 ## 1.0.0 (2026-12-25)
