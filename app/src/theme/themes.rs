@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui::{Hsla, Rgba, black, rgb, white};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 
+use super::palette::{self, Palette};
 use crate::i18n::tr;
 
 /// From <https://github.com/longbridge/gpui-component/tree/main/themes> (Apache 2.0),
@@ -24,16 +25,28 @@ pub enum ThemeId {
     CatppuccinFrappe,
     CatppuccinMacchiato,
     CatppuccinMocha,
+    Nord,
+    Dracula,
+    Alucard,
+    AyuLight,
+    AyuMirage,
+    AyuDark,
 }
 
 impl ThemeId {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 12] = [
         Self::ClassicDark,
         Self::ClassicWhite,
         Self::CatppuccinLatte,
         Self::CatppuccinFrappe,
         Self::CatppuccinMacchiato,
         Self::CatppuccinMocha,
+        Self::Nord,
+        Self::Dracula,
+        Self::Alucard,
+        Self::AyuLight,
+        Self::AyuMirage,
+        Self::AyuDark,
     ];
 
     /// As in the settings: it must never change.
@@ -45,6 +58,12 @@ impl ThemeId {
             Self::CatppuccinFrappe => "catppuccin_frappe",
             Self::CatppuccinMacchiato => "catppuccin_macchiato",
             Self::CatppuccinMocha => "catppuccin_mocha",
+            Self::Nord => "nord",
+            Self::Dracula => "dracula",
+            Self::Alucard => "dracula_alucard",
+            Self::AyuLight => "ayu_light",
+            Self::AyuMirage => "ayu_mirage",
+            Self::AyuDark => "ayu_dark",
         }
     }
 
@@ -60,22 +79,43 @@ impl ThemeId {
             Self::CatppuccinFrappe => tr!("theme-catppuccin-frappe"),
             Self::CatppuccinMacchiato => tr!("theme-catppuccin-macchiato"),
             Self::CatppuccinMocha => tr!("theme-catppuccin-mocha"),
+            Self::Nord => tr!("theme-nord"),
+            Self::Dracula => tr!("theme-dracula"),
+            Self::Alucard => tr!("theme-dracula-alucard"),
+            Self::AyuLight => tr!("theme-ayu-light"),
+            Self::AyuMirage => tr!("theme-ayu-mirage"),
+            Self::AyuDark => tr!("theme-ayu-dark"),
         }
     }
 
     /// Its position in the file of Catppuccin.
     fn flavor(self) -> Option<usize> {
         match self {
-            Self::ClassicDark | Self::ClassicWhite => None,
             Self::CatppuccinLatte => Some(0),
             Self::CatppuccinFrappe => Some(1),
             Self::CatppuccinMacchiato => Some(2),
             Self::CatppuccinMocha => Some(3),
+            _ => None,
+        }
+    }
+
+    fn palette(self) -> Option<&'static Palette> {
+        match self {
+            Self::Nord => Some(&palette::NORD),
+            Self::Dracula => Some(&palette::DRACULA),
+            Self::Alucard => Some(&palette::ALUCARD),
+            Self::AyuLight => Some(&palette::AYU_LIGHT),
+            Self::AyuMirage => Some(&palette::AYU_MIRAGE),
+            Self::AyuDark => Some(&palette::AYU_DARK),
+            _ => None,
         }
     }
 
     pub fn is_dark(self) -> bool {
-        !matches!(self, Self::ClassicWhite | Self::CatppuccinLatte)
+        !matches!(
+            self,
+            Self::ClassicWhite | Self::CatppuccinLatte | Self::Alucard | Self::AyuLight
+        )
     }
 
     /// Gives its colors to `theme`, with another accent if there is one.
@@ -89,12 +129,14 @@ impl ThemeId {
             let mut set: ThemeSet =
                 serde_json::from_str(CATPPUCCIN).expect("this file comes with the app");
             config = set.themes.swap_remove(flavor);
+        } else if let Some(palette) = self.palette() {
+            config = palette.config(config.mode);
         }
         theme.apply_config(&Rc::new(config));
         match self {
             Self::ClassicDark => paint_dark(theme),
             Self::ClassicWhite => paint_white(theme),
-            _ => paint_catppuccin(theme),
+            _ => paint_others(theme),
         }
         if let Some(accent) = accent {
             paint_accent(theme, rgb(accent).into());
@@ -177,8 +219,8 @@ fn paint_white(theme: &mut Theme) {
     theme.magenta = color(0x7c3aed);
 }
 
-/// The file has the colors, but some texts are too pale, and it does not know the sidebar.
-fn paint_catppuccin(theme: &mut Theme) {
+/// They have their colors, but some texts are too pale, and the sidebar has none.
+fn paint_others(theme: &mut Theme) {
     theme.sidebar = theme.title_bar;
     theme.sidebar_border = theme.title_bar_border;
     theme.sidebar_foreground = theme.foreground;
@@ -246,7 +288,7 @@ fn mix(color: Hsla, other: Hsla, share: f32) -> Hsla {
 }
 
 /// From 1 for the same color to 21 for black on white.
-fn contrast(a: Hsla, b: Hsla) -> f32 {
+pub(super) fn contrast(a: Hsla, b: Hsla) -> f32 {
     let light = |color: Hsla| {
         let color = Rgba::from(color);
         let [r, g, b] = [color.r, color.g, color.b].map(|part| {
@@ -265,7 +307,7 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{ACCENTS, Tint, human_message_of, request_of, tint_of};
+    use crate::theme::{ACCENTS, Tint, human_message_of, request_of, tint_of, to_hex};
 
     #[track_caller]
     fn check(theme: &Theme, what: &str, color: Hsla, behind: Hsla, least: f32) {
@@ -310,6 +352,32 @@ mod tests {
                 check(theme, "sidebar", side, theme.sidebar, TEXT);
                 let active = theme.sidebar_accent_foreground;
                 check(theme, "active", active, theme.sidebar_accent, TEXT);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn palettes_give_their_colors(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        for id in ThemeId::ALL {
+            let Some(palette) = id.palette() else {
+                continue;
+            };
+            let mut theme = Theme::default();
+            id.paint(&mut theme, None);
+            let shown = [
+                (theme.background, palette.background),
+                (theme.sidebar, palette.sidebar),
+                (theme.popover, palette.popover),
+                (theme.muted, palette.message),
+                (theme.sidebar_accent, palette.hover),
+                (theme.border, palette.border),
+                (theme.input, palette.field),
+                (theme.foreground, palette.text),
+                (theme.primary, palette.accent),
+            ];
+            for (color, expected) in shown {
+                assert_eq!(to_hex(color), expected, "{}", id.id());
             }
         }
     }

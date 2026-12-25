@@ -2,6 +2,7 @@
 //! here for those that it lacks.
 
 mod appearance;
+mod palette;
 mod themes;
 
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use gpui_component::{ActiveTheme, Theme};
 
 pub use appearance::{Appearance, DEFAULT_SIZE, SIZES, color_code, parse_color};
 pub use themes::ThemeId;
+use themes::{TEXT, contrast};
 
 use crate::storage;
 
@@ -118,7 +120,7 @@ pub struct Preview {
     pub accent: Hsla,
 }
 
-pub fn previews() -> [Preview; 6] {
+pub fn previews() -> [Preview; 12] {
     ThemeId::ALL.map(|id| {
         let mut theme = Theme::default();
         id.paint(&mut theme, None);
@@ -196,8 +198,14 @@ pub fn human_message(cx: &App) -> Hsla {
 }
 
 fn human_message_of(theme: &Theme) -> Hsla {
-    let share = if theme.is_dark() { 0.32 } else { 0.14 };
-    theme.background.blend(theme.primary.opacity(share))
+    let most = if theme.is_dark() { 0.32 } else { 0.14 };
+    let tinted = |share: f32| theme.background.blend(theme.primary.opacity(share));
+    // Less of a bright accent, for the text to be read.
+    let mut shares = [1.0, 0.85, 0.7, 0.55, 0.4]
+        .map(|part| tinted(most * part))
+        .into_iter();
+    let seen = shares.find(|color| contrast(theme.foreground, *color) >= TEXT);
+    seen.unwrap_or(theme.background)
 }
 
 /// Behind what needs an answer of the human.
