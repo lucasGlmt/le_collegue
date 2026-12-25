@@ -26,6 +26,7 @@
 mod anthropic;
 mod brain;
 mod http;
+mod look;
 mod mistral;
 mod openai;
 mod price;
@@ -37,6 +38,7 @@ use thiserror::Error;
 
 pub use anthropic::Anthropic;
 pub use brain::LlmBrain;
+pub use look::{Look, look};
 pub use mistral::Mistral;
 pub use openai::OpenAi;
 pub use price::{Price, Rates, Usage};
@@ -66,7 +68,7 @@ pub struct Request {
     pub system: String,
     /// The current situation.
     pub user: String,
-    /// PNG images to look at, in order. Not all models can.
+    /// PNG or JPEG images to look at, in order. Not all models can.
     pub images: Vec<Vec<u8>>,
     /// The tools to choose from.
     pub tools: Vec<Tool>,

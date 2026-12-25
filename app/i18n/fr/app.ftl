@@ -307,6 +307,7 @@ state-idle = En attente d'un message
 skill = { $name ->
     [list_files] Parcourir des fichiers
     [read_file] Lire un fichier
+    [look_at_image] Regarder une image
     [create_file] Créer un fichier
     [create_pdf] Créer un PDF
     [replace_file] Modifier un fichier

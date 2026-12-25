@@ -13,6 +13,7 @@ use skills::files::Workspace;
 use store::{ProjectOverview, Store, StoreError};
 use uuid::Uuid;
 
+use super::images::LOOK;
 use super::{Supervisor, SupervisorError, lock};
 
 /// Number of activities that an agent sees when it works on a project.
@@ -65,7 +66,7 @@ pub(super) fn fill_folder(
     let warn = |error: BoxError| tracing::warn!(%error, folder = path, "can't fill the folder");
     for entry in new {
         if let Event::SkillSucceeded { skill, input, .. } = &entry.event
-            && skill == READ_FILE
+            && (skill == READ_FILE || skill == LOOK)
         {
             workspace.keep_source(&path, input).unwrap_or_else(warn);
         }
@@ -113,6 +114,13 @@ fn sheet(
             }
             Action::Used { skill, input } if skill == READ_FILE || skill == READ_WEB_PAGE => {
                 let input = input.strip_suffix(" …").unwrap_or(input).trim();
+                if !sources.contains(&input) {
+                    sources.push(input);
+                }
+                Ok(())
+            }
+            Action::Used { skill, input } if skill == LOOK => {
+                let input = input.trim().lines().next().unwrap_or_default();
                 if !sources.contains(&input) {
                     sources.push(input);
                 }

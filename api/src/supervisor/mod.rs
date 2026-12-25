@@ -1,6 +1,7 @@
 //! Runs agents, without knowing how they are administered.
 
 mod action;
+mod images;
 mod missions;
 mod models;
 mod plugins;
@@ -96,6 +97,22 @@ pub trait AgentFactory: Send + Sync {
     ///
     /// Why it can't be read.
     fn file(&self, _path: &str) -> Result<Vec<u8>, BoxError> {
+        Err("there is no workspace".into())
+    }
+
+    /// Asks one of [`models`](Self::models), or the default one, what an image of the workspace
+    /// shows. It tells the meter what it consumes.
+    ///
+    /// # Errors
+    ///
+    /// Why the image can't be looked at, for the agent.
+    fn look(
+        &self,
+        _model: Option<&str>,
+        _meter: Meter,
+        _path: &str,
+        _question: &str,
+    ) -> Result<String, BoxError> {
         Err("there is no workspace".into())
     }
 
@@ -806,6 +823,12 @@ impl Supervisor {
     /// The skills that depend on neither the mission nor the state of the agent.
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
         let mut skills = self.factory.skills(mission);
+        if self.factory.workspace().is_some() {
+            skills.push(Box::new(images::LookAtImage {
+                supervisor: self.itself.clone(),
+                mission: mission.id(),
+            }));
+        }
         if let Some(colleague) = mission.colleague_id() {
             skills.extend(self.notify_skill(colleague));
         }

@@ -203,11 +203,22 @@ impl Workspace {
     fn read(&self, path: &str, start: usize) -> Result<String, BoxError> {
         let text = match is_document(&self.file(path)?) {
             true => self.shown(path, 0)?.text,
-            false => documents::decode(&self.bytes(path, MAX_SIZE)?).ok_or(
-                "this is neither a text, nor a PDF, a Word, an Excel or a PowerPoint document",
-            )?,
+            false => self.text(path).map_err(|error| {
+                let content = self.content(path).unwrap_or_default();
+                match documents::is_image(&content) {
+                    true => "this is an image: look at it with look_at_image".into(),
+                    false => error,
+                }
+            })?,
         };
         Ok(part(&text, start))
+    }
+
+    fn text(&self, path: &str) -> Result<String, BoxError> {
+        let text = documents::decode(&self.bytes(path, MAX_SIZE)?);
+        let refused =
+            "this is neither a text, nor a PDF, a Word, an Excel or a PowerPoint document";
+        Ok(text.ok_or(refused)?)
     }
 
     /// The whole content of a file.
@@ -217,6 +228,15 @@ impl Workspace {
     /// If it does not exist, is hidden, or has more than 20 MiB.
     pub fn content(&self, path: &str) -> Result<Vec<u8>, BoxError> {
         self.bytes(path, MAX_BINARY_SIZE)
+    }
+
+    /// A PNG or JPEG image, prepared for a model.
+    ///
+    /// # Errors
+    ///
+    /// If it can't be read, or is not such an image.
+    pub fn image(&self, path: &str) -> Result<documents::Image, BoxError> {
+        documents::image(&self.content(path)?)
     }
 
     pub(crate) fn bytes(&self, path: &str, max: u64) -> Result<Vec<u8>, BoxError> {
@@ -781,6 +801,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn images_are_not_read_as_texts() {
+        let mut fixture = Fixture::new();
+        // The start of any PNG image, then more than what a text can have.
+        let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+        image.resize(2 * 1024 * 1024, 0);
+        fixture.write("a.png", image);
+        let error = fixture.run("read_file", "a.png").unwrap_err();
+        assert!(error.to_string().contains("look_at_image"), "{error}");
     }
 
     #[test]
