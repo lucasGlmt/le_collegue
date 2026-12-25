@@ -18,7 +18,7 @@ Pour lui donner un fichier, déposez-le dans la conversation ou cliquez sur le t
 
 ## Donner votre accord
 
-Un collègue vous demande avant d'envoyer un mail, de créer une mission, de remplacer un fichier qui n'est pas de lui ou de lire un site inconnu. Un point orange signale qu'il attend. Vous voyez exactement ce qu'il veut faire.
+Un collègue vous demande avant d'envoyer un mail, de créer une mission, de remplacer un fichier qui n'est pas de lui ou de lire un site inconnu. Un point orange signale qu'il attend. La page « Demandes » réunit tout ce qui attend une réponse, les questions comprises : vous voyez exactement ce que chacun veut faire, et répondez sur place.
 
 Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver », dans l'app ou sur Telegram. « Toujours autoriser » vaut pour un site, et se retire dans Administration.
 

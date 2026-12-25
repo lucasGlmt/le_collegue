@@ -50,7 +50,7 @@ pub enum Change {
 }
 
 impl Change {
-    fn apply(&self, api: &dyn Api, id: Uuid) -> Result<(), Error> {
+    pub(super) fn apply(&self, api: &dyn Api, id: Uuid) -> Result<(), Error> {
         match self {
             Self::Act(actions) => actions
                 .iter()
@@ -122,12 +122,7 @@ impl OpenMission {
 
     /// Identifies what the agent waits for, if anything.
     pub fn pending_request(&self) -> Option<usize> {
-        match self.details.as_ref()?.mission.state {
-            State::AwaitingApproval { request, .. } | State::AwaitingAnswer { request, .. } => {
-                Some(request)
-            }
-            _ => None,
-        }
+        pending_request(&self.details.as_ref()?.mission)
     }
 
     /// Why the mission may be outdated.
@@ -190,6 +185,16 @@ impl OpenMission {
             Err(error) => self.error = Some(error),
         }
         cx.notify();
+    }
+}
+
+/// Identifies what a mission waits for, if anything: its position in the journal.
+pub fn pending_request(mission: &Mission) -> Option<usize> {
+    match mission.state {
+        State::AwaitingApproval { request, .. } | State::AwaitingAnswer { request, .. } => {
+            Some(request)
+        }
+        _ => None,
     }
 }
 

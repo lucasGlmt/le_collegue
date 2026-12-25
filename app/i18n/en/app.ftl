@@ -193,6 +193,8 @@ unheard = Message not delivered: no matching colleague is active.
 
 ## Approval requests
 
+human-requests = Requests
+no-request = Nobody waits for an answer from you.
 approve = Approve
 deny = Deny
 denied = denied

@@ -24,7 +24,8 @@ use crate::mission_form::{self, MissionForm};
 use crate::palette::{Command, Palette, TogglePalette};
 use crate::route::{Navigate, Route};
 use crate::screens::{
-    AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
+    AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, RequestsScreen,
+    WorkspaceScreen,
 };
 use crate::state::{Live, Missions, News, Place, Seen, find, is_previewable, last_message};
 use crate::theme::scaled;
@@ -140,7 +141,11 @@ impl AppView {
         self.channels.retain(|place, _| exists(*place));
         let is_open = match self.route {
             Route::Channel(place) | Route::Conversation { place, .. } => exists(place),
-            Route::Missions | Route::Mission(_) | Route::Workspace | Route::Administration => true,
+            Route::Requests
+            | Route::Missions
+            | Route::Mission(_)
+            | Route::Workspace
+            | Route::Administration => true,
         };
         if !is_open {
             self.navigate(Route::Channel(Place::General), window, cx);
@@ -350,6 +355,10 @@ impl AppView {
             show(screen, window, cx)
         };
         match route {
+            Route::Requests => {
+                let screen = cx.new(|cx| RequestsScreen::new(missions, window, cx));
+                show(screen, window, cx)
+            }
             Route::Missions => show(cx.new(|cx| MissionsScreen::new(missions, cx)), window, cx),
             Route::Mission(id) => mission(id, Route::Missions, window, cx),
             Route::Conversation { id, place } => mission(id, Route::Channel(place), window, cx),
@@ -394,6 +403,14 @@ impl AppView {
             Route::Channel(Place::General),
             cx,
         );
+        let requests = self.link(
+            "requests",
+            tr!("human-requests"),
+            Some(Icon::new(IconName::Hand).into_any_element()),
+            missions.all_waiting().len(),
+            Route::Requests,
+            cx,
+        );
         let colleagues: Vec<_> = missions
             .colleagues()
             .iter()
@@ -415,7 +432,8 @@ impl AppView {
             "missions",
             tr!("missions"),
             Some(Icon::new(IconName::ListTodo).into_any_element()),
-            missions.waiting(),
+            // They are counted in the requests.
+            0,
             Route::Missions,
             cx,
         );
@@ -484,6 +502,7 @@ impl AppView {
                         .pt_1()
                         .gap(px(2.0))
                         .child(general)
+                        .child(requests)
                         .child(workspace)
                         .child(missions)
                         .child(self.colleagues_title(cx))
@@ -633,7 +652,7 @@ mod tests {
     use client::Demo;
     use gpui::{Modifiers, SystemNotificationResponse, TestAppContext, VisualTestContext};
     use gpui_component::Root;
-    use protocol::{Action, State};
+    use protocol::{Action, Mission, State};
 
     use super::*;
 
@@ -679,6 +698,79 @@ mod tests {
         click(cx, "back");
         let route = view.read_with(cx, |view, _| view.route);
         assert_eq!(route, Route::Missions);
+    }
+
+    #[gpui::test]
+    fn all_requests_are_settled_in_one_place(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1300.0), gpui::px(1600.0)));
+        let waiting = || {
+            let conversations = demo.colleagues().unwrap().into_iter();
+            let all = conversations.map(|it| it.conversation);
+            all.chain(demo.missions().unwrap())
+                .filter(crate::state::is_waiting)
+                .collect::<Vec<_>>()
+        };
+        let all = waiting();
+        assert!(all.len() > 2);
+        let selector = |name: &str, id| -> &'static str { format!("{name}-{id}").leak() };
+        click(cx, "requests");
+        // The oldest one is above.
+        let asked = |mission: &Mission| {
+            let request = crate::state::pending_request(mission).unwrap();
+            demo.journal(mission.id, request).unwrap().entries[0].at
+        };
+        let top =
+            |cx: &mut VisualTestContext, id| cx.debug_bounds(selector("reply", id)).unwrap().top();
+        let mut sorted = all.clone();
+        sorted.sort_by_key(asked);
+        let tops: Vec<_> = sorted.iter().map(|it| top(cx, it.id)).collect();
+        assert!(tops.is_sorted(), "{tops:?}");
+
+        for mission in &all {
+            let id = mission.id;
+            let is_question = matches!(mission.state, State::AwaitingAnswer { .. });
+            click(cx, selector("reply", id));
+            cx.simulate_input("Plutôt demain");
+            click(
+                cx,
+                selector(if is_question { "answer" } else { "deny" }, id),
+            );
+            assert!(!waiting().iter().any(|it| it.id == id));
+            // Only this one goes away.
+            assert!(cx.debug_bounds(selector("reply", id)).is_none());
+            let journal = demo.journal(id, mission.journal_len).unwrap().entries;
+            let reply = format!("{:?}", journal[0].event);
+            assert!(reply.contains("Plutôt demain"), "{reply}");
+        }
+        assert!(waiting().is_empty());
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Requests);
+    }
+
+    #[gpui::test]
+    fn a_request_leads_to_its_work(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1300.0), gpui::px(1600.0)));
+        let mission = demo.missions().unwrap()[0].clone();
+        click(cx, "requests");
+        let approve = |id| -> &'static str { format!("approve-{id}").leak() };
+        assert!(cx.debug_bounds(approve(mission.id)).is_some());
+        // Settled elsewhere, such as from Telegram.
+        let request = crate::state::pending_request(&mission).unwrap();
+        demo.act(mission.id, &Action::Approve { request }).unwrap();
+        view.update(cx, |view, cx| {
+            let id = mission.id;
+            let update = protocol::Update::Mission { id };
+            view.live.update(cx, |_, cx| cx.emit(update));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(approve(mission.id)).is_none());
+
+        let ada = demo.colleagues().unwrap()[0].clone();
+        click(cx, format!("origin-{}", ada.conversation.id).leak());
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Channel(Place::private(&ada)));
     }
 
     #[gpui::test]

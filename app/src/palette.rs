@@ -246,6 +246,7 @@ impl Palette {
                             |it| presence(&it.conversation, is_busy, cx).into_any_element(),
                         )
                     }
+                    Command::Go(Route::Requests) => icon(IconName::Hand),
                     Command::Go(Route::Workspace) => icon(IconName::HardDrive),
                     Command::Go(Route::Administration) => icon(IconName::Settings),
                     Command::Go(Route::Channel(_) | Route::Conversation { .. }) => {
@@ -284,6 +285,7 @@ fn commands(missions: &Missions) -> Vec<(Command, String)> {
     let mut commands = vec![go(Route::Channel(Place::General), tr!("general"))];
     let colleagues = missions.colleagues().iter();
     commands.extend(colleagues.map(|it| go(Route::Channel(Place::private(it)), it.name.clone())));
+    commands.push(go(Route::Requests, tr!("human-requests")));
     commands.push(go(Route::Workspace, tr!("workspace")));
     commands.push(go(Route::Missions, tr!("missions")));
     commands.push(go(Route::Administration, tr!("administration")));

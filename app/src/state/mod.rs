@@ -32,7 +32,7 @@ pub use files::{FileError, download};
 pub use live::Live;
 pub use missions::Missions;
 pub use news::{News, Seen, find, last_message};
-pub use open_mission::{Change, Changed, OpenMission};
+pub use open_mission::{Change, Changed, OpenMission, pending_request};
 pub use preview::{Preview, PreviewError, Sheet, is_previewable, preview};
 pub use projects::Projects;
 pub use thread::{Line, Notice, Place, Thread, Unsent, is_waiting};

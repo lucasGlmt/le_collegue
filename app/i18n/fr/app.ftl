@@ -196,6 +196,9 @@ unheard = Message non distribué : aucun collègue concerné n'est actif.
 
 ## Demandes d'accord
 
+human-requests = Demandes
+no-request = Personne n'attend de réponse de votre part.
+
 approve = Approuver
 deny = Refuser
 denied = refusé

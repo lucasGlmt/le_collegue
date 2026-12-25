@@ -11,6 +11,8 @@ pub enum Route {
         id: Uuid,
         place: Place,
     },
+    /// What waits for the human.
+    Requests,
     Missions,
     Mission(Uuid),
     Workspace,
