@@ -1,6 +1,8 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use protocol::{Cap, Colleague, ErrorBody, Instructions, NewColleague, ReadMark, Round};
+use protocol::{
+    Cap, Colleague, ErrorBody, Instructions, ModelChoice, NewColleague, ReadMark, Round,
+};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -18,6 +20,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(instruct))
         .routes(routes!(set_cap))
         .routes(routes!(set_round))
+        .routes(routes!(set_model))
         .routes(routes!(mark_read))
 }
 
@@ -34,6 +37,7 @@ fn describe(view: ColleagueView) -> Colleague {
         name: view.colleague.name().into(),
         instructions: view.colleague.instructions().into(),
         round: view.round,
+        model: view.model,
         unread: view.unread,
         conversation: mission(&view.conversation),
     }
@@ -73,7 +77,7 @@ async fn create(
     Json(new): Json<NewColleague>,
 ) -> Result<(StatusCode, axum::Json<Colleague>), ApiError> {
     let colleague = blocking(supervisor, move |supervisor| {
-        supervisor.create_colleague(&new.name, &new.instructions)
+        supervisor.create_colleague(&new.name, &new.instructions, new.model.as_deref())
     })
     .await?;
     Ok((StatusCode::CREATED, axum::Json(describe(colleague))))
@@ -161,6 +165,43 @@ async fn set_round(
 ) -> Result<axum::Json<Colleague>, ApiError> {
     let colleague = blocking(supervisor, move |supervisor| {
         supervisor.set_round(id, round.at)
+    })
+    .await?;
+    Ok(axum::Json(describe(colleague)))
+}
+
+/// Choose the model that a colleague usually relies on
+///
+/// In its conversation and all its missions, except those that have their own model. It does
+/// from its next decision, without being woken up.
+#[utoipa::path(
+    put,
+    path = "/{id}/model",
+    tag = "colleagues",
+    operation_id = "choose_colleague_model",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    request_body = ModelChoice,
+    responses(
+        (status = OK, body = Colleague),
+        (
+            status = UNPROCESSABLE_ENTITY,
+            description = "Unknown colleague or model",
+            body = ErrorBody
+        ),
+        (
+            status = CONFLICT,
+            description = "The spending is limited, but the price of the model is not known",
+            body = ErrorBody
+        ),
+    )
+)]
+async fn set_model(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(choice): Json<ModelChoice>,
+) -> Result<axum::Json<Colleague>, ApiError> {
+    let colleague = blocking(supervisor, move |supervisor| {
+        supervisor.set_model(id, choice.model.as_deref())
     })
     .await?;
     Ok(axum::Json(describe(colleague)))

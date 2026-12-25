@@ -575,6 +575,11 @@ impl Engine {
         }
     }
 
+    /// Replaces what decides, from the next decision on.
+    pub fn replace_brain(&mut self, brain: Box<dyn Brain>) {
+        self.brain = brain;
+    }
+
     /// Replaces all skills, if none has the same name as another.
     ///
     /// # Errors

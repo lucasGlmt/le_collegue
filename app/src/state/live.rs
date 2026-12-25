@@ -74,7 +74,11 @@ mod tests {
         thread::spawn(move || follow(&*api, &sender));
 
         assert_eq!(updates.recv_blocking(), Ok(Update::Everything));
-        let id = demo.create_colleague("Ada", "").unwrap().conversation.id;
+        let id = demo
+            .create_colleague("Ada", "", None)
+            .unwrap()
+            .conversation
+            .id;
         assert_eq!(updates.recv_blocking(), Ok(Update::Everything));
         demo.act(id, &protocol::Action::Pause).unwrap();
         assert_eq!(updates.recv_blocking(), Ok(Update::Mission { id }));

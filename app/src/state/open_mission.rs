@@ -45,6 +45,8 @@ pub enum Change {
     Trust { site: String, request: usize },
     /// Give it to a colleague, or to nobody.
     Assign(Option<Uuid>),
+    /// Rely on this model, or on the one of its colleague.
+    Model(Option<String>),
 }
 
 impl Change {
@@ -55,6 +57,7 @@ impl Change {
                 .try_for_each(|action| api.act(id, action).map(drop)),
             Self::Trust { site, request } => trust(api, id, site, *request).map(drop),
             Self::Assign(colleague) => api.assign(id, *colleague).map(drop),
+            Self::Model(model) => api.set_mission_model(id, model.as_deref()).map(drop),
         }
     }
 }

@@ -132,7 +132,8 @@ error-refused = { $code ->
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
     [invalid_account] Ce nom est déjà utilisé, ou trop long.
     [invalid_settings] Configuration incomplète ou invalide.
-    [unknown_price] Plafond impossible : le prix du modèle est inconnu.
+    [unknown_price] Le prix du modèle est inconnu : aucun plafond ne peut s'appliquer.
+    [unknown_model] Ce modèle n'est plus proposé par le serveur.
     [agent_stopped] Ce collègue est arrêté à la suite d'une erreur. Consultez les journaux du serveur.
     [internal] Erreur interne du serveur. Consultez ses journaux.
    *[other] Demande refusée par le serveur : { $message }
@@ -458,14 +459,14 @@ language-system = Langue du système
 language-unsaved = La langue n'a pas pu être enregistrée. Elle devra être choisie au prochain lancement.
 
 server = Serveur
-setup-model = Modèle
+setup-model = Modèle par défaut
 setup-price = Prix
 setup-price-value = { $input } en entrée, { $output } en sortie, par million de tokens
 setup-price-unknown = Inconnu
 setup-sites = Sites lus sans accord
 setup-sites-none = Aucun
 setup-version = Version de l'API
-setup-help = Ces réglages se modifient dans le fichier .env du serveur.
+setup-help = Ces réglages se modifient dans le fichier .env du serveur. Pour proposer les modèles d'un autre fournisseur, ajoutez-y sa clé.
 
 ## Workspace
 
@@ -579,3 +580,21 @@ search = Rechercher
 accent = Couleur d'accent
 reset = Rétablir
 appearance-unsaved = L'apparence n'a pas pu être enregistrée. Elle devra être choisie au prochain lancement.
+
+## Modèles
+
+model = Modèle
+model-help = Utilisé dans sa conversation et ses missions, sauf celles où vous en choisissez un autre.
+model-choose = Changer de modèle
+model-default = Par défaut : { $name }
+model-usual = Habituel : { $name }
+model-unavailable = { $name } (indisponible)
+model-prices = Prix par million de tokens, en entrée / en sortie
+model-changed = Modèle modifié. Il servira dès la prochaine étape.
+provider = { $id ->
+    [openai] OpenAI
+    [mistral] Mistral
+    [anthropic] Anthropic
+   *[other] { $id }
+}
+model-price = { $input } / { $output }

@@ -9,9 +9,9 @@ use protocol::{
     Account, AccountDetails, AccountTool, Action, Administration, Author, Channel, Colleague,
     ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage,
     JournalPage, MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
-    MissionStatus, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Promise,
-    PromiseChange, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text,
-    ToolAccess, ToolChoice, Update,
+    MissionStatus, Model, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project,
+    Promise, PromiseChange, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus,
+    Text, ToolAccess, ToolChoice, Update,
 };
 use uuid::Uuid;
 
@@ -50,6 +50,7 @@ struct Member {
     name: String,
     instructions: String,
     round: Option<Time>,
+    model: Option<String>,
     conversation: Simulated,
     read: Timestamp,
     /// Since the start of the month, its missions excluded.
@@ -80,6 +81,7 @@ impl Member {
             name: self.name.clone(),
             instructions: self.instructions.clone(),
             round: self.round,
+            model: self.model.clone(),
             unread: self.unread(),
             conversation: self.conversation.mission.clone(),
         }
@@ -125,6 +127,7 @@ impl Demo {
         world.announce("Bonjour à tous ! Qui peut préparer la réunion de jeudi ?");
         world.announce("Merci ! @Marcel, tu apportes les chiffres ?");
 
+        world.members[0].conversation.mission.model = Some("anthropic/claude-sonnet-5-6".into());
         world.members[0].round = Some(Time::constant(9, 0, 0, 0));
         let conversation = &mut world.members[0].conversation;
         conversation.promise("Préparer l'ordre du jour de jeudi", 26);
@@ -321,6 +324,7 @@ impl World {
             name: name.into(),
             instructions: instructions.into(),
             round: None,
+            model: None,
             conversation,
             read: Timestamp::UNIX_EPOCH,
             spent: Spent::default(),
@@ -432,6 +436,7 @@ impl Simulated {
                 journal_len: 0,
                 sprint: None,
                 promises: Vec::new(),
+                model: None,
             },
             is_conversation: false,
             suspended: None,
@@ -833,13 +838,49 @@ impl Api for Demo {
         Ok(self.world().members.iter().map(Member::describe).collect())
     }
 
-    fn create_colleague(&self, name: &str, instructions: &str) -> Result<Colleague, Error> {
+    fn models(&self) -> Result<Vec<Model>, Error> {
+        Ok(models())
+    }
+
+    fn set_model(&self, colleague: Uuid, model: Option<&str>) -> Result<Colleague, Error> {
+        let mut world = self.world();
+        let member = world.member(colleague)?;
+        check_model(model)?;
+        member.model = model.map(str::to_owned);
+        let colleague = member.describe();
+        world.publish(Update::Everything);
+        Ok(colleague)
+    }
+
+    fn set_mission_model(&self, id: Uuid, model: Option<&str>) -> Result<Mission, Error> {
+        let mut world = self.world();
+        let simulated = world.find(id)?;
+        if simulated.is_over() {
+            return Err(refused("mission_over", "the mission is over"));
+        }
+        check_model(model)?;
+        simulated.mission.model = model.map(str::to_owned);
+        let mission = simulated.mission.clone();
+        world.publish(Update::Mission { id });
+        Ok(mission)
+    }
+
+    fn create_colleague(
+        &self,
+        name: &str,
+        instructions: &str,
+        model: Option<&str>,
+    ) -> Result<Colleague, Error> {
         if name.trim().is_empty() {
             return Err(refused("invalid_colleague", "a colleague needs a name"));
         }
         check_instructions(instructions)?;
+        check_model(model)?;
         let mut world = self.world();
-        let colleague = world.add_colleague(name, instructions);
+        let id = world.add_colleague(name, instructions).id;
+        let member = world.member(id)?;
+        member.model = model.map(str::to_owned);
+        let colleague = member.describe();
         world.publish(Update::Everything);
         Ok(colleague)
     }
@@ -898,13 +939,21 @@ impl Api for Demo {
         Ok(self.world().find(id)?.mission.clone())
     }
 
-    fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error> {
+    fn create_mission(
+        &self,
+        colleague: Uuid,
+        objective: &str,
+        model: Option<&str>,
+    ) -> Result<Mission, Error> {
         let mut world = self.world();
         world.member(colleague)?;
         if objective.trim().is_empty() {
             return Err(refused("invalid_mission", "a mission needs an objective"));
         }
-        let mission = world.add(colleague, objective).mission.clone();
+        check_model(model)?;
+        let simulated = world.add(colleague, objective);
+        simulated.mission.model = model.map(str::to_owned);
+        let mission = simulated.mission.clone();
         world.publish(Update::Everything);
         Ok(mission)
     }
@@ -1237,6 +1286,65 @@ fn works(id: &str) -> Text {
 }
 
 /// What an account of MCP offers.
+/// Some of those that a server offers.
+fn models() -> Vec<Model> {
+    // Prices are in thousandths of a dollar.
+    [
+        ("openai", "gpt-6-luna", "GPT-6 Luna", 100, 500),
+        ("openai", "gpt-6.2-sol", "GPT-6.2 Sol", 2_000, 10_000),
+        (
+            "mistral",
+            "mistral-large-4-0",
+            "Mistral Large 4",
+            700,
+            2_100,
+        ),
+        (
+            "anthropic",
+            "claude-haiku-5-5",
+            "Claude Haiku 5.5",
+            100,
+            500,
+        ),
+        (
+            "anthropic",
+            "claude-sonnet-5-6",
+            "Claude Sonnet 5.6",
+            2_000,
+            10_000,
+        ),
+        (
+            "anthropic",
+            "claude-opus-5-6",
+            "Claude Opus 5.6",
+            4_000,
+            20_000,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (provider, model, name, input, output))| Model {
+        id: format!("{provider}/{model}"),
+        provider: provider.into(),
+        name: name.into(),
+        price: Some(Price {
+            input: input * 1_000,
+            output: output * 1_000,
+        }),
+        is_default: index == 0,
+    })
+    .collect()
+}
+
+fn check_model(model: Option<&str>) -> Result<(), Error> {
+    match model {
+        Some(id) if models().iter().all(|it| it.id != id) => {
+            Err(refused("unknown_model", "this model is not available"))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn tools() -> Vec<AccountTool> {
     [
         ("list_issues", "Lists the issues of a repository."),
