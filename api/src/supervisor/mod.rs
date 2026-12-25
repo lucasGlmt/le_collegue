@@ -823,7 +823,12 @@ impl Supervisor {
     /// The skills that depend on neither the mission nor the state of the agent.
     fn skills(&self, mission: &Mission) -> Vec<Box<dyn Skill>> {
         let mut skills = self.factory.skills(mission);
-        if self.factory.workspace().is_some() {
+        if let Some(workspace) = self.factory.workspace() {
+            if let Some(id) = mission.colleague_id()
+                && let Ok(colleague) = self.find_colleague(id)
+            {
+                workspace.introduce(id, colleague.name());
+            }
             skills.push(Box::new(images::LookAtImage {
                 supervisor: self.itself.clone(),
                 mission: mission.id(),

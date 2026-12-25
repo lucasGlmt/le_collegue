@@ -759,6 +759,7 @@ impl Engine {
             return Err(EngineError::NoPendingApproval);
         };
 
+        self.abandon();
         self.state = State::Ready;
         self.log(
             now,
@@ -932,7 +933,10 @@ impl Engine {
     ///
     /// See [`Mission::pause`].
     pub fn pause(&mut self) -> Result<(), MissionError> {
-        self.mission.pause()
+        self.mission.pause()?;
+        // It may last: others must not wait for it.
+        self.abandon();
+        Ok(())
     }
 
     /// Resumes the mission where it was paused.
@@ -965,6 +969,7 @@ impl Engine {
             return Ok(());
         }
         self.colleague = colleague.cloned();
+        self.abandon();
 
         // The next one has its own budget.
         if matches!(self.state, State::AwaitingApproval { .. }) || self.is_out_of_budget() {
@@ -994,6 +999,7 @@ impl Engine {
     ) -> Result<(), MissionError> {
         let objective = objective.into();
         self.mission.redefine(objective.clone())?;
+        self.abandon();
         self.state = State::Ready;
         self.log(now, Event::Redefined { objective });
         Ok(())
@@ -1005,7 +1011,9 @@ impl Engine {
     ///
     /// See [`Mission::cancel`].
     pub fn cancel(&mut self) -> Result<(), MissionError> {
-        self.mission.cancel()
+        self.mission.cancel()?;
+        self.abandon();
+        Ok(())
     }
 
     /// What the engine is doing.
@@ -1455,6 +1463,15 @@ impl Engine {
         change(&mut sprint)?;
         self.log(now, Event::SprintChanged { sprint });
         Ok(())
+    }
+
+    /// Tells the skill that waits for an approval that it may not run.
+    fn abandon(&mut self) {
+        if let State::AwaitingApproval { skill, input } = &self.state
+            && let Some(index) = self.infos.iter().position(|info| info.name == *skill)
+        {
+            self.skills[index].abandon(input);
+        }
     }
 
     fn run_skill(&mut self, now: SystemTime, skill: String, input: String) {

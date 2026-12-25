@@ -9,14 +9,17 @@
 //! | `replace_own_file`, only on files that the same agent created and that nobody changed since | no |
 //! | `replace_file` | yes |
 //!
+//! Only one agent at a time changes a file, from what it holds now: the others are told to
+//! read it again, or to wait. The human is never kept from anything.
+//!
 //! What agents read is sent to their LLM: only put in the workspace what its
 //! provider may see.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
@@ -39,6 +42,8 @@ pub(crate) const MAX_BINARY_SIZE: u64 = 20 * 1024 * 1024;
 /// How many names a path can have. Each folder is opened from the previous ones, so that
 /// hundreds of them would keep everyone else from writing for a long time.
 const MAX_DEPTH: usize = 32;
+/// How long a file is kept for an agent while the human does not answer.
+const MAX_HOLD: Duration = Duration::from_secs(60 * 60);
 /// Pages of a PDF shown as images.
 const MAX_PAGES: usize = 6;
 /// Where the fonts of documents are.
@@ -57,6 +62,143 @@ pub struct Workspace {
     pub(crate) directory: Arc<Dir>,
     /// Held while [`CREATED`] and the files it describes change.
     pub(crate) writing: Arc<Mutex<()>>,
+    /// The files that an agent asked the human to let it change.
+    held: Arc<Mutex<HashMap<PathBuf, Hold>>>,
+    /// The names of agents, to tell the others who holds a file.
+    names: Arc<Mutex<HashMap<Uuid, String>>>,
+}
+
+/// A file kept for an agent.
+#[derive(Debug)]
+struct Hold {
+    /// The [`Session`] that has it.
+    session: Uuid,
+    owner: Uuid,
+    until: Instant,
+}
+
+/// What an agent knows of the files, for as long as it runs.
+#[derive(Debug)]
+struct Session {
+    workspace: Workspace,
+    id: Uuid,
+    owner: Uuid,
+    /// Fingerprints of the files as it last read or wrote them.
+    known: Mutex<HashMap<PathBuf, String>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        lock(&self.workspace.held).retain(|_, hold| hold.session != self.id);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Session {
+    fn learn(&self, path: PathBuf, content: &[u8]) {
+        lock(&self.known).insert(path, fingerprint(content));
+    }
+
+    fn read(&self, input: &str) -> Result<String, BoxError> {
+        let (path, start) = split_start(input)?;
+        // Before the text: a change meanwhile has to be noticed.
+        let seen = self.workspace.content(path).map(|it| fingerprint(&it));
+        let text = self.workspace.read(path, start)?;
+        // With the next parts of a file that changed, the first ones are outdated.
+        if start == 0 {
+            lock(&self.known).insert(self.workspace.file(path)?, seen?);
+        }
+        Ok(text)
+    }
+
+    fn create(&self, path: &str, content: &str) -> Result<(), BoxError> {
+        let content = content.as_bytes();
+        self.workspace.create(self.owner, path, content)?;
+        self.learn(self.workspace.file(path)?, content);
+        Ok(())
+    }
+
+    fn replace_own(&self, path: &str, content: &str) -> Result<(), BoxError> {
+        let content = content.as_bytes();
+        let file = self.workspace.writable(path)?;
+        self.check_free(&file)?;
+        self.workspace.replace_own(self.owner, path, content)?;
+        self.learn(file, content);
+        Ok(())
+    }
+
+    /// Finds out whether a file can be replaced by this agent.
+    fn check(&self, path: &str) -> Result<PathBuf, BoxError> {
+        let path = self.workspace.writable(path)?;
+        let metadata = self.workspace.directory.symlink_metadata(&path);
+        if !metadata.is_ok_and(|it| it.is_file()) {
+            return Err("there is no such file: use create_file for a new one".into());
+        }
+        self.check_free(&path)?;
+        let current = fingerprint(&self.workspace.directory.read(&path)?);
+        match lock(&self.known).get(&path) {
+            Some(known) if *known == current => Ok(path),
+            Some(_) => Err(
+                "this file changed since you read it: read it again from its start, \
+                            then keep these changes in what you write"
+                    .into(),
+            ),
+            None => Err("read this file from its start before you replace it".into()),
+        }
+    }
+
+    /// Whether no other agent holds a file.
+    fn check_free(&self, path: &Path) -> Result<(), BoxError> {
+        let held = lock(&self.workspace.held);
+        match held.get(path).filter(|hold| hold.is_by_other(self.id)) {
+            Some(hold) => Err(self.workspace.refusal(hold)),
+            None => Ok(()),
+        }
+    }
+
+    /// Keeps a file for this agent until the human decides.
+    fn hold(&self, path: PathBuf) -> Result<(), BoxError> {
+        let mut held = lock(&self.workspace.held);
+        // Others may have asked since it was checked.
+        if let Some(hold) = held.get(&path).filter(|hold| hold.is_by_other(self.id)) {
+            return Err(self.workspace.refusal(hold));
+        }
+        let hold = Hold {
+            session: self.id,
+            owner: self.owner,
+            until: Instant::now() + MAX_HOLD,
+        };
+        held.insert(path, hold);
+        Ok(())
+    }
+
+    fn release(&self, path: &str) {
+        if let Ok(path) = self.workspace.file(path) {
+            let mut held = lock(&self.workspace.held);
+            if held.get(&path).is_some_and(|hold| hold.session == self.id) {
+                held.remove(&path);
+            }
+        }
+    }
+
+    /// Replaces any file, as allowed by a human, unless it changed since.
+    fn replace(&self, path: &str, content: &str) -> Result<(), BoxError> {
+        let content = content.as_bytes();
+        let _writing = lock(&self.workspace.writing);
+        let file = self.check(path)?;
+        self.workspace.replace(self.owner, &file, content)?;
+        self.learn(file, content);
+        Ok(())
+    }
+}
+
+impl Hold {
+    fn is_by_other(&self, session: Uuid) -> bool {
+        self.session != session && self.until > Instant::now()
+    }
 }
 
 /// A file or a folder of a [`Workspace`].
@@ -112,6 +254,8 @@ impl Workspace {
         Ok(Self {
             directory: Arc::new(directory),
             writing: Arc::default(),
+            held: Arc::default(),
+            names: Arc::default(),
         })
     }
 
@@ -120,14 +264,35 @@ impl Workspace {
     /// Files are remembered as created by their owner, which must thus stay the
     /// same after a restart.
     pub fn skills(&self, owner: Uuid) -> Vec<Box<dyn Skill>> {
+        let session = Arc::new(Session {
+            workspace: self.clone(),
+            id: Uuid::new_v4(),
+            owner,
+            known: Mutex::default(),
+        });
         vec![
             Box::new(ListFiles(self.clone())),
-            Box::new(ReadFile(self.clone())),
-            Box::new(CreateFile(self.clone(), owner)),
+            Box::new(ReadFile(Arc::clone(&session))),
+            Box::new(CreateFile(Arc::clone(&session))),
             Box::new(CreatePdf(self.clone(), owner)),
-            Box::new(ReplaceOwnFile(self.clone(), owner)),
-            Box::new(ReplaceFile(self.clone(), owner)),
+            Box::new(ReplaceOwnFile(Arc::clone(&session))),
+            Box::new(ReplaceFile(session)),
         ]
+    }
+
+    /// Gives the name of an agent, for the others to know who holds a file.
+    pub fn introduce(&self, owner: Uuid, name: &str) {
+        lock(&self.names).insert(owner, name.into());
+    }
+
+    fn refusal(&self, hold: &Hold) -> BoxError {
+        let names = lock(&self.names);
+        let name = names.get(&hold.owner).map_or("another colleague", |it| it);
+        format!(
+            "{name} is changing this file, and waits for the approval of the human: you can read \
+             it, but not change it for now. Try again later, or tell the human what you wait for"
+        )
+        .into()
     }
 
     /// Writes a path in a single way. Empty means the workspace itself.
@@ -408,20 +573,15 @@ impl Workspace {
         }
     }
 
-    /// Replaces any file, as allowed by a human.
-    fn replace(&self, owner: Uuid, path: &str, content: &str) -> Result<(), BoxError> {
-        let path = self.writable(path)?;
-        if !self.directory.symlink_metadata(&path)?.is_file() {
-            return Err("this is not a file".into());
-        }
-        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Replaces a file that was checked, while [`writing`](Self::writing) is held.
+    fn replace(&self, owner: Uuid, path: &Path, content: &[u8]) -> Result<(), BoxError> {
         let mut created = self.created()?;
-        self.write(&path, content.as_bytes())?;
+        self.write(path, content)?;
 
         // It does not become the owner of what it did not create.
-        match created.get_mut(&path) {
+        match created.get_mut(path) {
             Some(origin) if origin.owner == owner => {
-                *origin = Origin::new(owner, content.as_bytes());
+                *origin = Origin::new(owner, content);
                 self.save_created(&created)
             }
             _ => Ok(()),
@@ -622,7 +782,7 @@ fn is_document(path: &Path) -> bool {
             .any(|it| has_extension(path, it))
 }
 
-struct ReadFile(Workspace);
+struct ReadFile(Arc<Session>);
 
 impl Skill for ReadFile {
     fn name(&self) -> &str {
@@ -646,12 +806,11 @@ impl Skill for ReadFile {
     }
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
-        let (path, start) = split_start(input)?;
-        self.0.read(path, start)
+        self.0.read(input)
     }
 }
 
-struct CreateFile(Workspace, Uuid);
+struct CreateFile(Arc<Session>);
 
 impl Skill for CreateFile {
     fn name(&self) -> &str {
@@ -670,7 +829,7 @@ impl Skill for CreateFile {
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         let (path, content) = split(input);
-        self.0.create(self.1, path, content.as_bytes())?;
+        self.0.create(path, content)?;
         Ok("file created".into())
     }
 }
@@ -704,7 +863,7 @@ impl Skill for CreatePdf {
     }
 }
 
-struct ReplaceOwnFile(Workspace, Uuid);
+struct ReplaceOwnFile(Arc<Session>);
 
 impl Skill for ReplaceOwnFile {
     fn name(&self) -> &str {
@@ -722,12 +881,12 @@ impl Skill for ReplaceOwnFile {
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         let (path, content) = split(input);
-        self.0.replace_own(self.1, path, content.as_bytes())?;
+        self.0.replace_own(path, content)?;
         Ok("file replaced".into())
     }
 }
 
-struct ReplaceFile(Workspace, Uuid);
+struct ReplaceFile(Arc<Session>);
 
 impl Skill for ReplaceFile {
     fn name(&self) -> &str {
@@ -736,16 +895,27 @@ impl Skill for ReplaceFile {
 
     fn description(&self) -> &str {
         "Replaces the whole content of an existing text file of the workspace. The first line of \
-         the input is its relative path, the following ones its new content."
+         the input is its relative path, the following ones its new content. Read it before, and \
+         keep what others wrote in it. Only one colleague at a time can change a file."
     }
 
     fn requires_approval(&self) -> bool {
         true
     }
 
+    fn check(&self, input: &str) -> Result<(), BoxError> {
+        self.0.hold(self.0.check(split(input).0)?)
+    }
+
+    fn abandon(&mut self, input: &str) {
+        self.0.release(split(input).0);
+    }
+
     fn run(&mut self, input: &str) -> Result<String, BoxError> {
         let (path, content) = split(input);
-        self.0.replace(self.1, path, content)?;
+        let replaced = self.0.replace(path, content);
+        self.0.release(path);
+        replaced?;
         Ok("file replaced".into())
     }
 }
@@ -765,22 +935,27 @@ mod tests {
     /// A workspace next to a secret file, both deleted at the end of the test.
     struct Fixture {
         root: PathBuf,
+        workspace: Workspace,
         skills: Vec<Box<dyn Skill>>,
     }
 
     impl Fixture {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("skills-test-{}", Uuid::new_v4()));
-            let skills = Workspace::open(root.join("workspace"))
-                .unwrap()
-                .skills(OWNER);
+            let workspace = Workspace::open(root.join("workspace")).unwrap();
+            let skills = workspace.skills(OWNER);
             fs::write(root.join("secret.txt"), "secret").unwrap();
-            Self { root, skills }
+            Self {
+                root,
+                workspace,
+                skills,
+            }
         }
 
         /// Opens the same workspace again, for this owner.
         fn restart(&mut self, owner: Uuid) {
-            self.skills = Workspace::open(self.path("")).unwrap().skills(owner);
+            self.workspace = Workspace::open(self.path("")).unwrap();
+            self.skills = self.workspace.skills(owner);
         }
 
         fn path(&self, name: &str) -> PathBuf {
@@ -1012,6 +1187,7 @@ mod tests {
         assert!(fixture.run("replace_file", "a.txt\nafter").is_err());
 
         fixture.write("a.txt", "before");
+        fixture.run("read_file", "a.txt").unwrap();
         fixture.run("replace_file", "a.txt\nafter").unwrap();
         assert_eq!(fs::read_to_string(fixture.path("a.txt")).unwrap(), "after");
         assert_eq!(fs::read_dir(fixture.path("")).unwrap().count(), 1);
@@ -1187,5 +1363,105 @@ mod tests {
                 .run("create_file", "directory/config\nhacked")
                 .is_err()
         );
+    }
+
+    /// Two agents on the same files, as in the app.
+    fn two(fixture: &Fixture) -> [Fixture; 2] {
+        let workspace = Workspace::open(fixture.path("")).unwrap();
+        workspace.introduce(OWNER, "Ada");
+        [OWNER, OTHER].map(|owner| Fixture {
+            root: fixture.root.join("none"),
+            skills: workspace.skills(owner),
+            workspace: workspace.clone(),
+        })
+    }
+
+    fn ask(agent: &Fixture, input: &str) -> Result<(), String> {
+        let skill = agent.skills.iter().find(|it| it.name() == "replace_file");
+        skill
+            .unwrap()
+            .check(input)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn nobody_loses_what_another_wrote() {
+        let fixture = Fixture::new();
+        fixture.write("list.md", "Tea");
+        let [mut ada, mut bob] = two(&fixture);
+
+        assert!(
+            ask(&ada, "list.md\nTea, milk")
+                .unwrap_err()
+                .contains("read")
+        );
+        ada.run("read_file", "list.md").unwrap();
+        bob.run("read_file", "list.md").unwrap();
+        ask(&ada, "list.md\nTea, milk").unwrap();
+        // Asking again is not being someone else.
+        ask(&ada, "list.md\nTea, milk").unwrap();
+        let refused = ask(&bob, "list.md\nTea, bread").unwrap_err();
+        assert!(refused.starts_with("Ada is changing"), "{refused}");
+        assert_eq!(bob.run("read_file", "list.md").unwrap(), "Tea");
+        ada.run("replace_file", "list.md\nTea, milk").unwrap();
+
+        // It is free, but not what he read.
+        let refused = ask(&bob, "list.md\nTea, bread").unwrap_err();
+        assert!(refused.contains("changed since"), "{refused}");
+        assert!(bob.run("replace_file", "list.md\nTea, bread").is_err());
+        bob.run("read_file", "list.md").unwrap();
+        ask(&bob, "list.md\nTea, milk, bread").unwrap();
+        // The human goes first, even between the request and the approval.
+        fixture.write("list.md", "Coffee");
+        let late = bob.run("replace_file", "list.md\nTea, milk, bread");
+        assert!(late.unwrap_err().contains("changed since"));
+        assert_eq!(
+            fs::read_to_string(fixture.path("list.md")).unwrap(),
+            "Coffee"
+        );
+    }
+
+    #[test]
+    fn files_are_free_again_once_nobody_needs_them() {
+        let fixture = Fixture::new();
+        let [mut ada, mut bob] = two(&fixture);
+        bob.run("create_file", "list.md\nTea").unwrap();
+        ada.run("read_file", "list.md").unwrap();
+
+        ask(&ada, "list.md\nMilk").unwrap();
+        let own = "list.md\nTea, bread";
+        assert!(bob.run("replace_own_file", own).is_err());
+        let skill = ada.skills.iter_mut().find(|it| it.name() == "replace_file");
+        skill.unwrap().abandon("list.md\nMilk");
+        bob.run("replace_own_file", own).unwrap();
+
+        // The human does not answer.
+        ada.run("read_file", "list.md").unwrap();
+        ask(&ada, "list.md\nMilk").unwrap();
+        assert!(ask(&bob, own).is_err());
+        let expire = |agent: &Fixture| {
+            let workspace = &agent.workspace;
+            for hold in lock(&workspace.held).values_mut() {
+                hold.until = Instant::now();
+            }
+        };
+        expire(&ada);
+        ask(&bob, own).unwrap();
+        // The agent stops.
+        drop(bob);
+        ada.run("replace_file", "list.md\nMilk").unwrap();
+    }
+
+    #[test]
+    fn parts_of_a_file_that_changed_are_not_the_whole_file() {
+        let mut fixture = Fixture::new();
+        let long = "a".repeat(MAX_CHARS + 1);
+        fixture.write("a.txt", &long);
+        fixture.run("read_file", "a.txt").unwrap();
+        fixture.write("a.txt", format!("b{long}"));
+        fixture
+            .run("read_file", &format!("a.txt\n{MAX_CHARS}"))
+            .unwrap();
+        assert!(fixture.run("replace_file", "a.txt\nc").is_err());
     }
 }
