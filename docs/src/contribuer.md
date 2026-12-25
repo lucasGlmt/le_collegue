@@ -50,9 +50,25 @@ Les textes de l'app sont dans `app/i18n/<langue>/app.ftl`, jamais dans le code. 
 
 Tout le projet a un seul numéro, dans `Cargo.toml`. Le début des messages de commit décide du suivant : `fix:` donne 1.4.3, `feat:` 1.5.0 et `feat!:` 2.0.0.
 
-1. Sur `develop`, `just release` choisit le numéro, écrit `CHANGELOG.md` et ouvre la pull request vers `main`. Il faut `gh` et [git-cliff](https://git-cliff.org)
-2. Fusionnez-la : la CI publie l'image, le tag et la release. Une fusion sans nouveau numéro ne publie rien
-3. Sur `main`, `just publish-macos` ajoute l'app macOS
+`main` contient la version en production, `develop` la prochaine. Il faut `gh` et [git-cliff](https://git-cliff.org).
+
+1. **Prévoir** : une [milestone](https://github.com/lucasGlmt/le_collegue/milestones) porte le numéro de la version, comme `1.5.0`, et contient ses issues
+2. **Développer** : sur `develop`, les commits citent les issues qu'ils terminent, comme `Closes #28`
+3. **Tester** : `just candidate` publie la `1.5.0-rc.1`, sans toucher à la version stable. À partir de là, `develop` ne reçoit que des corrections, testées dans une `rc.2`
+4. **Publier** : `just release` ouvre la pull request vers `main`. Une fois fusionnée, la CI publie la `1.5.0` et ferme la milestone, et GitHub ferme les issues citées
+
+`just release` vous prévient si une issue de la milestone n'est pas terminée, ou si le code n'est pas celui de la dernière candidate. Une fois la CI terminée, `just publish-macos` ajoute l'app macOS, depuis `develop` pour une candidate et `main` sinon.
+
+Pour essayer la dernière candidate à côté de votre serveur, avec ses propres données :
+
+```bash
+docker run -d --name le-collegue-test --pull always \
+  --env-file .env -e TZ=Europe/Paris \
+  -p 127.0.0.1:3001:3000 -v le-collegue-test:/data \
+  ghcr.io/lucasglmt/le_collegue:next
+```
+
+Ne lui donnez pas une copie de vos vraies données : ses collègues utiliseraient aussi vos mails et votre Telegram.
 
 Un test compare l'API à celle de la dernière version, dans `api/openapi.json`. S'il échoue, les apps déjà installées ne marcheraient plus : gardez ce qu'elles utilisent ou, si c'est voulu, changez le premier chiffre dans `Cargo.toml`.
 

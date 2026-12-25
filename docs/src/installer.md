@@ -70,6 +70,7 @@ L'app et le serveur ont le même numéro de version, comme `1.4.2`. Ils se compr
 | `le_collegue:1.4` | Les corrections seulement |
 | `le_collegue:1.4.2` | Toujours la même version |
 | `le_collegue:latest` | La dernière version, même incompatible |
+| `le_collegue:next` | Les versions encore en test, à ne pas utiliser avec vos vraies données |
 
 Les changements sont décrits avec [chaque version](https://github.com/lucasGlmt/le_collegue/releases).
 

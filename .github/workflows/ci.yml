@@ -1,6 +1,8 @@
-# Checks every change. Once a new version is on main, also publishes it: the container
-# image, the tag and the release with the desktop app. `just release` prepares it. Without a
-# new version, nothing is published.
+# Checks every change. Also publishes new versions, once in Cargo.toml: the container image,
+# the tag and the release with the desktop app.
+#
+# - main publishes stable versions, such as 1.1.0, which `just release` prepares;
+# - develop publishes those to test, such as 1.1.0-rc.1, which `just candidate` prepares.
 #
 # The macOS app is added by hand with `just publish-macos`: machines for it are too
 # often missing.
@@ -19,7 +21,7 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   # A publication must not stop halfway.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: ghcr.io/lucasglmt/le_collegue
@@ -57,12 +59,13 @@ jobs:
   # Whether the version of Cargo.toml has to be published.
   version:
     name: Version
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.read.outputs.version }}
       is_new: ${{ steps.read.outputs.is_new }}
+      is_candidate: ${{ steps.read.outputs.is_candidate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +73,13 @@ jobs:
       - id: read
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          [[ "$version" == *-rc.* ]] && is_candidate=true || is_candidate=false
+          case "$GITHUB_REF_NAME $is_candidate" in
+            'main false' | 'develop true') ;;
+            'develop false') echo "main publishes $version" && exit ;;
+            *) echo "::error::main only publishes stable versions, not $version" && exit 1 ;;
+          esac
           # 2 if there is no such tag. Any other failure must not publish anything.
           status=0
           git ls-remote --exit-code origin "refs/tags/v$version" || status=$?
@@ -81,6 +90,7 @@ jobs:
           esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "is_new=$is_new" >> "$GITHUB_OUTPUT"
+          echo "is_candidate=$is_candidate" >> "$GITHUB_OUTPUT"
 
   # Each architecture on its own machine, much faster than emulating it.
   image:
@@ -240,14 +250,18 @@ jobs:
         working-directory: digests
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          IS_CANDIDATE: ${{ needs.version.outputs.is_candidate }}
         run: |
           digests=(*)
-          # Such as 1.4.2, 1.4 and 1: the last one always works with the same apps.
-          docker buildx imagetools create \
-            --tag "$IMAGE:latest" --tag "$IMAGE:sha-${GITHUB_SHA::7}" \
-            --tag "$IMAGE:$VERSION" --tag "$IMAGE:${VERSION%.*}" --tag "$IMAGE:${VERSION%%.*}" \
+          # The newest one, even if it is still being tested.
+          tags=("$VERSION" next "sha-${GITHUB_SHA::7}")
+          if [ "$IS_CANDIDATE" = false ]; then
+            # Such as 1.4 and 1: the last one always works with the same apps.
+            tags+=(latest "${VERSION%.*}" "${VERSION%%.*}")
+          fi
+          docker buildx imagetools create "${tags[@]/#/--tag=$IMAGE:}" \
             "${digests[@]/#/$IMAGE@sha256:}"
-          docker buildx imagetools inspect "$IMAGE:latest"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
 
   release:
     name: Release
@@ -257,10 +271,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      issues: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
+      IS_CANDIDATE: ${{ needs.version.outputs.is_candidate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -273,6 +289,10 @@ jobs:
       - name: Publish the files
         run: |
           {
+            if [ "$IS_CANDIDATE" = true ]; then
+              echo "**Version de test** : ne l'utilisez pas avec vos vraies données."
+              echo
+            fi
             echo "Serveur : \`$IMAGE:$VERSION\`. [Installer ou mettre à jour](https://lucasglmt.github.io/le_collegue/installer.html)"
             .github/notes.sh "$VERSION"
           } > notes.md
@@ -282,5 +302,15 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           # This also creates the tag, last: until then, the CI can be started again.
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --latest \
+          kind=(--latest)
+          [ "$IS_CANDIDATE" = false ] || kind=(--prerelease --latest=false)
+          gh release create "v$VERSION" --target "$GITHUB_SHA" "${kind[@]}" \
             --title "Le Collègue $VERSION" --notes-file ../notes.md -- *
+      - name: Close its milestone
+        if: needs.version.outputs.is_candidate == 'false'
+        run: |
+          gh api "repos/$GH_REPO/milestones?per_page=100" \
+            --jq '.[] | select(.title == env.VERSION) | .number' |
+            while read -r number; do
+              gh api --method PATCH "repos/$GH_REPO/milestones/$number" --field state=closed --silent
+            done

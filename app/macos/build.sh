@@ -16,8 +16,9 @@ cp app/macos/icon.icns "$app/Contents/Resources/"
 cp app/macos/Info.plist "$app/Contents/"
 
 version=$(cargo pkgid -p app | sed 's/.*[#@]//')
+# macOS only knows numbers: a candidate, such as 1.1.0-rc.1, gets those of its version.
 for key in CFBundleShortVersionString CFBundleVersion; do
-    plutil -replace "$key" -string "$version" "$app/Contents/Info.plist"
+    plutil -replace "$key" -string "${version%%-*}" "$app/Contents/Info.plist"
 done
 
 # "-" is a signature without identity.

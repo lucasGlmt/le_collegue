@@ -10,7 +10,11 @@ fail() {
 }
 
 tag="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
-[ "$(git branch --show-current)" = main ] || fail "Place-toi sur main."
+case "$tag" in
+    *-rc.*) branch=develop ;;
+    *) branch=main ;;
+esac
+[ "$(git branch --show-current)" = "$branch" ] || fail "Place-toi sur $branch pour publier $tag."
 [ -z "$(git status --porcelain)" ] || fail "Des changements ne sont pas commités."
 
 # The app must be the one of the other files, and of the image of the server.
