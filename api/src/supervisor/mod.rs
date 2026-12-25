@@ -20,7 +20,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use engine::{
     BoxError, Brain, Channel, Colleague, ColleagueError, Engine, EngineError, Entry, Event, Limits,
-    Memory, MemoryError, Mission, MissionError, MissionStatus, Skill, Snapshot, State, Watch,
+    Memory, MemoryError, Mission, MissionError, MissionStatus, Reply, Skill, Snapshot, State,
+    Watch,
 };
 use jiff::civil::Time;
 use protocol::{Model, Setup, Update};
@@ -36,6 +37,11 @@ pub use action::Action;
 use missions::OwnMissions;
 use plugins::Plugins;
 use worker::{Order, Worker};
+
+/// Messages of the general channel looked at to find what colleagues answered, and how many of
+/// these answers each one is told, the latest ones.
+const MAX_REPLIES_READ: usize = 100;
+const MAX_REPLIES: usize = 10;
 
 /// How to behave in a conversation, given to colleagues instead of a mission.
 const CONVERSATION: &str = "a colleague of the human. Help them with what they ask";
@@ -482,6 +488,40 @@ impl Supervisor {
             .collect()
     }
 
+    /// What the others answered to a message of the general channel, that this one got at
+    /// `heard`. It ends when the human writes there again.
+    fn replies(&self, colleague: Uuid, heard: SystemTime, text: &str) -> Vec<Reply> {
+        let read = || -> Result<Vec<Reply>, SupervisorError> {
+            let messages = self.store().general(MAX_REPLIES_READ)?;
+            // It is saved before anyone gets it, which may take a while.
+            let is_it =
+                |it: &GeneralMessage| it.author.is_none() && it.text == text && it.at <= heard;
+            let Some(start) = messages.iter().rposition(is_it) else {
+                return Ok(Vec::new());
+            };
+            let mut names = HashMap::new();
+            for view in self.colleagues()? {
+                names.insert(view.colleague.id(), view.colleague.name().to_owned());
+            }
+            let replies = messages.into_iter().skip(start + 1).map_while(|message| {
+                let author = message.author?;
+                Some((author, message.at, message.text))
+            });
+            let replies = replies.filter(|(author, ..)| *author != colleague);
+            let replies = replies.filter_map(|(author, at, text)| {
+                let author = names.get(&author)?.clone();
+                Some(Reply { at, author, text })
+            });
+            let mut replies: Vec<_> = replies.collect();
+            replies.drain(..replies.len().saturating_sub(MAX_REPLIES));
+            Ok(replies)
+        };
+        read().unwrap_or_else(|error| {
+            tracing::error!(%error, "can't read what other colleagues answered");
+            Vec::new()
+        })
+    }
+
     /// Those who should get a message of the general channel.
     fn recipients(&self, text: &str) -> Result<Vec<ColleagueView>, SupervisorError> {
         let mut colleagues = self.colleagues()?;
@@ -805,11 +845,16 @@ impl Supervisor {
             };
             skills.extend(missions.skills());
             let others = self.itself.clone();
+            let replies = self.itself.clone();
             engine = engine
                 .with_missions(move || missions.list())
                 .with_others(move || {
                     let supervisor = others.upgrade();
                     supervisor.map_or_else(Vec::new, |s| s.others(colleague))
+                })
+                .with_replies(move |heard, text| {
+                    let supervisor = replies.upgrade();
+                    supervisor.map_or_else(Vec::new, |s| s.replies(colleague, heard, text))
                 })
                 .with_limits(Limits {
                     min_sleep: MIN_SLEEP,

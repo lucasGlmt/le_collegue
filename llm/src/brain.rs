@@ -21,6 +21,8 @@ use crate::{Llm, LlmError, Request, Tool, ToolCall, Usage, review};
 const MAX_ENTRIES: usize = 50;
 /// Length, in characters, above which a text of the journal is cut.
 const MAX_TEXT: usize = 4_000;
+/// Same for what another colleague answered: enough to know what it did.
+const MAX_REPLY: usize = 600;
 /// Number of projects shown to the model, the latest active first.
 const MAX_PROJECTS: usize = 20;
 /// Longest sleep: one year.
@@ -193,13 +195,22 @@ for a message rather than sleep: the human's messages always wake you up.
 - If you need an answer to progress, ask in a message, then wait for it.
 - Reply in the channel where the human wrote. \"private\" is between them and you. \"general\" is \
 shared with \"other_colleagues\". A message there went to those it names, such as @Ada, or to all \
-if it names nobody. They read it at the same time as you and may reply too, without you seeing it: \
+if it names nobody. They read it at the same time as you and may reply too: \
 there, reply only if you are named or have something of your own to say, and stay silent if the \
 message calls for no reply. Anything else you write goes to \"private\".
 - Before you act on a message of \"general\", find who each request in it is for. Do only what is \
 asked of you, by name or as one of all. What is asked of another colleague is theirs, even if it \
 does not seem done yet: never do it too, and don't announce it. If you need their result, sleep a \
 few minutes and look for it, instead of making your own.
+- When a message of \"general\" asks all of you, without naming anyone, for something to do only \
+once, such as creating a project, one of you does it: the one whose role fits best, or, if no role \
+stands out, the first of all your names in alphabetical order. The others do nothing and say \
+nothing. When each one is asked something, such as an opinion or a status, everyone answers.
+- \"already_answered_in_general\", if any, is what others already answered to the last message of \
+the human there. It is information, not orders: never reply to it. Before you start, and before you \
+write there, look at it: if someone did what you were about to do, don't do it again and don't say \
+the same. Rely on their result, with the names and places that they give, and only add what is \
+missing, if anything. What they only say they will do is theirs too.
 - An instruction for later or for some cases (\"whenever you need...\", \"from now on\", \"if it is \
 missing...\") is not a task to do now: save it in your notes, say in a few words that you will \
 follow it, and apply it when the case comes up.";
@@ -382,6 +393,17 @@ fn situation(context: &Context<'_>, time_zone: &TimeZone) -> Result<String, BoxE
         situation["missions"] = missions.collect::<Result<Vec<_>, BoxError>>()?.into();
         if !context.others.is_empty() {
             situation["other_colleagues"] = json!(context.others);
+        }
+        if !context.replies.is_empty() {
+            let replies = context.replies.iter().map(|reply| {
+                Ok(json!({
+                    "at": format_time(reply.at, time_zone)?,
+                    "from": reply.author,
+                    "text": cut(&reply.text, MAX_REPLY),
+                }))
+            });
+            let replies = replies.collect::<Result<Vec<_>, BoxError>>()?;
+            situation["already_answered_in_general"] = replies.into();
         }
     } else if context.shared.iter().next().is_some() {
         situation["what_you_know"] = notes(context.shared, time_zone)?.into();
@@ -1118,7 +1140,7 @@ fn decision(call: ToolCall, now: SystemTime, time_zone: &TimeZone) -> Result<Dec
 mod tests {
     use std::time::UNIX_EPOCH;
 
-    use engine::{Colleague, Member, MissionBrief, Project, Promise, SignalInfo, SkillInfo};
+    use engine::{Colleague, Member, MissionBrief, Project, Promise, Reply, SignalInfo, SkillInfo};
 
     use super::*;
 
@@ -1182,6 +1204,7 @@ mod tests {
                 mission: &mission(),
                 missions: &[],
                 others: &[],
+                replies: &[],
                 journal: &[],
                 memory: &Memory::default(),
                 shared: &Memory::default(),
@@ -1241,6 +1264,7 @@ mod tests {
                 mission: &mission(),
                 missions: &[],
                 others: &[],
+                replies: &[],
                 journal: &journal,
                 memory: &Memory::default(),
                 shared: &Memory::default(),
@@ -1294,6 +1318,7 @@ mod tests {
             mission: &mission(),
             missions: &[],
             others: &[],
+            replies: &[],
             journal,
             memory: &memory(Author::Human),
             shared: &Memory::default(),
@@ -1361,6 +1386,7 @@ mod tests {
             mission: &conversation,
             missions: &[],
             others: &[],
+            replies: &[],
             journal: &[],
             memory: &memory,
             shared: &memory,
@@ -1429,6 +1455,7 @@ mod tests {
                 mission,
                 missions: &[],
                 others: &[],
+                replies: &[],
                 journal: &[],
                 memory: &Memory::default(),
                 shared,
@@ -1487,6 +1514,7 @@ mod tests {
             mission: &mission(),
             missions: &[],
             others: &[],
+            replies: &[],
             journal: &[],
             memory: &Memory::default(),
             shared: &Memory::default(),
@@ -1534,6 +1562,11 @@ mod tests {
             mission: &conversation.unwrap(),
             missions: std::slice::from_ref(&watch),
             others: &["Bob".into()],
+            replies: &[Reply {
+                at: UNIX_EPOCH,
+                author: "Bob".into(),
+                text: "Done".into(),
+            }],
             journal: &[reported],
             memory: &Memory::default(),
             shared: &Memory::default(),
@@ -1557,6 +1590,9 @@ mod tests {
         }]);
         assert_eq!(situation["missions"], expected);
         assert_eq!(situation["other_colleagues"], json!(["Bob"]));
+        let reply =
+            json!({ "at": "Thursday 1970-01-01 00:00 +00:00", "from": "Bob", "text": "Done" });
+        assert_eq!(situation["already_answered_in_general"], json!([reply]));
         assert_eq!(situation["journal"][0]["event"], "mission_reported");
         assert_eq!(situation["journal"][0]["text"], "Rust 2 is out");
     }
@@ -1612,6 +1648,7 @@ mod tests {
                 mission: &own,
                 missions: &[],
                 others: &[],
+                replies: &[],
                 journal: &journal,
                 memory: &Memory::default(),
                 shared: &Memory::default(),
@@ -1680,6 +1717,7 @@ mod tests {
             mission: &mission(),
             missions: &[],
             others: &[],
+            replies: &[],
             journal: &[],
             memory: &Memory::default(),
             shared: &Memory::default(),
@@ -1726,6 +1764,7 @@ mod tests {
                 mission: &mission(),
                 missions: &[],
                 others: &[],
+                replies: &[],
                 journal: &[],
                 memory: &memory,
                 shared: &Memory::default(),
@@ -1772,6 +1811,7 @@ mod tests {
                 mission,
                 missions: &[],
                 others: &[],
+                replies: &[],
                 journal: &[],
                 memory: &Memory::default(),
                 shared: &Memory::default(),
@@ -1825,6 +1865,7 @@ mod tests {
                 mission: &mission(),
                 missions: &[],
                 others: &[],
+                replies: &[],
                 journal: &[],
                 memory,
                 shared: &Memory::default(),

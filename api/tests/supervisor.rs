@@ -9,7 +9,7 @@ use api::{Action, AgentFactory, ColleagueView, Meter, MissionView, Supervisor, S
 use common::{COST, Database, eventually, send_ask_complete, sleep};
 use engine::review::{Dossier, Finding, ReviewDecision};
 use engine::{
-    BoxError, Brain, Channel, Context, Decision, EngineError, Event, Mission, MissionError,
+    BoxError, Brain, Channel, Context, Decision, EngineError, Entry, Event, Mission, MissionError,
     MissionStatus, News, Report, Skill, State, Watch, project::Action as ProjectAction,
 };
 use protocol::{Cap, PluginStatus, Text, Update};
@@ -2356,6 +2356,62 @@ fn colleagues_know_who_else_hears_the_human() {
     });
     said.sort();
     assert_eq!(said, ["with Ada", "with Bob"]);
+}
+
+#[test]
+fn colleagues_see_what_others_already_answered() {
+    // Zoé waits for the others, and Bob for Ada. They look again when told so.
+    fn take_turns(context: &Context<'_>) -> Decision {
+        let has_answered = |entry: &Entry| matches!(entry.event, Event::AgentSaid { .. });
+        let heard = context.journal.iter().rposition(|entry| {
+            matches!(&entry.event, Event::HumanSaid { channel, .. } if *channel == Channel::General)
+        });
+        let Some(heard) = heard else {
+            return Decision::Wait;
+        };
+        if context.journal[heard..].iter().any(has_answered) {
+            return Decision::Wait;
+        }
+        let name = context.colleague.unwrap().name();
+        let expected = ["Ada", "Bob", "Zoé"].iter().position(|it| *it == name);
+        if context.replies.len() < expected.unwrap() {
+            return Decision::Wait;
+        }
+        let seen: Vec<_> = (context.replies.iter())
+            .map(|reply| format!("{} ({})", reply.author, reply.text.len()))
+            .collect();
+        Decision::Say {
+            text: format!("after {}", seen.join(", ")),
+            channel: Channel::General,
+        }
+    }
+    let database = Database::new();
+    let supervisor = database.start(take_turns);
+    let ids = ["Ada", "Bob", "Zoé"].map(|name| {
+        let view = supervisor.create_colleague(name, "", None).unwrap();
+        view.conversation.overview.mission.id()
+    });
+    // Neither what was answered before nor what one said itself is shown.
+    for _ in 0..2 {
+        supervisor.announce("Hello").unwrap();
+        let said = |count: usize| {
+            eventually(|| {
+                let messages = supervisor.general(10).unwrap();
+                let last = messages.iter().rposition(|it| it.author.is_none()).unwrap();
+                let said = messages[last + 1..].iter().map(|it| it.text.clone());
+                let said: Vec<_> = said.collect();
+                (said.len() == count).then_some(said)
+            })
+        };
+        for (count, id) in (1..).zip(&ids[1..]) {
+            said(count);
+            let text = "Look again".into();
+            let channel = Channel::Private;
+            supervisor.act(*id, Action::Say { text, channel }).unwrap();
+        }
+        let said = said(3);
+        assert_eq!(said, ["after ", "after Ada (6)", "after Ada (6), Bob (13)"]);
+    }
 }
 
 #[test]

@@ -16,12 +16,17 @@ use crate::review::{
 use crate::{
     Activity, Author, Brain, Channel, Colleague, Context, Decision, Entry, Event, Memory,
     MemoryError, Mission, MissionBrief, MissionError, MissionStatus, OpenProject, Project,
-    ProjectError, Promise, PromiseChange, PromiseError, Report, SignalInfo, Skill, SkillInfo,
-    Snapshot, Sprint, SprintError, project, promise,
+    ProjectError, Promise, PromiseChange, PromiseError, Reply, Report, SignalInfo, Skill,
+    SkillInfo, Snapshot, Sprint, SprintError, project, promise,
 };
+
+/// Finds what other colleagues answered to a message, from the time when it was got and its text.
+type Replies = dyn Fn(SystemTime, &str) -> Vec<Reply> + Send;
 
 /// Failures after which a review is given up, so that the agent goes on.
 const MAX_REVIEW_FAILURES: usize = 3;
+/// How long what others answered to a message still matters.
+const REPLIES_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Shortest sleep before the time of a promise, so that an agent does not run in circles.
 const MIN_PROMISE_SLEEP: Duration = Duration::from_secs(60);
 /// Longest message that a human can write, in characters.
@@ -151,6 +156,8 @@ pub struct Engine {
     missions: Box<dyn Fn() -> Vec<MissionBrief> + Send>,
     /// Lists the names of the other colleagues.
     others: Box<dyn Fn() -> Vec<String> + Send>,
+    /// Lists what they answered to a message of the general channel.
+    replies: Box<Replies>,
     /// Reads what a colleague knows, whatever the mission.
     shared: Box<dyn Fn(Uuid) -> Memory + Send>,
     /// Lists what can be followed.
@@ -231,6 +238,7 @@ impl Engine {
             colleague: None,
             missions: Box::new(Vec::new),
             others: Box::new(Vec::new),
+            replies: Box::new(|_, _| Vec::new()),
             shared: Box::new(|_| Memory::default()),
             signals: Box::new(|_| Vec::new()),
             projects: Box::new(Vec::new),
@@ -319,6 +327,39 @@ impl Engine {
     pub fn with_others(mut self, others: impl Fn() -> Vec<String> + Send + 'static) -> Self {
         self.others = Box::new(others);
         self
+    }
+
+    /// Lets the agent see what the others already answered to the message that it got in the
+    /// general channel, read before each decision. `replies` is given the time when the agent
+    /// got it, and its text. Meant for conversations.
+    pub fn with_replies(
+        mut self,
+        replies: impl Fn(SystemTime, &str) -> Vec<Reply> + Send + 'static,
+    ) -> Self {
+        self.replies = Box::new(replies);
+        self
+    }
+
+    /// What the others answered to the last message that the agent got in the general channel,
+    /// unless it is old.
+    fn replies(&self, now: SystemTime) -> Vec<Reply> {
+        let heard = self
+            .journal
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.event {
+                Event::HumanSaid {
+                    text,
+                    channel: Channel::General,
+                } => Some((entry.at, text)),
+                _ => None,
+            });
+        match heard {
+            Some((at, text)) if now.duration_since(at).is_ok_and(|age| age < REPLIES_AGE) => {
+                (self.replies)(at, text)
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Lets the agent see what its colleague knows whatever the mission: the notes
@@ -1016,6 +1057,7 @@ impl Engine {
         let round = self.round();
         let missions = (self.missions)();
         let others = (self.others)();
+        let replies = self.replies(now);
         let shared = self.mission.colleague_id().map(&self.shared);
         let skills: Vec<_> = std::iter::zip(&self.skills, &self.infos)
             .filter(|(skill, _)| skill.is_available())
@@ -1038,6 +1080,7 @@ impl Engine {
             mission: &self.mission,
             missions: &missions,
             others: &others,
+            replies: &replies,
             journal: &self.journal,
             memory: &self.memory,
             shared: &shared.unwrap_or_default(),
