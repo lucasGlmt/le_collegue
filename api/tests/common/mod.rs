@@ -55,7 +55,7 @@ impl Skill for Send {
 pub struct Factory(pub Script);
 
 impl AgentFactory for Factory {
-    fn brain(&self, meter: Meter) -> Result<Box<dyn Brain>, BoxError> {
+    fn brain(&self, _: Option<&str>, meter: Meter) -> Result<Box<dyn Brain>, BoxError> {
         Ok(Box::new(Scripted(self.0, meter)))
     }
 

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,9 +30,9 @@ use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
 use crate::components::{
-    Arrival, Author, Content, Message, Pace, Reference, Typing, appear, avatar, avatar_size,
-    confirm, entrance, error_alert, file_icon, message, presence, promises, raw_text, replying,
-    sprint as sprint_steps, suggestions, toast, toast_error, toast_warning, top_bar,
+    Arrival, Author, Content, Message, Pace, Reference, Typing, Usual, appear, avatar, avatar_size,
+    confirm, entrance, error_alert, file_icon, message, model_menu, presence, promises, raw_text,
+    replying, sprint as sprint_steps, suggestions, toast, toast_error, toast_warning, top_bar,
 };
 use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
@@ -185,6 +186,11 @@ impl ChannelScreen {
         self.is_shown = true;
         self.draft.update(cx, |draft, cx| draft.focus(window, cx));
         self.mark_read(window, cx);
+    }
+
+    /// Sends a message written elsewhere, without what is being written here.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.thread.update(cx, |thread, cx| thread.say(text, cx));
     }
 
     /// Must be called when the language changes.
@@ -986,6 +992,40 @@ impl ChannelScreen {
         ))
     }
 
+    /// The model of the conversation, and those it could rely on.
+    fn model(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Place::Private {
+            colleague,
+            conversation,
+        } = self.thread.read(cx).place()
+        else {
+            return None;
+        };
+        let missions = self.missions.read(cx);
+        let known = missions.colleague(colleague)?;
+        let entity = self.missions.clone();
+        let choose = move |model, window: &mut Window, cx: &mut App| {
+            let chosen = entity.update(cx, |missions, cx| {
+                missions.choose_model(conversation, model, cx)
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    if let Err(error) = chosen.await {
+                        // Fails if the window was closed.
+                        let _ = cx.update(|window, cx| toast_error(&error, window, cx));
+                    }
+                })
+                .detach();
+        };
+        model_menu(
+            "conversation-model",
+            known.conversation.model.as_deref(),
+            Usual::Colleague(known.model.as_deref()),
+            missions.models(),
+            Rc::new(choose),
+        )
+    }
+
     fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_empty = self.is_empty(cx);
         let is_focused = self.draft.focus_handle(cx).is_focused(window);
@@ -1095,12 +1135,21 @@ impl ChannelScreen {
                     ),
             )
             .child(
-                div()
-                    .px_4()
-                    .text_xs()
+                h_flex()
+                    .px_2()
+                    .gap_2()
                     .text_color(theme.muted_foreground)
-                    .opacity(filled)
-                    .child(tr!("write-help")),
+                    .children(self.model(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .truncate()
+                            .text_xs()
+                            .opacity(filled)
+                            .child(tr!("write-help")),
+                    ),
             )
     }
 }

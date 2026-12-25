@@ -19,7 +19,7 @@ use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
     AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralMessage,
-    HistoryPage, JournalPage, Mission, NewAccount, Note, Project, Text, ToolChoice, Update,
+    HistoryPage, JournalPage, Mission, Model, NewAccount, Note, Project, Text, ToolChoice, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -65,7 +65,23 @@ pub trait Api: Send + Sync {
     fn colleagues(&self) -> Result<Vec<Colleague>, Error>;
 
     /// Adds a colleague, to which one can write in its conversation.
-    fn create_colleague(&self, name: &str, instructions: &str) -> Result<Colleague, Error>;
+    /// It relies on the model of the server without a `model`.
+    fn create_colleague(
+        &self,
+        name: &str,
+        instructions: &str,
+        model: Option<&str>,
+    ) -> Result<Colleague, Error>;
+
+    /// The models that colleagues can rely on.
+    fn models(&self) -> Result<Vec<Model>, Error>;
+
+    /// Chooses the model that a colleague usually relies on. `None` for the one of the
+    /// server.
+    fn set_model(&self, colleague: Uuid, model: Option<&str>) -> Result<Colleague, Error>;
+
+    /// Chooses the model of a mission or a conversation. `None` for the one of its colleague.
+    fn set_mission_model(&self, id: Uuid, model: Option<&str>) -> Result<Mission, Error>;
 
     /// Replaces the role of a colleague and how to behave.
     fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error>;
@@ -84,8 +100,13 @@ pub trait Api: Send + Sync {
     /// A single mission.
     fn mission(&self, id: Uuid) -> Result<Mission, Error>;
 
-    /// Adds a mission, as a draft.
-    fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error>;
+    /// Adds a mission, as a draft. It relies on the model of its colleague without a `model`.
+    fn create_mission(
+        &self,
+        colleague: Uuid,
+        objective: &str,
+        model: Option<&str>,
+    ) -> Result<Mission, Error>;
 
     /// Gives a mission to a colleague, or to nobody.
     fn assign(&self, id: Uuid, colleague: Option<Uuid>) -> Result<Mission, Error>;

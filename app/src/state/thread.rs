@@ -5,7 +5,8 @@ use client::{Api, Error};
 use gpui::{Context, Entity, EventEmitter, Task};
 use jiff::{SignedDuration, Timestamp};
 use protocol::{
-    Action, Channel, Entry, Event, GeneralMessage, Mission, Report, Sprint, State, Update,
+    Action, Channel, Colleague, Entry, Event, GeneralMessage, Mission, Report, Sprint, State,
+    Update,
 };
 use uuid::Uuid;
 
@@ -23,6 +24,16 @@ pub enum Place {
     General,
     /// To one of them, in its conversation.
     Private { colleague: Uuid, conversation: Uuid },
+}
+
+impl Place {
+    /// The channel of a colleague.
+    pub fn private(colleague: &Colleague) -> Self {
+        Self::Private {
+            colleague: colleague.id,
+            conversation: colleague.conversation.id,
+        }
+    }
 }
 
 /// The messages of a channel, kept up to date.
@@ -46,7 +57,7 @@ pub struct Thread {
 enum Content {
     General(Vec<GeneralMessage>),
     Private {
-        mission: Mission,
+        mission: Box<Mission>,
         /// Without gap, but older ones may exist.
         entries: Vec<Entry>,
     },
@@ -362,7 +373,7 @@ impl Thread {
                     Ok(mission) => {
                         // Not to offer the same buttons again meanwhile.
                         if let Some(Content::Private { mission: known, .. }) = &mut this.content {
-                            *known = mission;
+                            **known = mission;
                         }
                         if let Some(done) = done {
                             cx.emit(done);
@@ -431,7 +442,7 @@ impl Thread {
         ask(&self.api, cx, move |api| match place {
             Place::General => Ok(Content::General(api.general()?)),
             Place::Private { conversation, .. } => {
-                let mission = api.mission(conversation)?;
+                let mission = Box::new(api.mission(conversation)?);
                 let end = mission.journal_len;
                 let start = known.unwrap_or(end.saturating_sub(JOURNAL_LEN));
                 let entries = read(api, conversation, start, end)?;
@@ -766,7 +777,7 @@ mod tests {
     #[gpui::test]
     fn message_is_shown_while_it_is_sent(cx: &mut TestAppContext) {
         let demo = Arc::new(Demo::empty());
-        demo.create_colleague("Ada", "").unwrap();
+        demo.create_colleague("Ada", "", None).unwrap();
         for place in [Place::General, private(&demo, 0)] {
             let (thread, _) = open(demo.clone(), place, cx);
             thread.update(cx, |thread, cx| {
@@ -961,7 +972,7 @@ mod tests {
     #[gpui::test]
     fn long_conversation_is_read_by_parts(cx: &mut TestAppContext) {
         let demo = Arc::new(Demo::empty());
-        demo.create_colleague("Ada", "").unwrap();
+        demo.create_colleague("Ada", "", None).unwrap();
         let place @ Place::Private { conversation, .. } = private(&demo, 0) else {
             unreachable!()
         };

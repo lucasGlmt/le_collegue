@@ -35,6 +35,7 @@
 
 mod backups;
 mod migrations;
+mod models;
 mod plugins;
 mod projects;
 mod rounds;
@@ -114,6 +115,9 @@ pub struct MissionOverview {
     pub sprint: Option<Sprint>,
     /// See [`Engine::promises`](engine::Engine::promises).
     pub promises: Vec<Promise>,
+    /// Its model, if it is not the one of its colleague. See
+    /// [`Store::save_mission_model`].
+    pub model: Option<String>,
 }
 
 /// A message read by the human and all colleagues, see [`Store::general`].
@@ -569,7 +573,8 @@ const SELECT_MISSION: &str = "SELECT id, colleague_id, objective, status, state,
         ORDER BY position DESC LIMIT 1),
     (SELECT json_extract(event, '$.promise_changed.open') FROM journal
         WHERE mission_id = missions.id AND kind = 'promise_changed'
-        ORDER BY position DESC LIMIT 1) FROM missions";
+        ORDER BY position DESC LIMIT 1),
+    model FROM missions";
 
 fn journal(
     connection: &Connection,
@@ -628,6 +633,7 @@ fn overview(row: &Row<'_>) -> Result<MissionOverview, StoreError> {
         _ => Vec::new(),
     };
     Ok(MissionOverview {
+        model: row.get(10)?,
         promises,
         sprint: sprint.filter(Sprint::is_running),
         mission,

@@ -112,7 +112,7 @@ mod tests {
     }
 
     impl AgentFactory for Quiet {
-        fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        fn brain(&self, _: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
             Ok(Box::new(Self))
         }
 
@@ -131,8 +131,8 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("api-rounds-{}", Uuid::new_v4()));
         let store = Store::open(directory.join("test.db")).unwrap();
         let supervisor = Supervisor::start(store, Quiet).unwrap();
-        let ada = supervisor.create_colleague("Ada", "").unwrap();
-        supervisor.create_colleague("Bob", "").unwrap();
+        let ada = supervisor.create_colleague("Ada", "", None).unwrap();
+        supervisor.create_colleague("Bob", "", None).unwrap();
         let (id, talk) = (ada.colleague.id(), ada.conversation.overview.mission.id());
         // Later today, whatever the time, or not before tomorrow.
         let view = supervisor.set_round(id, Some(time(540))).unwrap();

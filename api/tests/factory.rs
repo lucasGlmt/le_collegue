@@ -14,6 +14,10 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
     let directory = std::env::temp_dir().join(format!("api-test-{}", Uuid::new_v4()));
     let factory = LlmFactory {
         llm: llm::Settings::new(llm::Provider::OpenAi, "gpt-6-luna"),
+        others: vec![llm::Settings::new(
+            llm::Provider::Anthropic,
+            "claude-sonnet-5-6",
+        )],
         web_sites: Vec::new(),
         workspace: Workspace::open(&directory).unwrap(),
         scripts: Scripts::new(env!("CARGO_BIN_EXE_api"), &directory),
@@ -22,6 +26,15 @@ fn skills_have_distinct_names_and_the_risky_ones_need_an_approval() {
     // In dollars per million tokens: 0.10 and 0.50.
     let price = factory.setup().price.unwrap();
     assert_eq!((price.input, price.output), (100_000, 500_000));
+    let models = factory.models();
+    let ids: Vec<_> = models.iter().map(|it| (&*it.id, it.is_default)).collect();
+    let expected = [
+        ("openai/gpt-6-luna", true),
+        ("anthropic/claude-sonnet-5-6", false),
+    ];
+    assert_eq!(ids, expected);
+    let unknown = factory.brain(Some("openai/unknown"), Box::new(|_| {}));
+    assert!(unknown.is_err());
     let skills = factory.skills(&Mission::new(Uuid::new_v4(), "Test").unwrap());
     let _ = std::fs::remove_dir_all(&directory);
 

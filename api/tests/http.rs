@@ -270,6 +270,40 @@ async fn other_hosts_are_rejected() {
 }
 
 #[tokio::test]
+async fn prometheus_reads_metrics_with_the_token() {
+    let client = Client::new(sleep);
+    let mission = client.create_mission().await;
+    client.get(&mission).await;
+    client.get("/made-up/by-the-client").await;
+
+    // Through the name of a container.
+    let mut scrape = request(Method::GET, "/metrics", "");
+    let host = "le-collegue:3000".parse().unwrap();
+    scrape.headers_mut().insert(header::HOST, host);
+    let response = client.router.clone().oneshot(scrape).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = &response.headers()[header::CONTENT_TYPE];
+    assert!(content_type.to_str().unwrap().starts_with("text/plain"));
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let metrics = std::str::from_utf8(&body).unwrap();
+
+    let route = r#"_count{method="GET",route="/v1/missions/{id}",status="200"}"#;
+    for expected in [
+        route,
+        r#"_count{method="GET",route="other",status="404"}"#,
+        "le_collegue_missions{status=\"draft\"}",
+        "le_collegue_stopped_agents",
+    ] {
+        assert!(metrics.contains(expected), "{expected}: {metrics}");
+    }
+    let id = mission.rsplit('/').next().unwrap();
+    assert!(!metrics.contains(id) && !metrics.contains("made-up"));
+    if cfg!(target_os = "linux") {
+        assert!(metrics.contains("process_resident_memory_bytes"));
+    }
+}
+
+#[tokio::test]
 async fn nothing_is_kept_nor_framed_by_browsers() {
     let client = Client::new(sleep);
     for path in ["/v1/colleagues", "/v1/files?path=no", "/docs/", "/nope"] {
@@ -343,6 +377,7 @@ async fn openapi_describes_all_routes() {
             "delete /v1/projects/{id}",
             "delete /v1/sites/{domain}",
             "get /health",
+            "get /metrics",
             "get /v1/administration",
             "get /v1/colleagues",
             "get /v1/files",
@@ -352,6 +387,7 @@ async fn openapi_describes_all_routes() {
             "get /v1/missions/{id}",
             "get /v1/missions/{id}/journal",
             "get /v1/missions/{id}/notes",
+            "get /v1/models",
             "get /v1/projects",
             "get /v1/projects/{id}",
             "get /v1/projects/{id}/history",
@@ -369,9 +405,11 @@ async fn openapi_describes_all_routes() {
             "post /v1/projects",
             "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
+            "put /v1/colleagues/{id}/model",
             "put /v1/colleagues/{id}/round",
             "put /v1/files",
             "put /v1/missions/{id}/colleague",
+            "put /v1/missions/{id}/model",
             "put /v1/plugins/{id}",
             "put /v1/plugins/{id}/details",
             "put /v1/plugins/{id}/tools",

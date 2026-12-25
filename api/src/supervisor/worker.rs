@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use engine::{Colleague, Engine, Report, Skill, State};
+use engine::{Brain, Colleague, Engine, Report, Skill, State};
 use store::StoreError;
 use uuid::Uuid;
 
@@ -21,6 +21,8 @@ pub(super) enum Order {
     Act(Action),
     /// Tells the agent what changed about its colleague.
     Introduce(Colleague),
+    /// Makes the agent rely on something else to decide.
+    Think(Box<dyn Brain>),
     /// Lets the agent act again if its budget allows it now.
     ReconsiderBudget,
     /// Passes on what the human asked in the conversation.
@@ -40,9 +42,11 @@ pub(super) enum Order {
     StartRound,
     /// Replaces the objective of the mission.
     Redefine(String),
-    /// Gives the mission to a colleague, or to nobody, with the skills it needs.
+    /// Gives the mission to a colleague, or to nobody, with what it needs.
     Assign {
         colleague: Option<Colleague>,
+        /// `None` to keep the current one.
+        brain: Option<Box<dyn Brain>>,
         skills: Vec<Box<dyn Skill>>,
     },
 }
@@ -59,6 +63,10 @@ impl Order {
             Self::Act(action) => action.apply(engine, now),
             Self::Introduce(colleague) => {
                 engine.introduce(colleague);
+                Ok(())
+            }
+            Self::Think(brain) => {
+                engine.replace_brain(brain);
                 Ok(())
             }
             Self::ReconsiderBudget => {
@@ -83,9 +91,16 @@ impl Order {
                 Ok(())
             }
             Self::Redefine(objective) => Ok(engine.redefine(now, objective)?),
-            Self::Assign { colleague, skills } => {
+            Self::Assign {
+                colleague,
+                brain,
+                skills,
+            } => {
                 engine.replace_skills(skills)?;
                 engine.assign(now, colleague.as_ref())?;
+                if let Some(brain) = brain {
+                    engine.replace_brain(brain);
+                }
                 Ok(())
             }
         }

@@ -129,7 +129,8 @@ error-refused = { $code ->
     [unknown_plugin] This connector does not exist on the server.
     [invalid_account] This name is already used, or too long.
     [invalid_settings] Incomplete or invalid configuration.
-    [unknown_price] No limit can be set: the price of the model is unknown.
+    [unknown_price] The price of the model is unknown: no limit can apply.
+    [unknown_model] The server no longer offers this model.
     [agent_stopped] This colleague stopped after an error. See the server logs.
     [internal] Internal server error. See the server logs.
    *[other] The server refused the request: { $message }
@@ -455,14 +456,14 @@ language-system = System language
 language-unsaved = The language could not be saved. You will have to choose it again next time.
 
 server = Server
-setup-model = Model
+setup-model = Default model
 setup-price = Price
 setup-price-value = { $input } for input, { $output } for output, per million tokens
 setup-price-unknown = Unknown
 setup-sites = Sites read without approval
 setup-sites-none = None
 setup-version = API version
-setup-help = These settings are changed in the .env file of the server.
+setup-help = These settings are changed in the .env file of the server. To offer the models of another provider, add its key there.
 
 ## Workspace
 
@@ -576,3 +577,33 @@ search = Search
 accent = Accent color
 reset = Reset
 appearance-unsaved = The appearance could not be saved. You will have to choose it again next time.
+
+## Models
+
+model = Model
+model-help = Used in its conversation and missions, except those where you choose another one.
+model-choose = Change model
+model-default = Default: { $name }
+model-usual = Usual: { $name }
+model-unavailable = { $name } (unavailable)
+model-prices = Price per million tokens, input / output
+model-changed = Model changed. It will be used from the next step.
+provider = { $id ->
+    [openai] OpenAI
+    [mistral] Mistral
+    [anthropic] Anthropic
+   *[other] { $id }
+}
+model-price = { $input } / { $output }
+
+## Command palette
+
+palette = Command palette
+palette-example = @Ada sum up /project, or the name of a page
+palette-help = @ colleague · / project · ↑ ↓ choose · Enter confirm · Esc close
+palette-incomplete = Write your message after @Name.
+palette-nothing = Nothing has this name. To write to a colleague, start with @.
+send-to = Send to { $name }
+send-general = Send in General
+sending-to = Sending to { $name }…
+sending-general = Sending in General…

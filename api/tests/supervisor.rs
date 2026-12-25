@@ -18,9 +18,9 @@ use uuid::Uuid;
 
 /// Creates a mission and activates it.
 fn activate(supervisor: &Supervisor) -> Uuid {
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let mission = supervisor
-        .create_mission(ada.colleague.id(), "Test")
+        .create_mission(ada.colleague.id(), "Test", None)
         .unwrap();
     let id = mission.overview.mission.id();
     supervisor.act(id, Action::Submit).unwrap();
@@ -57,9 +57,9 @@ fn is_over(state: &State) -> bool {
 fn mission_is_a_draft_until_it_is_activated() {
     let database = Database::new();
     let supervisor = database.start(sleep);
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let mission = supervisor
-        .create_mission(ada.colleague.id(), "Test")
+        .create_mission(ada.colleague.id(), "Test", None)
         .unwrap();
     assert_eq!(
         mission.overview.state,
@@ -231,14 +231,14 @@ fn agent_that_cannot_be_saved_stops() {
 fn invalid_missions_are_not_created() {
     let database = Database::new();
     let supervisor = database.start(sleep);
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
 
     assert!(matches!(
-        supervisor.create_mission(Uuid::nil(), "Test"),
+        supervisor.create_mission(Uuid::nil(), "Test", None),
         Err(SupervisorError::UnknownColleague(_))
     ));
     assert!(matches!(
-        supervisor.create_mission(ada.colleague.id(), " "),
+        supervisor.create_mission(ada.colleague.id(), " ", None),
         Err(SupervisorError::Mission(MissionError::BlankObjective))
     ));
     assert!(supervisor.missions().unwrap().is_empty());
@@ -344,7 +344,7 @@ fn is_idle(state: &State) -> bool {
 fn colleague_has_a_conversation_that_survives_a_restart() {
     let database = Database::new();
     let supervisor = database.start(echo);
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let id = ada.conversation.overview.mission.id();
     // It costs nothing until one writes.
     assert!(is_idle(&ada.conversation.overview.state));
@@ -383,7 +383,7 @@ fn announcement_reaches_all_active_colleagues_or_those_named() {
     let database = Database::new();
     let supervisor = database.start(echo);
     let [ada, bob, eve] =
-        ["Ada", "Bob", "Eve"].map(|name| supervisor.create_colleague(name, "").unwrap());
+        ["Ada", "Bob", "Eve"].map(|name| supervisor.create_colleague(name, "", None).unwrap());
     let id = |view: &api::ColleagueView| view.colleague.id();
     let conversation = eve.conversation.overview.mission.id();
     supervisor.act(conversation, Action::Pause).unwrap();
@@ -415,7 +415,7 @@ fn announcement_reaches_all_active_colleagues_or_those_named() {
 fn changes_are_published_until_the_end() {
     let database = Database::new();
     let supervisor = database.start(echo);
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let id = ada.conversation.overview.mission.id();
     let mut updates = supervisor.subscribe().unwrap();
 
@@ -444,7 +444,7 @@ fn changes_are_published_until_the_end() {
 fn replies_are_unread_until_marked() {
     let database = Database::new();
     let supervisor = database.start(echo);
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let id = ada.colleague.id();
     let conversation = ada.conversation.overview.mission.id();
     let say = Action::Say {
@@ -500,7 +500,7 @@ fn mission_goes_from_a_colleague_to_another() {
     ));
 
     let bob = supervisor
-        .create_colleague("Bob", "")
+        .create_colleague("Bob", "", None)
         .unwrap()
         .colleague
         .id();
@@ -543,7 +543,7 @@ fn missions_of_a_deleted_colleague_wait_for_another() {
     wait_for(&supervisor, id, is_sleeping);
     let ada = supervisor.colleagues().unwrap()[0].clone();
     let over = supervisor
-        .create_mission(ada.colleague.id(), "Over")
+        .create_mission(ada.colleague.id(), "Over", None)
         .unwrap();
     let over = over.overview.mission.id();
     supervisor.act(over, Action::Cancel).unwrap();
@@ -568,7 +568,7 @@ fn missions_of_a_deleted_colleague_wait_for_another() {
     ));
 
     let bob = supervisor
-        .create_colleague("Bob", "")
+        .create_colleague("Bob", "", None)
         .unwrap()
         .colleague
         .id();
@@ -597,11 +597,13 @@ fn present_itself(context: &Context<'_>) -> Decision {
 fn colleague_follows_its_instructions_everywhere() {
     let database = Database::new();
     let supervisor = database.start(present_itself);
-    let ada = supervisor.create_colleague("Ada", "Be brief").unwrap();
-    let bob = supervisor.create_colleague("Bob", "").unwrap();
+    let ada = supervisor
+        .create_colleague("Ada", "Be brief", None)
+        .unwrap();
+    let bob = supervisor.create_colleague("Bob", "", None).unwrap();
     let ada_id = ada.colleague.id();
     let talk = ada.conversation.overview.mission.id();
-    let mission = supervisor.create_mission(ada_id, "Test").unwrap();
+    let mission = supervisor.create_mission(ada_id, "Test", None).unwrap();
     let mission = mission.overview.mission.id();
     supervisor.act(mission, Action::Submit).unwrap();
     supervisor.act(mission, Action::Activate).unwrap();
@@ -658,11 +660,11 @@ fn delegate(context: &Context<'_>) -> Decision {
 fn mission_is_run_from_the_conversation_and_reports_there() {
     let database = Database::new();
     let supervisor = database.start(delegate);
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
-    let bob = supervisor.create_colleague("Bob", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
+    let bob = supervisor.create_colleague("Bob", "", None).unwrap();
     let talk = ada.conversation.overview.mission.id();
     let start = |colleague| {
-        let mission = supervisor.create_mission(colleague, "Watch").unwrap();
+        let mission = supervisor.create_mission(colleague, "Watch", None).unwrap();
         let id = mission.overview.mission.id();
         supervisor.act(id, Action::Submit).unwrap();
         supervisor.act(id, Action::Activate).unwrap();
@@ -861,7 +863,7 @@ fn last_error(supervisor: &Supervisor, id: Uuid) -> Option<String> {
 fn missions_are_managed_from_the_conversation() {
     let database = Database::new();
     let supervisor = database.start(obey);
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let talk = ada.conversation.overview.mission.id();
 
     let view = tell(&supervisor, talk, "create_mission\nRead the news");
@@ -924,10 +926,10 @@ fn missions_are_managed_from_the_conversation() {
 fn missions_of_others_are_out_of_reach() {
     let database = Database::new();
     let supervisor = database.start(obey);
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
-    let bob = supervisor.create_colleague("Bob", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
+    let bob = supervisor.create_colleague("Bob", "", None).unwrap();
     let mission = supervisor
-        .create_mission(bob.colleague.id(), "Test")
+        .create_mission(bob.colleague.id(), "Test", None)
         .unwrap();
     let id = mission.overview.mission.id();
     let talk = ada.conversation.overview.mission.id();
@@ -942,7 +944,7 @@ fn colleague_is_deleted_while_it_creates_a_mission() {
     let database = Database::new();
     let supervisor = database.start(obey);
     for round in 0..10 {
-        let ada = supervisor.create_colleague("Ada", "").unwrap();
+        let ada = supervisor.create_colleague("Ada", "", None).unwrap();
         let talk = ada.conversation.overview.mission.id();
         let view = tell(&supervisor, talk, &format!("create_mission\nTest {round}"));
         let request = view.pending_request().unwrap();
@@ -983,7 +985,7 @@ fn missions_know_what_their_colleague_was_told() {
     let supervisor = database.start(remember);
     let mission = activate(&supervisor);
     let ada = supervisor.colleagues().unwrap().remove(0);
-    let bob = supervisor.create_colleague("Bob", "").unwrap();
+    let bob = supervisor.create_colleague("Bob", "", None).unwrap();
     let talk = |view: &api::ColleagueView| view.conversation.overview.mission.id();
     let ask = || {
         let from = supervisor.mission(mission).unwrap().overview.journal_len;
@@ -1017,6 +1019,140 @@ fn missions_know_what_their_colleague_was_told() {
     let bob_id = bob.colleague.id();
     supervisor.assign(mission, Some(bob_id)).unwrap();
     assert_eq!(ask(), "I know: Be formal");
+}
+
+/// Its agents write which model they rely on. Those of the list are available, and the last
+/// one has no price.
+struct Models(&'static [&'static str]);
+
+struct Named(String);
+
+impl Brain for Named {
+    fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+        let title = self.0.clone();
+        Ok(
+            match context.memory.iter().any(|(known, _)| *known == title) {
+                true => Decision::SleepUntil(context.now + Duration::from_secs(3600)),
+                false => Decision::SaveNote {
+                    title,
+                    text: "used".into(),
+                },
+            },
+        )
+    }
+}
+
+impl AgentFactory for Models {
+    fn brain(&self, model: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        Ok(Box::new(Named(model.unwrap_or("default").into())))
+    }
+
+    fn models(&self) -> Vec<protocol::Model> {
+        let models = self.0.iter().enumerate();
+        models
+            .map(|(index, id)| protocol::Model {
+                id: (*id).into(),
+                provider: "test".into(),
+                name: (*id).into(),
+                price: (index + 1 < self.0.len()).then_some(PRICE),
+                is_default: false,
+            })
+            .collect()
+    }
+
+    fn setup(&self) -> protocol::Setup {
+        protocol::Setup {
+            price: Some(PRICE),
+            ..protocol::Setup::default()
+        }
+    }
+
+    fn skills(&self, _: &Mission) -> Vec<Box<dyn Skill>> {
+        Vec::new()
+    }
+}
+
+const PRICE: protocol::Price = protocol::Price {
+    input: 1,
+    output: 1,
+};
+
+#[test]
+fn models_are_chosen_at_any_time() {
+    let database = Database::new();
+    let start = |models| Supervisor::start(database.store(), Models(models)).unwrap();
+    let supervisor = start(&["a", "b", "unpriced"]);
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
+    let bob = supervisor.create_colleague("Bob", "", Some("b")).unwrap();
+    let (ada, talk) = (ada.colleague.id(), ada.conversation.overview.mission.id());
+    let bob = bob.colleague.id();
+    let mission = supervisor.create_mission(ada, "Test", None).unwrap();
+    let mission = mission.overview.mission.id();
+    supervisor.act(mission, Action::Submit).unwrap();
+    supervisor.act(mission, Action::Activate).unwrap();
+    // Wakes it up, and waits until it used this model.
+    let uses = |supervisor: &Supervisor, id, model: &str| {
+        let say = Action::Say {
+            text: "Hi".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        eventually(|| {
+            let notes = supervisor.notes(id).unwrap();
+            notes.iter().any(|(title, _)| title == model).then_some(())
+        });
+        let delete = Action::DeleteNote {
+            title: model.into(),
+        };
+        supervisor.act(id, delete).unwrap();
+        // It wrote nothing else.
+        wait_for(supervisor, id, is_sleeping);
+    };
+    uses(&supervisor, mission, "default");
+
+    // The conversation changes alone.
+    supervisor.set_mission_model(talk, Some("a")).unwrap();
+    uses(&supervisor, talk, "a");
+    supervisor.set_model(ada, Some("b")).unwrap();
+    uses(&supervisor, mission, "b");
+    uses(&supervisor, talk, "a");
+    supervisor.set_mission_model(talk, None).unwrap();
+    uses(&supervisor, talk, "b");
+    supervisor.set_mission_model(talk, Some("a")).unwrap();
+
+    // A mission follows its new colleague, unless it has its own model.
+    supervisor.set_model(ada, None).unwrap();
+    supervisor.assign(mission, Some(bob)).unwrap();
+    uses(&supervisor, mission, "b");
+
+    // A limit needs prices.
+    let is_unpriced =
+        |result: Result<_, SupervisorError>| matches!(result, Err(SupervisorError::UnknownPrice));
+    let monthly = Some(1_000_000);
+    supervisor.set_cap(ada, Cap { monthly }).unwrap();
+    let refused = supervisor.set_mission_model(talk, Some("unpriced"));
+    assert!(is_unpriced(refused.map(drop)));
+    assert!(is_unpriced(
+        supervisor.set_model(ada, Some("unpriced")).map(drop)
+    ));
+    supervisor
+        .set_mission_model(mission, Some("unpriced"))
+        .unwrap();
+    assert!(is_unpriced(
+        supervisor.set_cap(bob, Cap { monthly }).map(drop)
+    ));
+    assert!(is_unpriced(supervisor.assign(mission, Some(ada)).map(drop)));
+    supervisor.set_mission_model(mission, None).unwrap();
+
+    // Choices are kept, and ignored while they are not available.
+    assert!(supervisor.stop(Duration::from_secs(5)));
+    drop(supervisor);
+    let supervisor = start(&["b", "unpriced"]);
+    uses(&supervisor, talk, "default");
+    uses(&supervisor, mission, "b");
+    assert!(supervisor.stop(Duration::from_secs(5)));
+    drop(supervisor);
+    uses(&start(&["a", "unpriced"]), talk, "a");
 }
 
 #[test]
@@ -1091,7 +1227,7 @@ fn trusted_sites_are_given_to_agents_even_after_a_restart() {
     struct Sites(Arc<Mutex<Vec<String>>>);
 
     impl AgentFactory for Sites {
-        fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        fn brain(&self, _: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
             Err("not needed".into())
         }
 
@@ -1254,7 +1390,7 @@ impl plugins::Messenger for Pipe {
 }
 
 impl AgentFactory for Pipe {
-    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+    fn brain(&self, _: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
         struct Echo;
         impl Brain for Echo {
             fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
@@ -1401,7 +1537,7 @@ fn plugins_are_linked_to_the_general_channel() {
 
     hear("Anyone?");
     assert!(sent(1)[0].starts_with("-: Message not delivered"));
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     hear("Hi");
     assert_eq!(sent(2)[1], "Ada: re Hi");
     // Private conversations stay so.
@@ -1437,7 +1573,7 @@ fn replies_are_seen_coming() {
     let database = Database::new();
     let pipe = Pipe::default();
     let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let settings = [("token".to_owned(), "1".to_owned())].into();
     supervisor.set_up_plugin("telegram", settings).unwrap();
     let sent = || pipe.sent.lock().unwrap().clone();
@@ -1466,10 +1602,10 @@ fn answers_go_where_the_human_wrote_from() {
     let database = Database::new();
     let pipe = Pipe::default();
     let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let conversation = ada.conversation.overview.mission.id();
     let mission = supervisor
-        .create_mission(ada.colleague.id(), "Read mails")
+        .create_mission(ada.colleague.id(), "Read mails", None)
         .unwrap();
     let mission = mission.overview.mission.id();
     supervisor.act(mission, Action::Submit).unwrap();
@@ -1521,7 +1657,7 @@ fn colleagues_notify_the_human_once_a_plugin_is_linked() {
     let database = Database::new();
     let pipe = Pipe::default();
     let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let id = ada.conversation.overview.mission.id();
     let ask = |text: &str| {
         let say = Action::Say {
@@ -1556,7 +1692,7 @@ fn colleagues_notify_the_human_once_a_plugin_is_linked() {
     assert_eq!(*pipe.sent.lock().unwrap(), ["Ada (private): 7 °C"]);
 
     // Its colleague gets the reply, and what it is about.
-    supervisor.create_colleague("Bob", "").unwrap();
+    supervisor.create_colleague("Bob", "", None).unwrap();
     let sent = |count: usize| {
         eventually(|| {
             let sent = pipe.sent.lock().unwrap().clone();
@@ -1588,7 +1724,7 @@ fn colleagues_notify_the_human_once_a_plugin_is_linked() {
 fn colleagues_use_the_tools_of_plugins_once_set_up() {
     let database = Database::new();
     let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let id = ada.conversation.overview.mission.id();
     let last = |text: &str| {
         // Nothing else must be written meanwhile.
@@ -1642,7 +1778,7 @@ fn approvals_are_given_from_plugins() {
     let database = Database::new();
     let pipe = Pipe::default();
     let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let id = ada.conversation.overview.mission.id();
     let hear = |text: &str| pipe.heard.lock().unwrap().push(text.into());
     let sent = |expected: &[&str]| {
@@ -1723,7 +1859,7 @@ fn approvals_are_given_from_plugins() {
 
     // It is clear which mission would change.
     let mission = supervisor
-        .create_mission(ada.colleague.id(), "Read mails")
+        .create_mission(ada.colleague.id(), "Read mails", None)
         .unwrap();
     let mission = mission.overview.mission.id();
     say(&supervisor, &format!("cancel {mission}"));
@@ -1779,7 +1915,7 @@ impl plugins::Plugin for Toolbox {
 fn only_chosen_tools_are_given_with_names_for_models() {
     let database = Database::new();
     let supervisor = Supervisor::start(database.store(), Pipe::default()).unwrap();
-    let ada = supervisor.create_colleague("Ada", "").unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
     let new = protocol::NewAccount {
         name: "Work".into(),
         values: [("token".to_owned(), "1".to_owned())].into(),
@@ -1828,7 +1964,8 @@ fn accounts_are_for_some_colleagues() {
         let mut plugins = supervisor.administration().unwrap().plugins;
         plugins.remove(1).accounts
     };
-    let [ada, bob] = ["Ada", "Bob"].map(|name| supervisor.create_colleague(name, "").unwrap());
+    let [ada, bob] =
+        ["Ada", "Bob"].map(|name| supervisor.create_colleague(name, "", None).unwrap());
 
     supervisor.set_up_plugin("diary", token()).unwrap();
     supervisor
@@ -1927,7 +2064,7 @@ impl Watch for Outside {
 }
 
 impl AgentFactory for Outside {
-    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+    fn brain(&self, _: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
         struct Follower;
         impl Brain for Follower {
             fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
@@ -2064,7 +2201,7 @@ fn plugins_try_again_when_they_fail() {
     let database = Database::new();
     let pipe = Pipe::default();
     let supervisor = Supervisor::start(database.store(), pipe.clone()).unwrap();
-    supervisor.create_colleague("Ada", "").unwrap();
+    supervisor.create_colleague("Ada", "", None).unwrap();
     let settings = [("token".to_owned(), "1".to_owned())].into();
     supervisor.set_up_plugin("telegram", settings).unwrap();
     *pipe.fails.lock().unwrap() = true;
@@ -2169,7 +2306,7 @@ fn colleagues_who_create_a_project_at_the_same_time_share_it() {
     let database = Database::new();
     let supervisor = database.start(all_at_once);
     for name in ["Ada", "Bob", "Zoé"] {
-        supervisor.create_colleague(name, "").unwrap();
+        supervisor.create_colleague(name, "", None).unwrap();
     }
     supervisor.announce("Create it").unwrap();
     let project = eventually(|| {
@@ -2205,7 +2342,7 @@ fn colleagues_know_who_else_hears_the_human() {
     let database = Database::new();
     let supervisor = database.start(name_others);
     let [_, _, zoe] = ["Ada", "Bob", "Zoé"].map(|name| {
-        let view = supervisor.create_colleague(name, "").unwrap();
+        let view = supervisor.create_colleague(name, "", None).unwrap();
         view.conversation.overview.mission.id()
     });
     // It does not hear anything for now.
@@ -2227,7 +2364,7 @@ fn colleagues_share_the_history_of_a_project() {
     let supervisor = database.start(work_together);
     let mut updates = supervisor.subscribe().unwrap();
     let ask = |name: &str, text: &str| {
-        let view = supervisor.create_colleague(name, "").unwrap();
+        let view = supervisor.create_colleague(name, "", None).unwrap();
         let id = view.conversation.overview.mission.id();
         let say = Action::Say {
             text: text.into(),
@@ -2286,7 +2423,7 @@ fn colleagues_share_the_history_of_a_project() {
 struct Office(Workspace);
 
 impl AgentFactory for Office {
-    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+    fn brain(&self, _: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
         #[derive(Default)]
         struct Writer(usize);
         impl Brain for Writer {
@@ -2370,7 +2507,7 @@ impl AgentFactory for Library {
         Some(self.0.clone())
     }
 
-    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+    fn brain(&self, _: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
         struct Learner;
         impl Brain for Learner {
             fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
@@ -2401,7 +2538,7 @@ fn colleagues_learn_from_what_the_human_gives_to_a_project() {
         "# Ventes\n\n## Ressources\n\n- ressources/regles.md\n"
     );
 
-    let view = supervisor.create_colleague("Ada", "").unwrap();
+    let view = supervisor.create_colleague("Ada", "", None).unwrap();
     let id = view.conversation.overview.mission.id();
     let say = Action::Say {
         text: "Go".into(),
@@ -2433,7 +2570,7 @@ fn project_has_a_folder_with_its_sources_and_documents() {
     std::fs::write(root.join("may.csv"), "Tea;800").unwrap();
     let supervisor = Supervisor::start(store, Office(workspace)).unwrap();
 
-    let view = supervisor.create_colleague("Ada", "").unwrap();
+    let view = supervisor.create_colleague("Ada", "", None).unwrap();
     let id = view.conversation.overview.mission.id();
     let say = Action::Say {
         text: "Report on may".into(),

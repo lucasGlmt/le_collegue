@@ -3,7 +3,7 @@ use std::sync::Arc;
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
 use jiff::civil::Time;
-use protocol::{Action, Colleague, Mission, Sprint};
+use protocol::{Action, Colleague, Mission, Model, Sprint};
 use uuid::Uuid;
 
 use super::{Live, ask, is_over, is_waiting, is_working};
@@ -13,6 +13,8 @@ pub struct Missions {
     api: Arc<dyn Api>,
     colleagues: Vec<Colleague>,
     general_unread: usize,
+    /// Those that colleagues can rely on.
+    models: Vec<Model>,
     /// `None` until they are known.
     missions: Option<Vec<Mission>>,
     error: Option<Error>,
@@ -23,7 +25,7 @@ pub struct Missions {
     _refresh: Task<()>,
 }
 
-type Snapshot = (Vec<Colleague>, usize, Vec<Mission>);
+type Snapshot = (Vec<Colleague>, usize, Vec<Mission>, Vec<Model>);
 
 impl Missions {
     pub fn new(api: Arc<dyn Api>, live: &Entity<Live>, cx: &mut Context<Self>) -> Self {
@@ -56,6 +58,7 @@ impl Missions {
             api,
             colleagues: Vec::new(),
             general_unread: 0,
+            models: Vec::new(),
             missions: None,
             error: None,
             revision: 0,
@@ -103,6 +106,11 @@ impl Missions {
         &self.colleagues
     }
 
+    /// The models that colleagues can rely on.
+    pub fn models(&self) -> &[Model] {
+        &self.models
+    }
+
     /// How many messages of the general channel are unread.
     pub fn general_unread(&self) -> usize {
         self.general_unread
@@ -128,28 +136,36 @@ impl Missions {
         &self,
         name: String,
         instructions: String,
+        model: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Colleague, Error>> {
-        self.save(cx, move |api| api.create_colleague(&name, &instructions))
+        self.save(cx, move |api| {
+            api.create_colleague(&name, &instructions, model.as_deref())
+        })
     }
 
-    /// Replaces the instructions of a colleague, and when it makes its daily round.
+    /// Replaces the instructions of a colleague, when it makes its daily round, and its model.
     pub fn configure(
         &self,
         colleague: &Colleague,
         instructions: String,
         round: Option<Time>,
+        model: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Colleague, Error>> {
         let id = colleague.id;
         // Choosing the same time again could cancel the round of today.
         let is_same_round = colleague.round == round;
+        let is_same_model = colleague.model == model;
         self.save(cx, move |api| {
-            let saved = api.instruct(id, &instructions)?;
-            match is_same_round {
-                true => Ok(saved),
-                false => api.set_round(id, round),
+            let mut saved = api.instruct(id, &instructions)?;
+            if !is_same_round {
+                saved = api.set_round(id, round)?;
             }
+            if !is_same_model {
+                saved = api.set_model(id, model.as_deref())?;
+            }
+            Ok(saved)
         })
     }
 
@@ -175,16 +191,43 @@ impl Missions {
         })
     }
 
+    /// Chooses the model of a conversation, or `None` for the one of its colleague. It is
+    /// known here as soon as this ends.
+    pub fn choose_model(
+        &self,
+        conversation: Uuid,
+        model: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        let saved = ask(&self.api, cx, move |api| {
+            api.set_mission_model(conversation, model.as_deref())
+        });
+        cx.spawn(async move |this, cx| {
+            let mission = saved.await?;
+            // Fails if the app was closed.
+            let _ = this.update(cx, |this, cx| {
+                let mut conversations = this.colleagues.iter_mut().map(|c| &mut c.conversation);
+                if let Some(known) = conversations.find(|known| known.id == mission.id) {
+                    *known = mission;
+                }
+                this.revision += 1;
+                cx.notify();
+            });
+            Ok(())
+        })
+    }
+
     /// Gives a new mission to a colleague and starts it. If it can't be started, it
     /// is returned as it is, and can be started later.
     pub fn start_mission(
         &self,
         colleague: Uuid,
         objective: String,
+        model: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Mission, Error>> {
         ask(&self.api, cx, move |api| {
-            let mut mission = api.create_mission(colleague, &objective)?;
+            let mut mission = api.create_mission(colleague, &objective, model.as_deref())?;
             for action in [Action::Submit, Action::Activate] {
                 match api.act(mission.id, &action) {
                     Ok(changed) => mission = changed,
@@ -229,13 +272,22 @@ impl Missions {
 
     fn fetch(&self, cx: &Context<Self>) -> Task<Result<Snapshot, Error>> {
         ask(&self.api, cx, |api| {
-            Ok((api.colleagues()?, api.general_unread()?, api.missions()?))
+            let (colleagues, unread, missions) =
+                (api.colleagues()?, api.general_unread()?, api.missions()?);
+            // A server of a previous version offers no choice.
+            Ok((
+                colleagues,
+                unread,
+                missions,
+                api.models().unwrap_or_default(),
+            ))
         })
     }
 
     fn apply(&mut self, snapshot: Result<Snapshot, Error>, cx: &mut Context<Self>) {
         match snapshot {
-            Ok((colleagues, general_unread, missions)) => {
+            Ok((colleagues, general_unread, missions, models)) => {
+                self.models = models;
                 self.general_unread = general_unread;
                 self.colleagues = colleagues;
                 self.missions = Some(missions);
@@ -268,8 +320,8 @@ mod tests {
             assert!(missions.sorted().unwrap().is_empty());
         });
 
-        let ada = demo.create_colleague("Ada", "").unwrap();
-        demo.create_mission(ada.id, "Test").unwrap();
+        let ada = demo.create_colleague("Ada", "", None).unwrap();
+        demo.create_mission(ada.id, "Test", None).unwrap();
         live.update(cx, |_, cx| cx.emit(Update::Everything));
         cx.run_until_parked();
         missions.read_with(cx, |missions, _| {

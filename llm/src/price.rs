@@ -88,6 +88,11 @@ impl Price {
                 "mistral-small-latest" | "mistral-small-2603" | "mistral-small-4-0-26-03" => {
                     Some(Self::flat(150, 600))
                 }
+                "mistral-5-flash" | "mistral-5-0-flash" => {
+                    let mut price = Self::flat(210, 600);
+                    price.rates.cached_input = 25;
+                    Some(price)
+                }
                 "mistral-large" | "mistral-large-4-0" => {
                     let mut price = Self::flat(700, 2_100);
                     price.rates.cached_input = 70;
@@ -102,6 +107,7 @@ impl Price {
                     ..Self::flat(100, 500)
                 }),
                 "claude-sonnet-5-6" | "claude-sonnet-5-5" => Some(Self::flat(2_000, 10_000)),
+                "claude-fable-5-2" => Some(Self::flat(8_000, 40_000)),
                 "claude-opus-5-6" | "claude-opus-5-5" => Some(Self::flat(4_000, 20_000)),
                 _ => None,
             },
@@ -184,6 +190,9 @@ mod tests {
     fn default_models_have_a_price() {
         for provider in [Provider::Mistral, Provider::OpenAi, Provider::Anthropic] {
             assert!(Price::of(provider, provider.default_model()).is_some());
+            for (model, _) in provider.models() {
+                assert!(Price::of(provider, model).is_some(), "{model}");
+            }
         }
         assert_eq!(Price::of(Provider::OpenAi, "gpt-7"), None);
     }
