@@ -1,0 +1,233 @@
+//! What each part of the input of a tool is, for humans to know what they approve.
+
+/// A part of what a colleague asks to approve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    /// Stable identifier, to be translated.
+    pub name: &'static str,
+    /// Written by the colleague: nothing in it must be interpreted.
+    pub value: String,
+    /// Whether this is what is written, sent or published, often on several lines.
+    pub is_content: bool,
+}
+
+/// The parts of an input, read as the tool will read it.
+///
+/// `None` if there is nothing to name, if the tool is not known here, or if the input is not
+/// as expected: it must then be shown as it is, for nothing to be hidden.
+pub fn fields(skill: &str, input: &str) -> Option<Vec<Field>> {
+    // MCP servers may have tools with the same names, whose inputs are in JSON.
+    if input.trim_start().starts_with('{') {
+        return None;
+    }
+    match skill {
+        "read_web_page" => page(input),
+        "create_file" | "replace_file" => file(input),
+        "send_mail" => mail(input),
+        "add_event" => event(input),
+        "create_issue" => issue(input),
+        "comment_issue" => comment(input),
+        _ => None,
+    }
+}
+
+fn short(name: &'static str, value: &str) -> Field {
+    Field {
+        name,
+        value: value.to_owned(),
+        is_content: false,
+    }
+}
+
+fn content(name: &'static str, value: &str) -> Field {
+    Field {
+        is_content: true,
+        ..short(name, value)
+    }
+}
+
+fn page(input: &str) -> Option<Vec<Field>> {
+    let (address, start) = input.split_once('\n')?;
+    let (address, start) = (address.trim(), start.trim());
+    // Without a second line, the title already tells what it is.
+    start.parse::<usize>().ok()?;
+    (!address.is_empty()).then(|| vec![short("address", address), short("start", start)])
+}
+
+fn file(input: &str) -> Option<Vec<Field>> {
+    let (path, text) = input.split_once('\n').unwrap_or((input, ""));
+    let path = path.trim();
+    (!path.is_empty()).then(|| vec![short("file", path), content("content", text)])
+}
+
+fn mail(input: &str) -> Option<Vec<Field>> {
+    let input = input.replace("\r\n", "\n");
+    let (headers, text) = input.trim_start().split_once("\n\n")?;
+    let mut fields: Vec<Field> = Vec::new();
+    for line in headers.lines() {
+        let (name, value) = line.split_once(':')?;
+        let name = match name.trim().to_lowercase().as_str() {
+            "to" => "to",
+            "cc" => "cc",
+            "subject" => "subject",
+            "reply to mail" => "reply_to",
+            _ => return None,
+        };
+        if fields.iter().any(|field| field.name == name) {
+            return None;
+        }
+        fields.push(short(name, value.trim()));
+    }
+    fields.iter().find(|field| field.name == "to")?;
+    fields.push(content("text", text.trim()));
+    Some(fields)
+}
+
+fn event(input: &str) -> Option<Vec<Field>> {
+    let mut lines = input.trim().splitn(4, '\n').map(str::trim);
+    let (start, end, title) = (lines.next()?, lines.next()?, lines.next()?);
+    if [start, end, title].contains(&"") {
+        return None;
+    }
+    let mut fields = vec![
+        short("event_start", start),
+        short("event_end", end),
+        short("title", title),
+    ];
+    let description = lines.next().filter(|text| !text.is_empty());
+    fields.extend(description.map(|text| content("description", text)));
+    Some(fields)
+}
+
+/// The first line that is not blank, and what follows.
+fn head(text: &str) -> (&str, &str) {
+    let text = text.trim_start();
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    (first.trim(), rest)
+}
+
+fn repository(input: &str) -> Option<(Field, &str)> {
+    let (name, rest) = head(input);
+    let is_one = name.split('/').count() == 2 && !name.contains(char::is_whitespace);
+    is_one.then(|| (short("repository", name), rest))
+}
+
+fn issue(input: &str) -> Option<Vec<Field>> {
+    let (repository, rest) = repository(input)?;
+    let (title, text) = head(rest);
+    if title.is_empty() {
+        return None;
+    }
+    let mut fields = vec![repository, short("title", title)];
+    let text = Some(text.trim()).filter(|text| !text.is_empty());
+    fields.extend(text.map(|text| content("description", text)));
+    Some(fields)
+}
+
+fn comment(input: &str) -> Option<Vec<Field>> {
+    let (repository, rest) = repository(input)?;
+    let (number, text) = head(rest);
+    let number = number.trim_start_matches('#');
+    number.parse::<u64>().ok()?;
+    let text = Some(text.trim()).filter(|text| !text.is_empty())?;
+    Some(vec![
+        repository,
+        short("number", number),
+        content("comment", text),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(skill: &str, input: &str) -> Vec<(&'static str, String)> {
+        let fields = fields(skill, input).unwrap_or_default().into_iter();
+        fields.map(|field| (field.name, field.value)).collect()
+    }
+
+    fn pairs(all: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+        all.iter().map(|(n, v)| (*n, (*v).to_owned())).collect()
+    }
+
+    #[test]
+    fn inputs_are_named() {
+        for (skill, input, expected) in [
+            (
+                "comment_issue",
+                "a/b\n#34\nIt works.\nTitle: no",
+                &[
+                    ("repository", "a/b"),
+                    ("number", "34"),
+                    ("comment", "It works.\nTitle: no"),
+                ][..],
+            ),
+            (
+                "create_issue",
+                "a/b\n\nA bug\n",
+                &[("repository", "a/b"), ("title", "A bug")],
+            ),
+            (
+                "add_event",
+                "2026-12-24\n2026-12-25\nSki\nBring\ngloves",
+                &[
+                    ("event_start", "2026-12-24"),
+                    ("event_end", "2026-12-25"),
+                    ("title", "Ski"),
+                    ("description", "Bring\ngloves"),
+                ],
+            ),
+            (
+                "send_mail",
+                "To: a@b.c\r\ncc: d@e.f\r\nSubject: Re: Hi\r\nReply to mail: 17-5\r\n\r\nYes\r\n\r\nCc: x",
+                &[
+                    ("to", "a@b.c"),
+                    ("cc", "d@e.f"),
+                    ("subject", "Re: Hi"),
+                    ("reply_to", "17-5"),
+                    ("text", "Yes\n\nCc: x"),
+                ],
+            ),
+            (
+                "replace_file",
+                "a.txt\n\n one\n",
+                &[("file", "a.txt"), ("content", "\n one\n")],
+            ),
+            (
+                "create_file",
+                "a.txt",
+                &[("file", "a.txt"), ("content", "")],
+            ),
+            (
+                "read_web_page",
+                "https://a.fr\n3500",
+                &[("address", "https://a.fr"), ("start", "3500")],
+            ),
+        ] {
+            assert_eq!(read(skill, input), pairs(expected), "{skill}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_as_expected_is_left_as_it_is() {
+        for (skill, input) in [
+            ("read_web_page", "https://a.fr"),
+            ("read_web_page", "https://a.fr\nnext"),
+            ("comment_issue", "a/b\nthe last one\nHi"),
+            ("comment_issue", "a/b\n34"),
+            ("comment_issue", "{\"repository\": \"a\"}"),
+            ("create_issue", "a/b"),
+            ("add_event", "2026-12-24\n2026-12-25"),
+            ("add_event", "2026-12-24\n\nSki"),
+            ("send_mail", "To: a@b.c\nSubject: Hi"),
+            ("send_mail", "To: a@b.c\nBcc: d@e.f\n\nHi"),
+            ("send_mail", "To: a@b.c\nTo: d@e.f\n\nHi"),
+            ("send_mail", "Subject: Hi\n\nHi"),
+            ("replace_file", "\na.txt\none"),
+            ("create_file", "{\n\"path\": \"a.txt\"\n}"),
+            ("a_new_skill", "a/b\n34\nHi"),
+        ] {
+            assert_eq!(fields(skill, input), None, "{skill}: {input}");
+        }
+    }
+}

@@ -1631,6 +1631,26 @@ mod tests {
         );
     }
 
+    /// Otherwise, the human would approve something else.
+    #[test]
+    fn what_is_written_is_what_is_approved() {
+        let host = Fake::default();
+        let shown = |tool, input| {
+            let fields = protocol::fields(tool, input).unwrap().into_iter();
+            fields.map(|it| it.value).collect::<Vec<_>>()
+        };
+        let input = "\n ada/app \n\n#4\n\nThanks\nTitle: no\n";
+        let (path, body) = draft(&host, COMMENT, input).unwrap();
+        let fields = shown(COMMENT, input);
+        assert_eq!(fields[0], "ada/app");
+        assert!(path.ends_with(&format!("/issues/{}/comments", fields[1])));
+        assert_eq!(body["body"], fields[2]);
+        let input = "ada/app\r\n\n A bug \n\nIt fails\n";
+        let (_, body) = draft(&host, CREATE, input).unwrap();
+        let fields = shown(CREATE, input);
+        assert_eq!([&body["title"], &body["body"]], [&fields[1], &fields[2]]);
+    }
+
     #[test]
     fn refusals_are_explained() {
         for (status, message, expected) in [

@@ -212,6 +212,26 @@ approval = { $skill ->
     [comment_issue] { $name } asks to post this comment on GitHub:
    *[other] { $name } asks to use { $skill } with this data:
 }
+approval-field = { $field ->
+    [repository] Repository
+    [number] Issue or pull request
+    [comment] Comment
+    [title] Title
+    [description] Description
+    [event_start] Start
+    [event_end] End
+    [to] To
+    [cc] Cc
+    [subject] Subject
+    [reply_to] Reply to email
+    [text] Text
+    [file] File
+    [content] Content
+    [address] Address
+    [start] From character
+   *[other] { $field }
+}
+approval-field-empty = (empty)
 approval-account = Account “{ $account }”. { $text }
 approval-change-mission = { $name } suggests a new objective for "{ $mission }":
 approval-resume-mission = { $name } suggests resuming this mission:

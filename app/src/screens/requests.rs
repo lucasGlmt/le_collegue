@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
-use crate::components::{error_alert, raw_text, toast, toast_error, top_bar};
+use crate::components::{error_alert, request_fields, toast, toast_error, top_bar};
 use crate::i18n::tr;
 use crate::route::{Navigate, Route};
 use crate::state::{Change, Missions, Place, find, pending_request};
@@ -280,9 +280,9 @@ impl Render for RequestCard {
         let reply = self.reply.read(cx).value().trim().to_owned();
         let colleague = mission.colleague_id;
         let name = colleague.and_then(|id| missions.colleague_name(id));
-        let (title, text, buttons) = match &mission.state {
+        let (title, fields, buttons) = match &mission.state {
             State::AwaitingApproval { skill, input, .. } => {
-                let (title, text) =
+                let (title, fields) =
                     labels::approval(name, skill, input, |id| missions.objective(id));
                 let approve = Change::Act(vec![Action::Approve { request }]);
                 let reason = if reply.is_empty() {
@@ -301,7 +301,7 @@ impl Render for RequestCard {
                 ];
                 buttons.extend(trust);
                 buttons.push(self.button("deny", tr!("deny"), deny, cx).ghost());
-                (title, text, buttons)
+                (title, fields, buttons)
             }
             State::AwaitingAnswer { question, .. } => {
                 let is_empty = reply.is_empty();
@@ -312,7 +312,7 @@ impl Render for RequestCard {
                 let answer = self.button("answer", tr!("answer"), answer, cx).primary();
                 let title = tr!("question", name = labels::name(name));
                 let answer = answer.when(is_empty, |button| button.disabled(true));
-                (title, question.as_str(), vec![answer])
+                (title, labels::unnamed(question), vec![answer])
             }
             _ => return card,
         };
@@ -324,7 +324,7 @@ impl Render for RequestCard {
                     .id("input")
                     .max_h(px(260.0))
                     .overflow_y_scroll()
-                    .child(raw_text(text.to_owned().into(), cx)),
+                    .child(request_fields(fields, cx)),
             )
             .child(
                 div()

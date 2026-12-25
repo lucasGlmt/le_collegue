@@ -7,8 +7,8 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Entry, Event, Mission, MissionStatus, Note, PluginStatus,
-    ProjectAction, PromiseChange, Report, Spent, Sprint, State,
+    Action, Administration, Author, Entry, Event, Field, Mission, MissionStatus, Note,
+    PluginStatus, ProjectAction, PromiseChange, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
 
@@ -491,14 +491,15 @@ pub fn author(author: Author) -> String {
 }
 
 /// What the colleague of this name asks to approve: a title, and exactly what it is
-/// about. `objective` finds the one of a mission.
+/// about, with the name of each part if they are known. `objective` finds the one of a mission.
 pub fn approval<'a>(
     name: Option<&str>,
     skill: &str,
     input: &'a str,
     objective: impl Fn(Uuid) -> Option<&'a str>,
-) -> (String, &'a str) {
+) -> (String, Vec<Field>) {
     let name = name.map_or_else(|| tr!("a-colleague"), str::to_owned);
+    let whole = input;
     let input = input.trim();
     let (id, text) = input.split_once('\n').unwrap_or((input, ""));
     let known = id.trim().parse().ok().and_then(objective);
@@ -506,24 +507,41 @@ pub fn approval<'a>(
         ("change_mission", Some(old)) => {
             let old = shortened(old);
             let title = tr!("approval-change-mission", name = name, mission = old);
-            (title, text.trim())
+            (title, unnamed(text.trim()))
         }
         ("resume_mission", Some(objective)) => {
-            (tr!("approval-resume-mission", name = name), objective)
+            let title = tr!("approval-resume-mission", name = name);
+            (title, unnamed(objective))
         }
         ("cancel_mission", Some(objective)) => {
-            (tr!("approval-cancel-mission", name = name), objective)
+            let title = tr!("approval-cancel-mission", name = name);
+            (title, unnamed(objective))
         }
         _ => {
             let (skill, account) = of_account(skill);
             let title = tr!("approval", name = name, skill = skill);
+            let fields = protocol::fields(skill, whole);
             let title = match account.map(|account| account.replace('_', " ")) {
                 Some(account) => tr!("approval-account", account = account, text = title),
                 None => title,
             };
-            (title, input)
+            (title, fields.unwrap_or_else(|| unnamed(input)))
         }
     }
+}
+
+/// A text that is shown whole, as its title says what it is.
+pub fn unnamed(text: &str) -> Vec<Field> {
+    vec![Field {
+        name: "",
+        value: text.to_owned(),
+        is_content: true,
+    }]
+}
+
+/// The name of a part of a request.
+pub fn field(name: &str) -> String {
+    tr!("approval-field", field = name)
 }
 
 /// When something last changed, in a few characters.
@@ -701,8 +719,12 @@ mod tests {
         let id = Uuid::new_v4();
         let ask = |skill, input: &str| {
             let find = |other| (other == id).then_some("Trie les photos");
-            let (title, text) = approval(Some("Ada"), skill, input, find);
-            format!("{title}|{text}")
+            let (title, fields) = approval(Some("Ada"), skill, input, find);
+            let texts = fields.iter().map(|it| match it.name {
+                "" => format!("|{}", it.value),
+                name => format!("|{}={}", field(name), it.value),
+            });
+            title + &texts.collect::<String>()
         };
         let created = ask("create_mission", "Lis\nles actus");
         assert!(created.starts_with("Ada suggests this new mission:"));
@@ -718,6 +740,17 @@ mod tests {
         let other = ask("a_new_skill", "data");
         assert!(other.contains("a_new_skill") && other.ends_with("|data"));
         assert!(mail.starts_with("Ada asks to send this email:") && mail.ends_with("|To: a\nb"));
+        // The parts of what is known are named, also for one of several accounts.
+        let mail = ask("send_mail", "To: a@b.c\nSubject: Hi\n\nCc: d@e.f");
+        assert!(
+            mail.ends_with("|To=a@b.c|Subject=Hi|Text=Cc: d@e.f"),
+            "{mail}"
+        );
+        let comment = ask("comment_issue", "a/b\n34\nHi");
+        assert!(
+            comment.ends_with("|Repository=a/b|Issue or pull request=34|Comment=Hi"),
+            "{comment}"
+        );
     }
 
     #[test]

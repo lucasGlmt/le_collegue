@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 
 use chart::{Chart, Part};
-use protocol::{PluginStatus, SettingKind, Text};
+use protocol::{Field, PluginStatus, SettingKind, Text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -319,6 +319,47 @@ fn title(approval: &Approval<'_>) -> Text {
     )
 }
 
+/// The value of a part of an approval, even if there is none.
+fn value(field: &Field, language: &str) -> String {
+    match field.value.trim().is_empty() {
+        true => text!("telegram-field-empty").get(language).to_owned(),
+        false => field.value.clone(),
+    }
+}
+
+/// The text of an approval, and where Telegram must put the names of its parts in bold: what
+/// the colleague wrote can't look like one of them.
+fn named(title: &str, fields: &[Field], language: &str) -> (String, Vec<Value>) {
+    let mut text = format!("{title}\n");
+    let mut names = Vec::new();
+    for field in fields {
+        text.push('\n');
+        let name = text!("telegram-field", field = field.name);
+        let name = name.get(language);
+        names.push(json!({
+            "type": "bold",
+            "offset": text.encode_utf16().count(),
+            "length": name.encode_utf16().count(),
+        }));
+        let separator = if field.is_content { '\n' } else { ' ' };
+        text.push_str(&format!("{name}{separator}{}", value(field, language)));
+    }
+    (text, names)
+}
+
+/// Same as [`named`], for a file: only the names start their line.
+fn indented(fields: &[Field], language: &str) -> String {
+    let mut text = String::new();
+    for field in fields {
+        let name = text!("telegram-field", field = field.name);
+        text.push_str(&format!("{}\n", name.get(language)));
+        for line in value(field, language).lines() {
+            text.push_str(&format!("    {line}\n"));
+        }
+    }
+    text
+}
+
 /// Understands which button was pressed, if this was by the human.
 fn pressed(host: &dyn Host, press: Press, chat: i64) -> Result<Option<Incoming>, Problem> {
     let is_theirs = press.from.id == chat
@@ -539,15 +580,25 @@ impl Messenger for Telegram {
             let whole = text!("telegram-account", account = account, text = title.as_str());
             title = whole.get(&language).to_owned();
         }
-        let mut text = format!("{title}\n\n{}", approval.text);
+        let fields = protocol::fields(approval.skill, approval.text);
+        let (mut text, mut names) = match &fields {
+            Some(fields) => named(&title, fields, &language),
+            None => (format!("{title}\n\n{}", approval.text), Vec::new()),
+        };
         let mut can_reply = true;
         if text.encode_utf16().count() > MAX_LEN {
             let name = text!("telegram-approval-file");
+            // Its names can't be in bold.
+            let content = match &fields {
+                Some(fields) => indented(fields, &language),
+                None => approval.text.to_owned(),
+            };
+            names.clear();
             let file = File {
                 field: "document",
                 name: name.get(&language),
                 kind: "text/plain",
-                content: approval.text.into(),
+                content: content.into_bytes(),
             };
             let thread = Some(approval.thread);
             // Never approved without being read.
@@ -561,6 +612,7 @@ impl Messenger for Telegram {
         let mut body = json!({
             "chat_id": chat,
             "text": text,
+            "entities": names,
             "link_preview_options": no_preview(),
         });
         if can_reply {
@@ -1068,6 +1120,51 @@ mod tests {
     }
 
     #[test]
+    fn parts_of_approvals_are_named() {
+        let host = Fake::default();
+        host.save(CHAT, "7").unwrap();
+        host.save(LANGUAGE, "fr").unwrap();
+        let comment = Approval {
+            skill: "comment_issue",
+            text: "a/b\n34\n🎉 Oui\nDépôt : c/d",
+            ..APPROVAL
+        };
+        Telegram.ask(&host, &comment).unwrap();
+        let sent = host.asked.borrow()[0].clone();
+        let text = sent["text"].as_str().unwrap();
+        assert_eq!(
+            text,
+            "Ada demande à publier ce commentaire sur GitHub :\n\nDépôt : a/b\n\
+             Issue ou pull request : 34\nCommentaire :\n🎉 Oui\nDépôt : c/d"
+        );
+        // Only ours are in bold.
+        let units: Vec<_> = text.encode_utf16().collect();
+        let bold = sent["entities"].as_array().unwrap().iter().map(|it| {
+            let at = |key: &str| usize::try_from(it[key].as_u64().unwrap()).unwrap();
+            let start = at("offset");
+            (
+                start,
+                String::from_utf16(&units[start..start + at("length")]).unwrap(),
+            )
+        });
+        let bold: Vec<_> = bold.collect();
+        assert_eq!(
+            bold[0],
+            (
+                text.find("Dépôt")
+                    .map(|end| text[..end].encode_utf16().count())
+                    .unwrap(),
+                "Dépôt :".into()
+            )
+        );
+        assert_eq!(bold[1].1, "Issue ou pull request :");
+        assert_eq!(bold[2].1, "Commentaire :");
+        assert_eq!(bold.len(), 3);
+        let fields = protocol::fields(comment.skill, comment.text).unwrap();
+        assert!(indented(&fields, "fr").ends_with("Commentaire :\n    🎉 Oui\n    Dépôt : c/d\n"));
+    }
+
+    #[test]
     fn nobody_is_heard_before_the_link() {
         let host = Fake::default();
         host.link();
@@ -1111,7 +1208,7 @@ mod tests {
         };
         let change = said("change_mission", Some("Lire"));
         assert_eq!(change, "Ada propose un nouvel objectif pour « Lire » :");
-        for (skill, mission) in [("change_mission", None), ("create_issue", None)] {
+        for (skill, mission) in [("change_mission", None), ("a_new_tool", None)] {
             let title = said(skill, mission);
             assert!(title.contains(skill), "{title}");
         }

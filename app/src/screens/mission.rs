@@ -15,7 +15,7 @@ use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
 use crate::components::{
-    Pace, Usual, confirm, error_alert, journal, model_menu, notes, raw_text, sprint as steps,
+    Pace, Usual, confirm, error_alert, journal, model_menu, notes, request_fields, sprint as steps,
     status_tag, toast, toast_error, top_bar,
 };
 use crate::i18n::tr;
@@ -286,7 +286,7 @@ impl MissionScreen {
         let name = mission
             .colleague_id
             .and_then(|id| missions.colleague_name(id));
-        let (title, text, buttons) = match &mission.state {
+        let (title, fields, buttons) = match &mission.state {
             State::AwaitingApproval {
                 request,
                 skill,
@@ -300,7 +300,7 @@ impl MissionScreen {
                 };
                 let approve = vec![Action::Approve { request }];
                 let deny = vec![Action::Deny { request, reason }];
-                let (title, text) =
+                let (title, fields) =
                     labels::approval(name, skill, input, |id| missions.objective(id));
                 let mut buttons = vec![
                     self.button("approve", tr!("approve"), approve, cx)
@@ -312,7 +312,7 @@ impl MissionScreen {
                     buttons.push(self.change_button("trust", label, trust, cx));
                 }
                 buttons.push(self.button("deny", tr!("deny"), deny, cx));
-                (title, text, buttons)
+                (title, fields, buttons)
             }
             State::AwaitingAnswer { request, question } => {
                 let is_empty = reply.is_empty();
@@ -330,7 +330,7 @@ impl MissionScreen {
                 };
                 (
                     tr!("question", name = labels::name(name)),
-                    question.as_str(),
+                    labels::unnamed(question),
                     vec![button],
                 )
             }
@@ -346,7 +346,7 @@ impl MissionScreen {
                 .rounded(px(10.0))
                 .bg(colors::colleague_message(cx))
                 .child(title)
-                .child(raw_text(text.to_owned().into(), cx))
+                .child(request_fields(fields, cx))
                 .child(
                     div()
                         .debug_selector(|| "reply".into())

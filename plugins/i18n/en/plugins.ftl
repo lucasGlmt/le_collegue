@@ -38,8 +38,30 @@ telegram-approval = { $kind ->
     [resume_mission] { $author } suggests resuming this mission:
     [cancel_mission] { $author } suggests permanently stopping this mission:
     [add_event] { $author } asks to add this event to your calendar:
+    [create_issue] { $author } asks to create this issue on GitHub:
+    [comment_issue] { $author } asks to post this comment on GitHub:
    *[other] { $author } asks to use { $skill } with this data:
 }
+telegram-field = { $field ->
+    [repository] Repository:
+    [number] Issue or pull request:
+    [comment] Comment:
+    [title] Title:
+    [description] Description:
+    [event_start] Start:
+    [event_end] End:
+    [to] To:
+    [cc] Cc:
+    [subject] Subject:
+    [reply_to] Reply to email:
+    [text] Text:
+    [file] File:
+    [content] Content:
+    [address] Address:
+    [start] From character:
+   *[other] { $field }:
+}
+telegram-field-empty = (empty)
 telegram-approval-file = request.txt
 telegram-approval-attached = The whole content is in the file above.
 telegram-approval-too-long = Too long for Telegram: reply from the app.

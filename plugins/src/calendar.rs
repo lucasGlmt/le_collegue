@@ -734,6 +734,18 @@ mod tests {
         }
     }
 
+    /// Otherwise, the human would approve something else.
+    #[test]
+    fn new_events_are_what_is_approved() {
+        let input = "\n2026-12-24 10:00\r\n2026-12-24 11:00\nDentiste \n\nPenser à\nla carte\n";
+        let event = new_event(input, &paris()).unwrap();
+        let fields = protocol::fields(ADD, input).unwrap();
+        let shown: Vec<_> = fields.iter().map(|it| it.value.as_str()).collect();
+        assert_eq!(shown[..2], ["2026-12-24 10:00", "2026-12-24 11:00"]);
+        assert_eq!(event["summary"], shown[2]);
+        assert_eq!(event["description"], shown[3]);
+    }
+
     #[test]
     fn the_test_tells_what_is_missing() {
         let calendar = |role| json!({ "summary": "Lucas", "accessRole": role });

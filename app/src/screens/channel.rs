@@ -32,7 +32,8 @@ use crate::colleague_form::ColleagueForm;
 use crate::components::{
     Arrival, Author, Content, Message, Pace, Reference, Typing, Usual, appear, avatar, avatar_size,
     confirm, entrance, error_alert, file_icon, message, model_menu, presence, promises, raw_text,
-    replying, sprint as sprint_steps, suggestions, toast, toast_error, toast_warning, top_bar,
+    replying, request_fields, sprint as sprint_steps, suggestions, toast, toast_error,
+    toast_warning, top_bar,
 };
 use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
@@ -970,7 +971,7 @@ impl ChannelScreen {
         let name = mission
             .colleague_id
             .and_then(|id| missions.colleague_name(id));
-        let (title, text) = labels::approval(name, skill, input, |id| missions.objective(id));
+        let (title, fields) = labels::approval(name, skill, input, |id| missions.objective(id));
         let button = |name: &'static str, label: String, action: Action| {
             Button::new(name)
                 .debug_selector(|| name.into())
@@ -1032,7 +1033,7 @@ impl ChannelScreen {
                         .id(("input", request))
                         .max_h(px(220.0))
                         .overflow_y_scroll()
-                        .child(raw_text(text.to_owned().into(), cx)),
+                        .child(request_fields(fields, cx)),
                 )
                 .child(
                     h_flex()

@@ -1209,8 +1209,7 @@ impl Supervisor {
             return Ok(None);
         };
         let author = self.find_colleague(colleague)?.name().to_owned();
-        let input = input.trim();
-        let (id, rest) = input.split_once('\n').unwrap_or((input, ""));
+        let (id, rest) = input.trim().split_once('\n').unwrap_or((input.trim(), ""));
         let changed = match (missions::changes(&skill), id.trim().parse()) {
             (true, Ok(id)) => self.store().mission(id)?,
             _ => None,
@@ -1220,7 +1219,8 @@ impl Supervisor {
         let text = match &changed {
             Some(_) if skill == "change_mission" => rest.trim().to_owned(),
             Some(objective) => objective.clone(),
-            None => input.to_owned(),
+            // Read there as the tool will.
+            None => input,
         };
         let (skill, account) = match skill.rsplit_once(SEPARATOR) {
             Some((skill, account)) => (skill.to_owned(), Some(account.replace('_', " "))),
