@@ -46,6 +46,16 @@ cargo test --workspace
 
 Les textes de l'app sont dans `app/i18n/<langue>/app.ftl`, jamais dans le code. Les tests vérifient que chaque langue est complète.
 
+## Publier une version
+
+Tout le projet a un seul numéro, dans `Cargo.toml`. Le début des messages de commit décide du suivant : `fix:` donne 1.4.3, `feat:` 1.5.0 et `feat!:` 2.0.0.
+
+1. Sur `develop`, `just release` choisit le numéro, écrit `CHANGELOG.md` et ouvre la pull request vers `main`. Il faut `gh` et [git-cliff](https://git-cliff.org)
+2. Fusionnez-la : la CI publie l'image, le tag et la release. Une fusion sans nouveau numéro ne publie rien
+3. Sur `main`, `just publish-macos` ajoute l'app macOS
+
+Un test compare l'API à celle de la dernière version, dans `api/openapi.json`. S'il échoue, les apps déjà installées ne marcheraient plus : gardez ce qu'elles utilisent ou, si c'est voulu, changez le premier chiffre dans `Cargo.toml`.
+
 ## Modifier cette documentation
 
 Elle est dans `docs/src`. Avec [mdBook](https://rust-lang.github.io/mdBook/), `mdbook serve docs --open` l'affiche pendant que vous écrivez.

@@ -11,6 +11,7 @@ use protocol::{
     FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage,
     Mission, Model, ModelChoice, NewAccount, NewColleague, NewMessage, NewMission, Note,
     PluginTest, PluginValues, Project, ProjectName, ReadMark, Round, Text, ToolChoice, Update,
+    Version,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -18,7 +19,7 @@ use ureq::Body;
 use ureq::http::{Response, StatusCode};
 use uuid::Uuid;
 
-use crate::{Api, Error, Updates, check_domain};
+use crate::{Api, Error, Updates, VERSION, check_domain, compatibility};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -74,7 +75,8 @@ impl Http {
         })
     }
 
-    /// Checks that the API answers and accepts the token, without waiting for long.
+    /// Checks that the API answers, accepts the token and has a compatible version, without
+    /// waiting for long.
     ///
     /// # Errors
     ///
@@ -82,12 +84,20 @@ impl Http {
     pub fn check(&self) -> Result<(), Error> {
         let request = self
             .agent
-            .get(format!("{}/general", self.base))
+            .get(format!("{}/version", self.base))
             .header("authorization", &self.authorization)
             .config()
             .timeout_global(Some(CHECK_TIMEOUT))
             .build();
-        read::<GeneralChannel>(request.call()).map(drop)
+        match read::<Version>(request.call()) {
+            Ok(server) => compatibility::check(VERSION, &server.version),
+            // It is older than this route.
+            Err(Error::Refused { code, .. }) if code == "not_found" => Err(Error::Incompatible {
+                server: String::new(),
+                is_older: true,
+            }),
+            Err(error) => Err(error),
+        }
     }
 
     /// Where a trusted site is changed.
@@ -212,6 +222,10 @@ impl Api for Http {
             model: model.map(str::to_owned),
         };
         self.post("/colleagues", &new)
+    }
+
+    fn version(&self) -> Result<String, Error> {
+        self.get::<Version>("/version").map(|it| it.version)
     }
 
     fn models(&self) -> Result<Vec<Model>, Error> {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the macOS app and adds it to the release that the CI made for main.
+# Builds the macOS app and adds it to the release that the CI made for this version.
 # This needs `gh`, signed in to an account that can write to the repository.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -9,7 +9,7 @@ fail() {
     exit 1
 }
 
-tag=app-latest
+tag="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
 [ "$(git branch --show-current)" = main ] || fail "Place-toi sur main."
 [ -z "$(git status --porcelain)" ] || fail "Des changements ne sont pas commités."
 

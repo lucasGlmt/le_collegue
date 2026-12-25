@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use client::{Api, Error};
+use client::{Api, Error, VERSION, is_outdated};
 use gpui::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Task, Window, div, px,
@@ -14,7 +14,7 @@ use crate::components::{toast_warning, top_bar};
 use crate::i18n::{APP_NAME, tr};
 use crate::labels;
 use crate::login_form::LoginForm;
-use crate::state::{Connect, Credentials, Live, forget, load, save};
+use crate::state::{Connect, Credentials, Live, ask, forget, load, save};
 
 /// Where the API to use comes from.
 pub enum Start {
@@ -146,8 +146,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let version = ask(&api, cx, |api| api.version());
         let live = cx.new(|cx| Live::new(Arc::clone(&api), cx));
         let app = cx.new(|cx| AppView::new(api, live, server, window, cx));
+        // Not the task of this view, which may still be saving the credentials.
+        cx.spawn_in(window, async move |_, cx| {
+            // Otherwise the app tells itself that nothing works.
+            if let Ok(version) = version.await
+                && is_outdated(&version)
+            {
+                // Fails if the window was closed.
+                let _ = cx.update(|window, cx| {
+                    let text = tr!("server-outdated", server = version, app = VERSION);
+                    toast_warning(text, window, cx);
+                });
+            }
+        })
+        .detach();
         cx.subscribe_in(&app, window, |this, _, _: &SignOut, window, cx| {
             this.sign_out(window, cx);
         })

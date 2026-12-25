@@ -55,7 +55,7 @@ pub fn is_working(mission: &Mission) -> bool {
     mission.running && mission.state == State::Ready
 }
 
-fn ask<T: Send + 'static>(
+pub fn ask<T: Send + 'static>(
     api: &Arc<dyn Api>,
     cx: &App,
     question: impl FnOnce(&dyn Api) -> Result<T, Error> + Send + 'static,

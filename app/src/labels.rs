@@ -344,6 +344,14 @@ pub fn error(error: &Error) -> String {
             let language = crate::i18n::language().code();
             tr!("error-plugin", reason = reason.get(language))
         }
+        Error::Incompatible { server, is_older } => {
+            let (server, app) = (server.as_str(), client::VERSION);
+            match is_older {
+                true if server.is_empty() => tr!("incompatible-server-unknown", app = app),
+                true => tr!("incompatible-server", server = server, app = app),
+                false => tr!("incompatible-app", server = server, app = app),
+            }
+        }
         Error::Refused { code, message } => refused(code, message),
         Error::InvalidResponse(_) => tr!("error-invalid-response"),
     }
@@ -391,7 +399,7 @@ pub fn requests(spent: &Spent) -> String {
 }
 
 /// The settings of the server, each with its name.
-pub fn setup(administration: &Administration) -> [(String, String); 4] {
+pub fn setup(administration: &Administration) -> [(String, String); 5] {
     let setup = &administration.setup;
     let price = match setup.price {
         Some(price) => tr!(
@@ -411,6 +419,7 @@ pub fn setup(administration: &Administration) -> [(String, String); 4] {
         (tr!("setup-price"), price),
         (tr!("setup-sites"), sites),
         (tr!("setup-version"), administration.version.clone()),
+        (tr!("setup-app-version"), client::VERSION.into()),
     ]
 }
 
@@ -434,7 +443,7 @@ pub fn connection(error: &Error, address: &str) -> String {
         },
         Error::Unreachable(_) => tr!("connection-unreachable-local", address = address),
         Error::Unauthorized => tr!("connection-unauthorized"),
-        Error::Refused { .. } | Error::Plugin(_) => self::error(error),
+        Error::Refused { .. } | Error::Plugin(_) | Error::Incompatible { .. } => self::error(error),
         Error::InvalidResponse(_) => tr!("connection-invalid-response", address = address),
     }
 }
@@ -632,6 +641,29 @@ mod tests {
     /// Tests have their own language, English unless told otherwise.
     fn in_french() {
         choose(Some(Language::French)).unwrap();
+    }
+
+    #[test]
+    fn incompatible_versions_tell_what_to_update() {
+        let tell = |server: &str, is_older| {
+            let server = server.into();
+            connection(&Error::Incompatible { server, is_older }, "127.0.0.1:3000")
+        };
+        // In both languages.
+        for (text, expected) in [
+            (
+                tell("0.9.0", true),
+                ["Update the server", "Mettez le serveur"],
+            ),
+            (tell("", true), ["Update the server", "Mettez le serveur"]),
+            (
+                tell("9.0.0", false),
+                ["Download the new app", "Téléchargez la nouvelle app"],
+            ),
+        ] {
+            assert!(expected.iter().any(|it| text.contains(it)), "{text}");
+            assert!(text.contains(client::VERSION), "{text}");
+        }
     }
 
     #[test]

@@ -6,6 +6,10 @@ docker-build *options:
 app-macos:
     app/macos/build.sh
 
+# Prépare la prochaine version et sa pull request, depuis develop : just release, ou just release 2.0.0
+release version='':
+    .github/release.sh {{version}}
+
 # Fabrique l'app macOS et l'ajoute à la release, depuis main, une fois la CI terminée
 publish-macos:
     app/macos/publish.sh

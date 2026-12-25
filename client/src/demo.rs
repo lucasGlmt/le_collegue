@@ -838,6 +838,10 @@ impl Api for Demo {
         Ok(self.world().members.iter().map(Member::describe).collect())
     }
 
+    fn version(&self) -> Result<String, Error> {
+        Ok(crate::VERSION.into())
+    }
+
     fn models(&self) -> Result<Vec<Model>, Error> {
         Ok(models())
     }
