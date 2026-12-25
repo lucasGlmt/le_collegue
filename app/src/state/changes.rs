@@ -60,7 +60,10 @@ pub fn change(
     ask(api, cx, move |api| {
         match change {
             FileChange::CreateProject { name } => return Ok(api.create_project(&name)?.folder),
-            FileChange::RenameProject { id, name } => api.rename_project(id, &name).map(drop)?,
+            // Its folder follows its name until something is put there.
+            FileChange::RenameProject { id, name } => {
+                return Ok(api.rename_project(id, &name)?.folder);
+            }
             FileChange::DeleteProject { id } => api.delete_project(id, true)?,
             FileChange::CreateFolder { path } => api.create_folder(&path)?,
             FileChange::Move { from, to } => api.move_file(&from, &to)?,

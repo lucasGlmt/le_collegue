@@ -193,6 +193,10 @@ fn check_files(api: &dyn Api) {
     let folder = project.folder.unwrap();
     let empty = api.folder(&folder).unwrap();
     assert!(empty.entries.is_empty() && empty.project.is_some());
+    // Until then, it may follow the name of the project.
+    let renamed = api.rename_project(project.id, "Autumn").unwrap();
+    let folder = renamed.folder.unwrap();
+    assert_eq!(api.folder(&folder).unwrap().project.unwrap().name, "Autumn");
     let given = format!("{folder}/{RESOURCES}/a & b.md");
     api.save_file(&given, "é".as_bytes(), false).unwrap();
     assert_eq!(api.file(&given).unwrap(), "é".as_bytes());

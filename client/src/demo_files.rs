@@ -272,10 +272,10 @@ impl Files {
 
     pub(crate) fn create_project(&mut self, name: &str) -> Result<Project, Error> {
         let name = self.check_name(name, None)?;
-        let id = Uuid::new_v4().simple().to_string();
-        self.project(&name, &format!("projets/{}", &id[..8]));
-        let created = self.projects.pop().expect("it was just added");
-        self.projects.insert(0, created);
+        self.project(&name, "");
+        let (mut created, history) = self.projects.pop().expect("it was just added");
+        created.folder = Some(new_folder(&created));
+        self.projects.insert(0, (created, history));
         Ok(self.projects[0].0.clone())
     }
 
@@ -285,6 +285,11 @@ impl Files {
         let project = projects.find(|project| project.id == id);
         let project = project.ok_or_else(|| refused("unknown_project", "unknown project"))?;
         project.name = name;
+        // As the real ones, its folder is only made, with the name of then, once it is used.
+        let is_used = |folder: &String| self.entries.iter().any(|it| it.path == *folder);
+        if !project.folder.as_ref().is_some_and(is_used) {
+            project.folder = Some(new_folder(project));
+        }
         Ok(project.clone())
     }
 
@@ -410,6 +415,13 @@ impl Files {
 }
 
 /// Whether a path is this one, or inside it.
+fn new_folder(project: &Project) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    let name: String = project.name.to_lowercase().chars().map(plain).collect();
+    let id = project.id.simple().to_string();
+    format!("projets/{name}-{}", &id[..8])
+}
+
 fn is_in(path: &str, folder: &str) -> bool {
     let rest = path.strip_prefix(folder);
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))

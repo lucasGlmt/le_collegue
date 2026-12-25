@@ -1377,6 +1377,14 @@ mod tests {
         let project = demo.projects().unwrap()[0].clone();
         assert_eq!(project.name, "Refonte de la carte 2");
 
+        // Its folder does not exist yet, and has another path once renamed: it stays open.
+        click(cx, "rename-folder");
+        cx.simulate_input("Menu ");
+        click(cx, "save-file");
+        let project = demo.projects().unwrap()[0].clone();
+        assert!(project.name.contains("Menu"), "{}", project.name);
+        assert!(cx.debug_bounds("rename-folder").is_some());
+
         // It is open. What is dropped there explains it.
         let given = std::env::temp_dir().join(format!("app-given-{}.md", std::process::id()));
         std::fs::write(&given, "Blue").unwrap();
