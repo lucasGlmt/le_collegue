@@ -793,8 +793,8 @@ impl Skill for ReadFile {
         "Reads a text file of the workspace, or the text of a PDF, of a Word (.docx) or \
          PowerPoint (.pptx) document, or of an Excel one (.xlsx: every sheet, with tabs between \
          the cells), without its layout nor its images. The input is its relative path. Long files are read \
-         in parts: the output then ends with the character to continue from, to be given alone on \
-         a second line of the input."
+         in parts: to read the next one, the input is the path again, then on a second line the \
+         character that the output says to continue from."
     }
 
     fn requires_approval(&self) -> bool {
@@ -1258,7 +1258,8 @@ mod tests {
         fixture.write("long.txt", &text);
 
         let first = fixture.run("read_file", "long.txt").unwrap();
-        let expected = "é".repeat(MAX_CHARS) + "\n[continues from character 3500]";
+        let expected = "é".repeat(MAX_CHARS)
+            + "\n[continues from character 3500: to read on, use the same first line again, then 3500 alone on the second line]";
         assert_eq!(first, expected);
         assert_eq!(fixture.run("read_file", "long.txt\n3500").unwrap(), "end");
         assert!(fixture.run("read_file", "long.txt\nabc").is_err());

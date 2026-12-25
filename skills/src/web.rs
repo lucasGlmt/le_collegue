@@ -126,12 +126,7 @@ impl Web {
         let mut url = parse(address)?;
 
         for _ in 0..=MAX_REDIRECTS {
-            if !matches!(url.scheme(), "http" | "https") {
-                return Err("only http and https addresses can be read".into());
-            }
-            if !url.username().is_empty() || url.password().is_some() {
-                return Err("the address must not contain credentials".into());
-            }
+            check_form(&url)?;
             check(&url)?;
 
             let mut response = self.agent.get(url.as_str()).call()?;
@@ -151,7 +146,24 @@ impl Web {
 }
 
 fn parse(address: &str) -> Result<Url, BoxError> {
-    Url::parse(address).map_err(|error| format!("invalid address: {error}").into())
+    Url::parse(address).map_err(|error| {
+        format!(
+            "invalid address ({error}): the first line must be a whole one, such as \
+             https://example.com/page, even to read on"
+        )
+        .into()
+    })
+}
+
+/// Whether an address is one of a web page.
+fn check_form(url: &Url) -> Result<(), BoxError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("only http and https addresses can be read".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("the address must not contain credentials".into());
+    }
+    Ok(())
 }
 
 /// Checks and normalizes a domain name.
@@ -272,8 +284,8 @@ impl Skill for ReadWebPage {
 
     fn description(&self) -> &str {
         "Reads any public web page as text. The input is its full address. Long pages are read in \
-         parts: the output then ends with the character to continue from, to be given alone on a \
-         second line of the input. The human is not asked again for a page already read, nor for \
+         parts: to read the next one, the input is the address again, then on a second line the \
+         character that the output says to continue from. The human is not asked again for a page already read, nor for \
          the sites they trust."
     }
 
@@ -306,6 +318,10 @@ impl Skill for ReadWebPage {
             return false;
         };
         parse(address).is_ok_and(|url| self.read.contains(&url) || self.web.trusts(&url))
+    }
+
+    fn check(&self, input: &str) -> Result<(), BoxError> {
+        check_form(&parse(split_start(input)?.0)?)
     }
 }
 
@@ -387,6 +403,26 @@ mod tests {
     }
 
     #[test]
+    fn nobody_is_asked_about_what_is_not_a_page() {
+        let web = Web::new([""; 0]).unwrap();
+        let skill = &web.skills()[0];
+        for other in [
+            "3500",
+            "",
+            "example.com",
+            "ftp://example.com",
+            "https://me:secret@example.com",
+            "https://example.com\nnext",
+        ] {
+            assert!(
+                !skill.is_approved(other) && skill.check(other).is_err(),
+                "{other}"
+            );
+        }
+        skill.check("https://example.com/a\n3500").unwrap();
+    }
+
+    #[test]
     fn pages_already_read_need_no_other_approval() {
         let port = serve(|path| match path {
             "/missing" => b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n".to_vec(),
@@ -441,7 +477,7 @@ mod tests {
     fn long_pages_are_read_in_parts() {
         let port = serve(|_| page("text/plain", "a".repeat(MAX_CHARS) + "end"));
         let first = read(port, "/").unwrap();
-        assert!(first.ends_with("[continues from character 3500]"));
+        assert!(first.contains("\n[continues from character 3500: "));
         assert_eq!(read(port, "/\n3500").unwrap(), "end");
     }
 
