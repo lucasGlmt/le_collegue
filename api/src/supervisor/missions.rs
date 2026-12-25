@@ -146,7 +146,7 @@ impl OwnMissions {
         mission.activate()?;
         let id = mission.id();
         let _assigning = self.assigning(&supervisor)?;
-        supervisor.add(Snapshot::new(mission, State::Ready, Vec::new()))?;
+        supervisor.add(Snapshot::new(mission, State::Ready, Vec::new()), None)?;
         Ok(id)
     }
 

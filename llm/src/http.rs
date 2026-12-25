@@ -7,6 +7,9 @@ use serde_json::Value;
 
 use crate::{LlmError, ToolCall};
 
+/// Models that think can take minutes, and giving up is billed all the same.
+const TIMEOUT: Duration = Duration::from_secs(300);
+
 pub(crate) struct Client {
     agent: ureq::Agent,
     headers: Vec<(&'static str, String)>,
@@ -17,7 +20,7 @@ impl Client {
     /// The headers, authentication included, are sent with each request.
     pub(crate) fn new(base_url: &str, headers: Vec<(&'static str, String)>) -> Self {
         let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
+            .timeout_global(Some(TIMEOUT))
             // Statuses are checked by hand, to keep the body of errors.
             .http_status_as_error(false)
             .build();

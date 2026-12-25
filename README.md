@@ -29,7 +29,7 @@ Le Collègue fait tourner des agents sur votre serveur. Vous leur parlez comme �
 - **De vrais livrables** : des PDF relus par un autre agent, des calculs faits par des programmes isolés
 - **Connectés** : e-mail, Google Agenda, Prometheus, Telegram et tout serveur MCP joignable par HTTP
 - **Dépenses visibles** : le coût de chaque collègue, avec un plafond mensuel si vous le voulez
-- **Au choix** : Mistral, OpenAI ou Anthropic
+- **Au choix** : Mistral, OpenAI ou Anthropic, et un modèle différent par collègue, conversation ou mission
 
 Vos données restent sur votre serveur, sauf ce que les agents lisent, qui est envoyé au fournisseur du modèle, et ce qui passe par les connecteurs que vous activez.
 

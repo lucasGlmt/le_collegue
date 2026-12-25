@@ -15,6 +15,7 @@ mod labels;
 mod login_form;
 mod memory_dialog;
 mod mission_form;
+mod palette;
 mod plugin_form;
 mod route;
 mod screens;
@@ -95,6 +96,7 @@ fn run(start: Start) {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
+            palette::init(cx);
             cx.set_app_identity(APP_ID, APP_NAME);
             // The demo must not change anything.
             theme::init(std::env::args().len() == 1, cx);

@@ -10,6 +10,11 @@ pub fn toast(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::success(text), cx);
 }
 
+/// Tells what is being done, but not finished.
+pub fn toast_info(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    window.push_notification(Notification::info(text), cx);
+}
+
 /// Says for a few seconds that something is not as expected.
 pub fn toast_warning(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::warning(text), cx);

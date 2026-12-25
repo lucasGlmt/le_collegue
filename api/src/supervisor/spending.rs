@@ -126,8 +126,8 @@ impl Supervisor {
     pub fn set_cap(&self, id: Uuid, cap: Cap) -> Result<Cap, SupervisorError> {
         let _assigning = lock(&self.assigning);
         self.find_colleague(id)?;
-        if cap.monthly.is_some() && self.factory.setup().price.is_none() {
-            return Err(SupervisorError::UnknownPrice);
+        if cap.monthly.is_some() {
+            self.check_prices(id)?;
         }
         let stored = cap
             .monthly

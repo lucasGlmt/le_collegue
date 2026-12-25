@@ -19,6 +19,7 @@
 mod config;
 mod factory;
 mod health;
+mod metrics;
 mod routes;
 mod serve;
 mod supervisor;

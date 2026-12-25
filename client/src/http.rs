@@ -9,8 +9,8 @@ use jiff::civil::Time;
 use protocol::{
     AccountDetails, Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody,
     FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage,
-    Mission, NewAccount, NewColleague, NewMessage, NewMission, Note, PluginTest, PluginValues,
-    Project, ProjectName, ReadMark, Round, Text, ToolChoice, Update,
+    Mission, Model, ModelChoice, NewAccount, NewColleague, NewMessage, NewMission, Note,
+    PluginTest, PluginValues, Project, ProjectName, ReadMark, Round, Text, ToolChoice, Update,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -22,8 +22,9 @@ use crate::{Api, Error, Updates, check_domain};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
-/// Acting on a busy agent waits for the end of its current step.
-const TIMEOUT: Duration = Duration::from_secs(120);
+/// Acting on a busy agent waits for the end of its current step: the API gives 5 minutes
+/// to a model.
+const TIMEOUT: Duration = Duration::from_secs(320);
 /// A little more than what the API accepts to read.
 const MAX_FILE_SIZE: u64 = 25 * 1024 * 1024;
 /// Updates stop after this, and have to be asked again: a connection lost while
@@ -199,12 +200,33 @@ impl Api for Http {
         self.get("/colleagues")
     }
 
-    fn create_colleague(&self, name: &str, instructions: &str) -> Result<Colleague, Error> {
+    fn create_colleague(
+        &self,
+        name: &str,
+        instructions: &str,
+        model: Option<&str>,
+    ) -> Result<Colleague, Error> {
         let new = NewColleague {
             name: name.into(),
             instructions: instructions.into(),
+            model: model.map(str::to_owned),
         };
         self.post("/colleagues", &new)
+    }
+
+    fn models(&self) -> Result<Vec<Model>, Error> {
+        self.get("/models")
+    }
+
+    fn set_model(&self, colleague: Uuid, model: Option<&str>) -> Result<Colleague, Error> {
+        let model = model.map(str::to_owned);
+        let path = format!("/colleagues/{colleague}/model");
+        self.put(&path, &ModelChoice { model })
+    }
+
+    fn set_mission_model(&self, id: Uuid, model: Option<&str>) -> Result<Mission, Error> {
+        let model = model.map(str::to_owned);
+        self.put(&format!("/missions/{id}/model"), &ModelChoice { model })
     }
 
     fn instruct(&self, id: Uuid, instructions: &str) -> Result<Colleague, Error> {
@@ -233,10 +255,16 @@ impl Api for Http {
         self.get(&format!("/missions/{id}"))
     }
 
-    fn create_mission(&self, colleague: Uuid, objective: &str) -> Result<Mission, Error> {
+    fn create_mission(
+        &self,
+        colleague: Uuid,
+        objective: &str,
+        model: Option<&str>,
+    ) -> Result<Mission, Error> {
         let new = NewMission {
             colleague_id: colleague,
             objective: objective.into(),
+            model: model.map(str::to_owned),
         };
         self.post("/missions", &new)
     }

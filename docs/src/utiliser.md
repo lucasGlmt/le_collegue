@@ -14,6 +14,8 @@ Ce qu'il doit retenir, dites-le-lui aussi. Vous pouvez relire et corriger sa mé
 
 Pour lui donner un fichier, déposez-le dans la conversation ou cliquez sur le trombone. Il est rangé dans `pieces-jointes/`, 20 Mo au maximum.
 
+**Plus vite, au clavier** : `Cmd+P` (`Ctrl+P` sur Windows et Linux) ouvre la palette de commandes, où que vous soyez. « @Ada vérifie les chiffres de /Bilan des ventes » part dans le canal privé d'Ada sans changer d'écran. Si vous nommez plusieurs collègues, le message va dans « Général ». La palette ouvre aussi un canal, une page ou une mission par son nom.
+
 ## Donner votre accord
 
 Un collègue vous demande avant d'envoyer un mail, de créer une mission, de remplacer un fichier qui n'est pas de lui ou de lire un site inconnu. Un point orange signale qu'il attend. Vous voyez exactement ce qu'il veut faire.
@@ -44,10 +46,16 @@ S'il vous promet quelque chose pour jeudi, il le note et s'y tient. Ses engageme
 
 Pour qu'il propose de lui-même, choisissez l'heure de son point du jour dans « Configurer ». Du lundi au vendredi, il regarde où en est le travail, et ne vous écrit que s'il a une idée utile.
 
+## Choisir un modèle
+
+Chaque collègue a un modèle habituel, réglé dans « Configurer ». Pour un travail précis, prenez-en un autre à tout moment : sous le champ de message pour une conversation, ou sur la page d'une mission. Par exemple un modèle économique au quotidien, et un plus puissant pour réfléchir ou coder.
+
+Le changement vaut dès la prochaine étape, et pour ce travail seulement : les autres gardent le modèle habituel. L'app propose les modèles des fournisseurs dont la clé est [sur le serveur](installer.md#le-serveur), avec leur prix.
+
 ## Maîtriser les dépenses
 
 Administration montre le coût estimé par jour, par collègue et par mission. Donnez un plafond mensuel à un collègue : une fois atteint, il vous prévient et s'arrête. Suivre une boîte mail très remplie coûte plus cher, car chaque mail le réveille.
 
 ## Ce qui sort de votre serveur
 
-Ce que vos collègues lisent est envoyé au fournisseur du modèle : fichiers, mails, pages web et réponses des connecteurs. Le reste ne quitte pas votre serveur, sauf ce qui passe par vos connecteurs.
+Ce que vos collègues lisent est envoyé au fournisseur du modèle choisi : fichiers, mails, pages web et réponses des connecteurs. Le reste ne quitte pas votre serveur, sauf ce qui passe par vos connecteurs.

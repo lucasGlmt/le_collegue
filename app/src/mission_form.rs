@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Window, div, px,
@@ -9,7 +11,7 @@ use gpui_component::{ActiveTheme, Disableable, Selectable, WindowExt, h_flex, v_
 use protocol::{Mission, MissionStatus};
 use uuid::Uuid;
 
-use crate::components::{toast, toast_warning};
+use crate::components::{Usual, model_menu, toast, toast_warning};
 use crate::i18n::tr;
 use crate::labels;
 use crate::state::Missions;
@@ -19,6 +21,8 @@ pub struct MissionForm {
     missions: Entity<Missions>,
     colleague: Option<Uuid>,
     objective: Entity<TextareaState>,
+    /// The id of its own model. `None` for the one of the colleague.
+    model: Option<String>,
     is_saving: bool,
     error: Option<String>,
     dialog: Option<DialogId>,
@@ -72,6 +76,7 @@ impl MissionForm {
             missions,
             colleague,
             objective,
+            model: None,
             is_saving: false,
             error: None,
             dialog: None,
@@ -89,8 +94,9 @@ impl MissionForm {
         self.is_saving = true;
         cx.notify();
 
+        let model = self.model.clone();
         let created = self.missions.update(cx, |missions, cx| {
-            missions.start_mission(colleague, objective, cx)
+            missions.start_mission(colleague, objective, model, cx)
         });
         cx.spawn_in(window, async move |this, cx| {
             let created = created.await;
@@ -141,6 +147,30 @@ impl Render for MissionForm {
                     }))
             })
             .collect();
+        let missions = self.missions.read(cx);
+        let usual = self.colleague.and_then(|id| missions.colleague(id));
+        let this = cx.weak_entity();
+        let choose = Rc::new(move |model, _: &mut Window, cx: &mut App| {
+            // Fails if the dialog was closed.
+            let _ = this.update(cx, |this, cx| {
+                this.model = model;
+                this.error = None;
+                cx.notify();
+            });
+        });
+        let model = model_menu(
+            "new-mission-model",
+            self.model.as_deref(),
+            Usual::Colleague(usual.and_then(|it| it.model.as_deref())),
+            missions.models(),
+            choose,
+        );
+        let model = model.map(|menu| {
+            v_flex()
+                .gap_1()
+                .child(tr!("model"))
+                .child(h_flex().child(menu))
+        });
         let is_incomplete =
             self.colleague.is_none() || self.objective.read(cx).value().trim().is_empty();
 
@@ -168,6 +198,7 @@ impl Render for MissionForm {
                             .child(tr!("objective-help")),
                     ),
             )
+            .children(model)
             .children(
                 self.error
                     .clone()

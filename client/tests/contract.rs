@@ -35,6 +35,17 @@ impl Brain for Sleepers {
 }
 
 impl AgentFactory for Sleepers {
+    fn models(&self) -> Vec<protocol::Model> {
+        let model = |id: &str, is_default| protocol::Model {
+            id: id.into(),
+            provider: "test".into(),
+            name: id.into(),
+            price: self.setup().price,
+            is_default,
+        };
+        vec![model("test/a", true), model("test/b", false)]
+    }
+
     fn setup(&self) -> protocol::Setup {
         protocol::Setup {
             price: Some(protocol::Price {
@@ -63,7 +74,7 @@ impl AgentFactory for Sleepers {
         ]
     }
 
-    fn brain(&self, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+    fn brain(&self, _: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
         Ok(Box::new(Self(self.0.clone())))
     }
 
@@ -220,7 +231,7 @@ fn check_files(api: &dyn Api) {
 
 fn check(api: &dyn Api) {
     assert!(api.missions().unwrap().is_empty());
-    let ada = api.create_colleague("Ada", "").unwrap();
+    let ada = api.create_colleague("Ada", "", None).unwrap();
     assert_eq!(ada.name, "Ada");
     assert_eq!(api.colleagues().unwrap(), std::slice::from_ref(&ada));
 
@@ -243,7 +254,7 @@ fn check(api: &dyn Api) {
 
     check_files(api);
 
-    let draft = api.create_mission(ada.id, "Test").unwrap();
+    let draft = api.create_mission(ada.id, "Test", None).unwrap();
     assert_eq!(draft.status, MissionStatus::Draft);
     assert_eq!(draft.state, State::Inactive);
     assert!(draft.running);
@@ -291,9 +302,15 @@ fn check(api: &dyn Api) {
     assert_eq!(code(api.act(id, &delete)), "unknown_note");
     assert_eq!(code(api.act(id, &note(" "))), "invalid_note");
     assert_eq!(code(api.mission(Uuid::nil())), "unknown_mission");
-    assert_eq!(code(api.create_colleague(" ", "")), "invalid_colleague");
-    assert_eq!(code(api.create_mission(ada.id, " ")), "invalid_mission");
-    let unknown = api.create_mission(Uuid::nil(), "Test");
+    assert_eq!(
+        code(api.create_colleague(" ", "", None)),
+        "invalid_colleague"
+    );
+    assert_eq!(
+        code(api.create_mission(ada.id, " ", None)),
+        "invalid_mission"
+    );
+    let unknown = api.create_mission(Uuid::nil(), "Test", None);
     assert_eq!(code(unknown), "unknown_colleague");
 
     let paused = api.act(id, &Action::Pause).unwrap();
@@ -305,9 +322,9 @@ fn check(api: &dyn Api) {
 }
 
 fn check_assignments(api: &dyn Api) {
-    let ada = api.create_colleague("Ada", "").unwrap();
-    let bob = api.create_colleague("Bob", "").unwrap();
-    let id = api.create_mission(ada.id, "Test").unwrap().id;
+    let ada = api.create_colleague("Ada", "", None).unwrap();
+    let bob = api.create_colleague("Bob", "", None).unwrap();
+    let id = api.create_mission(ada.id, "Test", None).unwrap().id;
     api.act(id, &Action::Submit).unwrap();
 
     let mission = api.assign(id, None).unwrap();
@@ -351,8 +368,58 @@ fn assignments_behave_the_same() {
     with_api(|address| check_assignments(&Http::new(address, TOKEN).unwrap()));
 }
 
+fn check_models(api: &dyn Api) {
+    let models = api.models().unwrap();
+    assert!(models[0].is_default && !models[1].is_default);
+    let (first, second) = (Some(models[0].id.as_str()), Some(models[1].id.as_str()));
+    let ada = api.create_colleague("Ada", "", second).unwrap();
+    assert_eq!(ada.model.as_deref(), second);
+    assert_eq!(ada.conversation.model, None);
+    let ada = api.set_model(ada.id, first).unwrap();
+    assert_eq!(ada.model.as_deref(), first);
+    assert_eq!(api.set_model(ada.id, None).unwrap().model, None);
+
+    let talk = ada.conversation.id;
+    let changed = api.set_mission_model(talk, second).unwrap();
+    assert_eq!(changed.model.as_deref(), second);
+    let known = api.colleagues().unwrap().remove(0);
+    assert_eq!(
+        (known.model, known.conversation.model),
+        (None, changed.model)
+    );
+
+    let mission = api.create_mission(ada.id, "Test", second).unwrap();
+    assert_eq!(mission.model.as_deref(), second);
+    let id = mission.id;
+    assert_eq!(api.set_mission_model(id, None).unwrap().model, None);
+
+    let unknown = Some("test/unknown");
+    assert_eq!(code(api.set_model(ada.id, unknown)), "unknown_model");
+    assert_eq!(code(api.set_mission_model(id, unknown)), "unknown_model");
+    assert_eq!(
+        code(api.create_colleague("Bob", "", unknown)),
+        "unknown_model"
+    );
+    assert_eq!(
+        code(api.create_mission(ada.id, "Test", unknown)),
+        "unknown_model"
+    );
+    let nobody = Uuid::nil();
+    assert_eq!(code(api.set_model(nobody, None)), "unknown_colleague");
+    assert_eq!(code(api.set_mission_model(nobody, None)), "unknown_mission");
+    assert_eq!(api.colleagues().unwrap().len(), 1);
+    api.act(id, &Action::Cancel).unwrap();
+    assert_eq!(code(api.set_mission_model(id, second)), "mission_over");
+}
+
+#[test]
+fn models_behave_the_same() {
+    check_models(&Demo::empty());
+    with_api(|address| check_models(&Http::new(address, TOKEN).unwrap()));
+}
+
 fn check_caps(api: &dyn Api) {
-    let ada = api.create_colleague("Ada", "").unwrap().id;
+    let ada = api.create_colleague("Ada", "", None).unwrap().id;
     let administration = api.administration().unwrap();
     assert_eq!(administration.month, protocol::Spent::default());
     assert_eq!(administration.days.len(), 30);
@@ -449,7 +516,7 @@ fn check_accounts(api: &dyn Api) {
         name: name.into(),
         colleagues,
     };
-    let ada = api.create_colleague("Ada", "").unwrap().id;
+    let ada = api.create_colleague("Ada", "", None).unwrap().id;
     api.set_up_plugin("prometheus", &values()).unwrap();
     api.add_account("prometheus", &new(" Home ")).unwrap();
     for name in ["", "home", &"a".repeat(MAX_ACCOUNT_NAME + 1)] {
@@ -624,14 +691,14 @@ fn tools_are_chosen_the_same_way() {
 
 /// Its agents always wait for a message, and never reply.
 fn check_channels(api: &dyn Api) {
-    let ada = api.create_colleague("Ada", "").unwrap();
-    let bob = api.create_colleague("Bob", "").unwrap();
+    let ada = api.create_colleague("Ada", "", None).unwrap();
+    let bob = api.create_colleague("Bob", "", None).unwrap();
     assert_eq!(ada.conversation.state, State::Idle);
     assert_eq!(ada.conversation.status, MissionStatus::Active);
     assert!(api.missions().unwrap().is_empty());
     assert!(api.general().unwrap().is_empty());
 
-    let eve = api.create_colleague("Eve", "Be brief").unwrap();
+    let eve = api.create_colleague("Eve", "Be brief", None).unwrap();
     assert_eq!(eve.instructions, "Be brief");
     assert_eq!(api.instruct(eve.id, "").unwrap().instructions, "");
     let longest = "é".repeat(4_000);
@@ -640,7 +707,7 @@ fn check_channels(api: &dyn Api) {
     assert_eq!(api.colleagues().unwrap()[2], eve);
     let longer = longest + "é";
     assert_eq!(code(api.instruct(eve.id, &longer)), "invalid_colleague");
-    let refused = api.create_colleague("Max", &longer);
+    let refused = api.create_colleague("Max", &longer, None);
     assert_eq!(code(refused), "invalid_colleague");
     assert_eq!((eve.round, &*eve.conversation.promises), (None, &[][..]));
     let morning = jiff::civil::time(9, 5, 0, 0);
@@ -779,12 +846,16 @@ fn demo_requests_can_be_replied_to() {
 }
 
 fn check_updates(api: &dyn Api) {
-    let id = api.create_colleague("Ada", "").unwrap().conversation.id;
+    let id = api
+        .create_colleague("Ada", "", None)
+        .unwrap()
+        .conversation
+        .id;
     let mut updates = api.updates().unwrap();
     assert_eq!(updates.next(), Some(Update::Everything));
     api.act(id, &Action::Pause).unwrap();
     assert_eq!(updates.next(), Some(Update::Mission { id }));
-    api.create_colleague("Bob", "").unwrap();
+    api.create_colleague("Bob", "", None).unwrap();
     assert_eq!(updates.next(), Some(Update::Everything));
 }
 

@@ -19,6 +19,42 @@ pub enum Provider {
 }
 
 impl Provider {
+    /// All of them.
+    pub const ALL: [Self; 3] = [Self::OpenAi, Self::Mistral, Self::Anthropic];
+
+    /// The models worth choosing from, the cheapest first, each with a name for humans.
+    /// Any other model can still be used by default. Their [price](Price::of) is known.
+    pub fn models(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::OpenAi => &[
+                ("gpt-6-luna", "GPT-6 Luna"),
+                ("gpt-6.1-terra", "GPT-6.1 Terra"),
+                ("gpt-6.2-sol", "GPT-6.2 Sol"),
+                ("gpt-6.3-astra", "GPT-6.3 Astra"),
+            ],
+            Self::Mistral => &[
+                ("mistral-small-latest", "Mistral Small 4"),
+                ("mistral-5-flash", "Mistral 5 Flash"),
+                ("mistral-large-4-0", "Mistral Large 4"),
+            ],
+            Self::Anthropic => &[
+                ("claude-haiku-5-5", "Claude Haiku 5.5"),
+                ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
+                ("claude-opus-5-6", "Claude Opus 5.6"),
+                ("claude-fable-5-2", "Claude Fable 5.2"),
+            ],
+        }
+    }
+
+    /// The environment variable that holds its API key.
+    pub fn key_variable(self) -> &'static str {
+        match self {
+            Self::Mistral => "MISTRAL_API_KEY",
+            Self::OpenAi => "OPENAI_API_KEY",
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+        }
+    }
+
     /// The model used unless another one is asked for.
     pub fn default_model(self) -> &'static str {
         match self {
@@ -126,6 +162,35 @@ impl Settings {
         Ok(settings)
     }
 
+    /// Identifies the model among those of all providers, such as `openai/gpt-6-luna`.
+    pub fn id(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
+
+    /// The name of the model for humans, or its identifier if it has none here.
+    pub fn name(&self) -> &str {
+        let mut models = self.provider.models().iter();
+        let known = models.find(|(model, _)| *model == self.model);
+        known.map_or(&self.model, |(_, name)| name)
+    }
+
+    /// The other models that can be used: those of the providers whose API key is in the
+    /// environment.
+    pub fn others(&self) -> Vec<Self> {
+        self.others_with(|name| std::env::var(name).ok())
+    }
+
+    fn others_with(&self, variable: impl Fn(&str) -> Option<String>) -> Vec<Self> {
+        let has_key = |provider: &Provider| {
+            variable(provider.key_variable()).is_some_and(|key| !key.trim().is_empty())
+        };
+        let models = Provider::ALL.into_iter().filter(has_key).flat_map(|it| {
+            let models = it.models().iter();
+            models.map(move |(model, _)| Self::new(it, *model))
+        });
+        models.filter(|other| other.id() != self.id()).collect()
+    }
+
     /// Connects to the provider, see [`Provider::connect`].
     ///
     /// # Errors
@@ -189,5 +254,22 @@ mod tests {
         assert_eq!(settings.price, Some(Price::flat(200, 1_000)));
         let error = with(&[unknown, input]).unwrap_err();
         assert!(matches!(error, LlmError::IncompletePrice));
+    }
+
+    #[test]
+    fn models_of_providers_without_a_key_are_left_out() {
+        let settings = Settings::new(Provider::OpenAi, "gpt-6-luna");
+        assert_eq!(settings.name(), "GPT-6 Luna");
+        assert_eq!(Settings::new(Provider::OpenAi, "mine").name(), "mine");
+        let others = settings.others_with(|name| match name {
+            "OPENAI_API_KEY" | "ANTHROPIC_API_KEY" => Some("key".into()),
+            _ => Some(" ".into()),
+        });
+        let ids: Vec<_> = others.iter().map(Settings::id).collect();
+        assert!(ids.contains(&"openai/gpt-6.2-sol".into()));
+        assert!(ids.contains(&"anthropic/claude-sonnet-5-6".into()));
+        assert!(!ids.contains(&settings.id()));
+        assert!(!ids.iter().any(|id| id.starts_with("mistral/")));
+        assert_eq!(ids.len(), 7);
     }
 }
