@@ -21,6 +21,8 @@ const MAX_SIZE: u64 = 4 * 1024 * 1024;
 pub enum Body<'a> {
     /// JSON.
     Json(&'a Value),
+    /// JSON, to change only some values of what is there.
+    Patch(&'a Value),
     /// The fields of a form, then its file.
     Form(&'a [(&'a str, &'a str)], &'a File<'a>),
 }
@@ -52,7 +54,8 @@ impl Default for Network {
 }
 
 impl Network {
-    /// Does [`Host::post`](crate::Host::post) or [`Host::upload`](crate::Host::upload)
+    /// Does [`Host::post`](crate::Host::post), [`Host::patch`](crate::Host::patch) or
+    /// [`Host::upload`](crate::Host::upload)
     /// for a plugin with these settings, or [`Host::get`](crate::Host::get) without a body.
     ///
     /// # Errors
@@ -79,13 +82,16 @@ impl Network {
         // The details may hold the address, and so a secret.
         let mut response = match body {
             Some(body) => {
-                let request = self.agent.post(url.as_str());
+                let request = match body {
+                    Body::Patch(_) => self.agent.patch(url.as_str()),
+                    _ => self.agent.post(url.as_str()),
+                };
                 let mut request = request.config().https_only(!is_plain).build();
                 for (name, value) in headers {
                     request = request.header(name, value);
                 }
                 match body {
-                    Body::Json(body) => request.send_json(body),
+                    Body::Json(body) | Body::Patch(body) => request.send_json(body),
                     Body::Form(fields, file) => {
                         let boundary = Uuid::new_v4().simple().to_string();
                         let kind = format!("multipart/form-data; boundary={boundary}");

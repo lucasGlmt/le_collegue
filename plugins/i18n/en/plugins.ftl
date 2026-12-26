@@ -40,6 +40,9 @@ telegram-approval = { $kind ->
     [add_event] { $author } asks to add this event to your calendar:
     [create_issue] { $author } asks to create this issue on GitHub:
     [comment_issue] { $author } asks to post this comment on GitHub:
+    [close_issue] { $author } asks to close this issue on GitHub:
+    [reopen_issue] { $author } asks to reopen this issue on GitHub:
+    [label_issue] { $author } asks to change the labels of this issue on GitHub:
    *[other] { $author } asks to use { $skill } with this data:
 }
 telegram-field = { $field ->
@@ -59,7 +62,16 @@ telegram-field = { $field ->
     [content] Content:
     [address] Address:
     [start] From character:
+    [issue] Issue:
+    [reason] Reason:
+    [duplicate_of] Duplicate of issue:
+    [labels_added] Labels added:
+    [labels_removed] Labels removed:
    *[other] { $field }:
+}
+telegram-reason = { $reason ->
+    [completed] Completed
+   *[not_planned] Not planned
 }
 telegram-field-empty = (empty)
 telegram-approval-file = request.txt

@@ -544,6 +544,14 @@ pub fn field(name: &str) -> String {
     tr!("approval-field", field = name)
 }
 
+/// The value of a part of a request: only the reasons to close an issue are translated.
+pub fn value(field: &Field) -> String {
+    match field.name {
+        "reason" => tr!("approval-reason", reason = field.value.replace(' ', "_")),
+        _ => field.value.clone(),
+    }
+}
+
 /// When something last changed, in a few characters.
 pub fn when(at: Timestamp) -> String {
     let (day, today) = (
@@ -722,7 +730,7 @@ mod tests {
             let (title, fields) = approval(Some("Ada"), skill, input, find);
             let texts = fields.iter().map(|it| match it.name {
                 "" => format!("|{}", it.value),
-                name => format!("|{}={}", field(name), it.value),
+                name => format!("|{}={}", field(name), value(it)),
             });
             title + &texts.collect::<String>()
         };
@@ -750,6 +758,11 @@ mod tests {
         assert!(
             comment.ends_with("|Repository=a/b|Issue or pull request=34|Comment=Hi"),
             "{comment}"
+        );
+        let closed = ask("close_issue", "a/b\n34\nnot planned");
+        assert!(
+            closed.ends_with("this issue on GitHub:|Repository=a/b|Issue=34|Reason=Not planned"),
+            "{closed}"
         );
     }
 

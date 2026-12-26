@@ -356,6 +356,15 @@ pub trait Host {
     /// answer is not an error.
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem>;
 
+    /// Same as [`post`](Self::post), to change only some values of what is there.
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn patch(&self, _url: &str, _body: &Value) -> Result<Answer, Problem> {
+        Err(Problem(Text::untranslated("this is not supported")))
+    }
+
     /// Same as [`post`](Self::post), with a form that holds a file.
     ///
     /// # Errors

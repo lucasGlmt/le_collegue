@@ -210,6 +210,9 @@ approval = { $skill ->
     [add_event] { $name } asks to add this event to your calendar:
     [create_issue] { $name } asks to create this issue on GitHub:
     [comment_issue] { $name } asks to post this comment on GitHub:
+    [close_issue] { $name } asks to close this issue on GitHub:
+    [reopen_issue] { $name } asks to reopen this issue on GitHub:
+    [label_issue] { $name } asks to change the labels of this issue on GitHub:
    *[other] { $name } asks to use { $skill } with this data:
 }
 approval-field = { $field ->
@@ -229,7 +232,16 @@ approval-field = { $field ->
     [content] Content
     [address] Address
     [start] From character
+    [issue] Issue
+    [reason] Reason
+    [duplicate_of] Duplicate of issue
+    [labels_added] Labels added
+    [labels_removed] Labels removed
    *[other] { $field }
+}
+approval-reason = { $reason ->
+    [completed] Completed
+   *[not_planned] Not planned
 }
 approval-field-empty = (empty)
 approval-account = Account “{ $account }”. { $text }
@@ -356,6 +368,9 @@ skill = { $name ->
     [read_repository] Read a file on GitHub
     [create_issue] Create an issue on GitHub
     [comment_issue] Comment on GitHub
+    [close_issue] Close an issue on GitHub
+    [reopen_issue] Reopen an issue on GitHub
+    [label_issue] Change the labels of an issue
    *[other] { $name }
 }
 with-account = { $text } ({ $account })

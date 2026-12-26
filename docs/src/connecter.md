@@ -35,7 +35,7 @@ Ajouter un événement demande votre accord. Vos collègues ne modifient et ne s
 2. Donnez-lui la lecture sur Actions, Contents, Issues et Pull requests, ou l'écriture sur les deux derniers pour que vos collègues puissent écrire
 3. Dans l'app, donnez les dépôts, comme `moi/mon-app`, et le jeton
 
-Vos collègues lisent issues, pull requests, fichiers, commits et logs de CI. Ils peuvent réagir seuls à un échec de CI, une issue, une pull request ou un commentaire. Créer une issue ou commenter demande votre accord, et se fait à votre nom.
+Vos collègues lisent issues, pull requests, fichiers, commits et logs de CI. Ils peuvent réagir seuls à un échec de CI, une issue, une pull request ou un commentaire. Créer, commenter, fermer, rouvrir ou étiqueter une issue demande votre accord, et se fait à votre nom. Les pull requests restent à vous : ils peuvent seulement les commenter.
 
 ## Prometheus
 

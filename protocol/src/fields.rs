@@ -27,6 +27,9 @@ pub fn fields(skill: &str, input: &str) -> Option<Vec<Field>> {
         "add_event" => event(input),
         "create_issue" => issue(input),
         "comment_issue" => comment(input),
+        "close_issue" => closing(input),
+        "reopen_issue" => reopening(input),
+        "label_issue" => labels(input),
         _ => None,
     }
 }
@@ -137,6 +140,62 @@ fn comment(input: &str) -> Option<Vec<Field>> {
     ])
 }
 
+/// An issue that exists, and what follows.
+fn numbered(input: &str) -> Option<(Vec<Field>, &str)> {
+    let (repository, rest) = repository(input)?;
+    let (number, rest) = head(rest);
+    let number = number.trim_start_matches('#');
+    number.parse::<u64>().ok()?;
+    Some((vec![repository, short("issue", number)], rest))
+}
+
+fn closing(input: &str) -> Option<Vec<Field>> {
+    let (mut fields, rest) = numbered(input)?;
+    let (reason, rest) = head(rest);
+    let field = match reason {
+        "completed" | "not planned" => short("reason", reason),
+        _ => {
+            let other = reason.strip_prefix("duplicate of ")?.trim();
+            let other = other.trim_start_matches('#');
+            other.parse::<u64>().ok()?;
+            short("duplicate_of", other)
+        }
+    };
+    fields.push(field);
+    rest.trim().is_empty().then_some(fields)
+}
+
+fn reopening(input: &str) -> Option<Vec<Field>> {
+    let (fields, rest) = numbered(input)?;
+    rest.trim().is_empty().then_some(fields)
+}
+
+fn labels(input: &str) -> Option<Vec<Field>> {
+    let (mut fields, rest) = numbered(input)?;
+    let (mut added, mut removed) = (String::new(), String::new());
+    for line in rest.lines().filter(|line| !line.trim().is_empty()) {
+        let (name, names) = line.split_once(':')?;
+        let list = match name.trim() {
+            "add" => &mut added,
+            "remove" => &mut removed,
+            _ => return None,
+        };
+        // Only one line would be read.
+        if !list.is_empty() {
+            return None;
+        }
+        let names = names.split(',').map(str::trim);
+        let names: Vec<_> = names.filter(|name| !name.is_empty()).collect();
+        *list = names.join(", ");
+    }
+    for (name, list) in [("labels_added", added), ("labels_removed", removed)] {
+        if !list.is_empty() {
+            fields.push(short(name, &list));
+        }
+    }
+    (fields.len() > 2).then_some(fields)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +225,39 @@ mod tests {
                 "create_issue",
                 "a/b\n\nA bug\n",
                 &[("repository", "a/b"), ("title", "A bug")],
+            ),
+            (
+                "close_issue",
+                "a/b\n#34\nduplicate of #12\n",
+                &[
+                    ("repository", "a/b"),
+                    ("issue", "34"),
+                    ("duplicate_of", "12"),
+                ],
+            ),
+            (
+                "close_issue",
+                "a/b\n34\nnot planned",
+                &[
+                    ("repository", "a/b"),
+                    ("issue", "34"),
+                    ("reason", "not planned"),
+                ],
+            ),
+            (
+                "reopen_issue",
+                "a/b\n34",
+                &[("repository", "a/b"), ("issue", "34")],
+            ),
+            (
+                "label_issue",
+                "a/b\n34\nremove: to sort\nadd: bug,ui",
+                &[
+                    ("repository", "a/b"),
+                    ("issue", "34"),
+                    ("labels_added", "bug, ui"),
+                    ("labels_removed", "to sort"),
+                ],
             ),
             (
                 "add_event",
@@ -217,6 +309,13 @@ mod tests {
             ("comment_issue", "a/b\n34"),
             ("comment_issue", "{\"repository\": \"a\"}"),
             ("create_issue", "a/b"),
+            ("close_issue", "a/b\n34"),
+            ("close_issue", "a/b\n34\nbecause"),
+            ("close_issue", "a/b\n34\ncompleted\nor not"),
+            ("reopen_issue", "a/b\n34\nplease"),
+            ("label_issue", "a/b\n34\nset: bug"),
+            ("label_issue", "a/b\n34\nadd: bug\nadd: ui"),
+            ("label_issue", "a/b\n34"),
             ("add_event", "2026-12-24\n2026-12-25"),
             ("add_event", "2026-12-24\n\nSki"),
             ("send_mail", "To: a@b.c\nSubject: Hi"),

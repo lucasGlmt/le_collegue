@@ -321,9 +321,15 @@ fn title(approval: &Approval<'_>) -> Text {
 
 /// The value of a part of an approval, even if there is none.
 fn value(field: &Field, language: &str) -> String {
-    match field.value.trim().is_empty() {
-        true => text!("telegram-field-empty").get(language).to_owned(),
-        false => field.value.clone(),
+    match (field.name, field.value.trim()) {
+        (_, "") => text!("telegram-field-empty").get(language).to_owned(),
+        ("reason", reason) => {
+            let reason = reason.replace(' ', "_");
+            text!("telegram-reason", reason = reason.as_str())
+                .get(language)
+                .to_owned()
+        }
+        _ => field.value.clone(),
     }
 }
 

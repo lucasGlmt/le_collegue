@@ -1558,6 +1558,11 @@ impl Host for PluginHost {
             .ask(&self.manifest, &self.settings, url, Some(Body::Json(body)))
     }
 
+    fn patch(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
+        self.network
+            .ask(&self.manifest, &self.settings, url, Some(Body::Patch(body)))
+    }
+
     fn exchange(&self, request: &Request<'_>) -> Result<Reply, Problem> {
         self.network
             .exchange(&self.manifest, &self.settings, request)

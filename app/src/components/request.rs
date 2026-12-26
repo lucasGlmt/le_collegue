@@ -27,7 +27,7 @@ pub fn request_fields(fields: Vec<Field>, cx: &App) -> impl IntoElement + use<> 
                 let empty = empty.child(tr!("approval-field-empty"));
                 return h_flex().gap_3().child(name).child(empty).into_any_element();
             }
-            let value = SharedString::from(field.value);
+            let value = SharedString::from(labels::value(&field));
             if field.is_content {
                 let text = raw_text(value, cx);
                 return v_flex().gap_1().child(name).child(text).into_any_element();

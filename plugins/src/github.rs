@@ -26,6 +26,8 @@ const MAX_REPOSITORIES: usize = 10;
 const MAX_SIZE: usize = 3500;
 /// How many things are listed, or looked at to find the new ones.
 const PAGE: usize = 30;
+/// How many labels can be added or removed at once.
+const MAX_LABELS: usize = 10;
 /// How many comments are shown, the last ones.
 const MAX_COMMENTS: usize = 8;
 /// Size of what is shown of a text among others.
@@ -50,6 +52,9 @@ const COMMITS: &str = "list_commits";
 const FILE: &str = "read_repository";
 const CREATE: &str = "create_issue";
 const COMMENT: &str = "comment_issue";
+const CLOSE: &str = "close_issue";
+const REOPEN: &str = "reopen_issue";
+const LABEL: &str = "label_issue";
 
 const CI_FAILED: &str = "ci_failed";
 const ISSUE_OPENED: &str = "issue_opened";
@@ -68,6 +73,9 @@ struct User {
 /// An issue, or a pull request seen as one.
 #[derive(Deserialize)]
 struct Issue {
+    /// Not its number: unique among all repositories.
+    #[serde(default)]
+    id: u64,
     number: u64,
     title: String,
     state: String,
@@ -380,6 +388,9 @@ impl<'a> Input<'a> {
                 let names = names.join(": or ");
                 return Err(invalid(&format!("other lines must start with {names}:")));
             };
+            if found[index].is_some() {
+                return Err(invalid(&format!("{}: must be written once", names[index])));
+            }
             found[index] = Some(value.trim());
         }
         Ok(found)
@@ -930,6 +941,196 @@ fn write(host: &dyn Host, tool: &str, input: &str) -> Result<String, Problem> {
     Ok(format!("written: {}", written.html_url))
 }
 
+/// Why an issue is closed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    Completed,
+    NotPlanned,
+    /// The number of the other one, in the same repository.
+    DuplicateOf(u64),
+}
+
+impl Reason {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "completed" => Some(Self::Completed),
+            "not planned" => Some(Self::NotPlanned),
+            _ => {
+                let number = text.strip_prefix("duplicate of ")?.trim();
+                let number = number.trim_start_matches('#').parse();
+                number.ok().map(Self::DuplicateOf)
+            }
+        }
+    }
+}
+
+/// A change of an issue that exists.
+enum Change {
+    Close(Reason),
+    Reopen,
+    Label {
+        added: Vec<String>,
+        removed: Vec<String>,
+    },
+}
+
+/// What to change once approved: where, the number of the issue, and how.
+fn change<'a>(
+    host: &dyn Host,
+    tool: &str,
+    input: &'a str,
+) -> Result<(Input<'a>, u64, Change), Problem> {
+    let mut input = Input::parse(host, input)?;
+    let number = input.number()?;
+    let change = match tool {
+        CLOSE => {
+            let reason = Reason::parse(input.line()).ok_or_else(|| {
+                invalid(
+                    "the third line must be the reason: completed, not planned, or duplicate of \
+                     and the number of the other issue",
+                )
+            })?;
+            if reason == Reason::DuplicateOf(number) {
+                return Err(invalid("an issue can't be a duplicate of itself"));
+            }
+            Change::Close(reason)
+        }
+        REOPEN => Change::Reopen,
+        _ => {
+            let [added, removed] = input.options(["add", "remove"])?;
+            input.rest = "";
+            let (added, removed) = (names(added), names(removed));
+            if added.is_empty() && removed.is_empty() {
+                return Err(invalid(
+                    "write labels after add: or remove:, separated by commas",
+                ));
+            }
+            if added.len() + removed.len() > MAX_LABELS {
+                return Err(invalid("too many labels at once"));
+            }
+            if added.iter().any(|name| has(&removed, name)) {
+                return Err(invalid("the same label can't be both added and removed"));
+            }
+            Change::Label { added, removed }
+        }
+    };
+    // The human would not know that it is ignored.
+    if !input.rest.trim().is_empty() {
+        return Err(invalid("nothing must follow, use comment_issue to explain"));
+    }
+    Ok((input, number, change))
+}
+
+/// The names of labels, which hold no comma.
+fn names(list: Option<&str>) -> Vec<String> {
+    let names = list.unwrap_or_default().split(',').map(str::trim);
+    let names = names.filter(|name| !name.is_empty());
+    names.map(str::to_owned).collect()
+}
+
+/// GitHub sees no difference between upper and lower case.
+fn has(names: &[String], name: &str) -> bool {
+    let name = name.to_lowercase();
+    names.iter().any(|other| other.to_lowercase() == name)
+}
+
+/// The name of a label as the repository writes it.
+fn label(host: &dyn Host, input: &Input<'_>, name: &str) -> Result<String, Problem> {
+    let answer = host.get(&format!(
+        "{API}/{}",
+        input.path(&format!("labels/{}", encoded(name)))
+    ))?;
+    if answer.status != 404 {
+        let label: Label = serde_json::from_value(accepted(answer)?)?;
+        return Ok(label.name);
+    }
+    // Otherwise, GitHub would create it.
+    let all: Vec<Label> = ask(host, &input.path("labels?per_page=100"))?;
+    let all = all.iter().map(|label| flat(&label.name));
+    let all = cut(&all.collect::<Vec<_>>().join(", "), MAX_SIZE);
+    Err(invalid(&format!(
+        "the label {name:?} does not exist, choose among: {all}"
+    )))
+}
+
+fn update(host: &dyn Host, tool: &str, input: &str) -> Result<String, Problem> {
+    let (input, number, change) = change(host, tool, input)?;
+    let path = input.path(&format!("issues/{number}"));
+    let issue: Issue = ask(host, &path)?;
+    if issue.pull_request.is_some() {
+        return Err(invalid("this is a pull request, only the human changes it"));
+    }
+    let is_open = issue.state == "open";
+    let send = |body: Value| -> Result<Issue, Problem> {
+        let answer = accepted(host.patch(&format!("{API}/{path}"), &body)?)?;
+        Ok(serde_json::from_value(answer)?)
+    };
+    match change {
+        Change::Close(_) if !is_open => Ok(format!("nothing to do: #{number} is already closed")),
+        Change::Reopen if is_open => Ok(format!("nothing to do: #{number} is already open")),
+        Change::Close(reason) => {
+            let (body, told) = match reason {
+                Reason::Completed => (json!({ "state_reason": "completed" }), "completed".into()),
+                Reason::NotPlanned => {
+                    let body = json!({ "state_reason": "not_planned" });
+                    (body, "not planned".into())
+                }
+                Reason::DuplicateOf(other) => {
+                    let first: Issue = ask(host, &input.path(&format!("issues/{other}")))?;
+                    if first.pull_request.is_some() {
+                        return Err(invalid("the other one is a pull request, not an issue"));
+                    }
+                    let body = json!({
+                        "state_reason": "duplicate",
+                        "duplicate_issue_id": first.id,
+                    });
+                    (body, format!("duplicate of #{other}"))
+                }
+            };
+            let mut body = body;
+            body["state"] = "closed".into();
+            match send(body)?.state.as_str() {
+                "closed" => Ok(format!("#{number} is now closed: {told}")),
+                _ => Err(invalid("GitHub did not close it")),
+            }
+        }
+        Change::Reopen => match send(json!({ "state": "open" }))?.state.as_str() {
+            "open" => Ok(format!("#{number} is open again")),
+            _ => Err(invalid("GitHub did not reopen it")),
+        },
+        Change::Label { added, removed } => {
+            let before: Vec<_> = issue.labels.into_iter().map(|it| it.name).collect();
+            let mut after = before.clone();
+            after.retain(|name| !has(&removed, name));
+            for name in added {
+                let name = label(host, &input, &name)?;
+                if !has(&after, &name) {
+                    after.push(name);
+                }
+            }
+            let list = |names: &[String]| match names {
+                [] => "no label".to_owned(),
+                names => format!("these labels: {}", flat(&names.join(", "))),
+            };
+            if after == before {
+                return Ok(format!(
+                    "nothing to do: #{number} already has {}",
+                    list(&before)
+                ));
+            }
+            let labels = send(json!({ "labels": after }))?.labels;
+            let labels: Vec<_> = labels.into_iter().map(|it| it.name).collect();
+            // It says nothing to those who can't change them.
+            let is_done =
+                labels.len() == after.len() && after.iter().all(|name| has(&labels, name));
+            if !is_done {
+                return Err(problem!("github-error-rights"));
+            }
+            Ok(format!("#{number} now has {}", list(&labels)))
+        }
+    }
+}
+
 fn own(host: &dyn Host) -> Result<Vec<String>, Problem> {
     let kept = host.load(OWN)?;
     Ok(kept.map_or_else(Vec::new, |kept| {
@@ -1202,6 +1403,33 @@ impl Plugin for Github {
                 ),
                 true,
             ),
+            tool(
+                CLOSE,
+                format!(
+                    "Closes an issue on GitHub, in the name of the human. {first} The second one \
+                     is its number, and the third one why: completed, not planned, or such as \
+                     duplicate of 12. It can't close pull requests."
+                ),
+                true,
+            ),
+            tool(
+                REOPEN,
+                format!(
+                    "Opens again a closed issue on GitHub, in the name of the human. {first} The \
+                     second one is its number."
+                ),
+                true,
+            ),
+            tool(
+                LABEL,
+                format!(
+                    "Changes the labels of an issue on GitHub, in the name of the human. {first} \
+                     The second one is its number. Then comes a line such as add: bug, urgent, or \
+                     such as remove: to sort, or both. Only labels that the repository already \
+                     has can be added."
+                ),
+                true,
+            ),
         ]
     }
 
@@ -1238,6 +1466,7 @@ impl Plugin for Github {
     fn check(&self, host: &dyn Host, tool: &str, input: &str) -> Result<(), Problem> {
         match tool {
             CREATE | COMMENT => draft(host, tool, input).map(drop),
+            CLOSE | REOPEN | LABEL => change(host, tool, input).map(drop),
             _ => Input::parse(host, input).map(drop),
         }
     }
@@ -1252,6 +1481,7 @@ impl Plugin for Github {
             COMMITS => list_commits(host, input),
             FILE => read_file(host, input),
             CREATE | COMMENT => write(host, tool, input),
+            CLOSE | REOPEN | LABEL => update(host, tool, input),
             _ => Err(invalid("unknown tool")),
         }
     }
@@ -1308,6 +1538,11 @@ mod tests {
             let found = answers.iter().find(|(start, ..)| path.starts_with(start));
             let (status, body) = found.map_or((404, Value::Null), |(_, s, b)| (*s, b.clone()));
             Ok(Answer { status, body })
+        }
+
+        fn patch(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
+            let path = url.replace("api.github.com/", "api.github.com/PATCH ");
+            self.post(&path, body)
         }
 
         fn end(&self, url: &str, _: usize) -> Result<Answer, Problem> {
@@ -1616,10 +1851,25 @@ mod tests {
         let check = |tool, input| Github.check(&host, tool, input).is_ok();
         assert!(check(CREATE, "ada/app\nTitle"));
         assert!(check(COMMENT, "ada/app\n#4\nThanks"));
+        assert!(check(CLOSE, "ada/app\n#4\nduplicate of #12"));
+        assert!(check(REOPEN, "ada/app\n4\n"));
+        assert!(check(LABEL, "ada/app\n4\nremove: to sort"));
         for (tool, wrong) in [
             (CREATE, "ada/app\n\n"),
             (COMMENT, "ada/app\n4"),
             (COMMENT, "ada/app\nThanks"),
+            (CLOSE, "ada/app\n4"),
+            (CLOSE, "ada/app\n4\nbecause"),
+            (CLOSE, "ada/app\n4\nduplicate of 4"),
+            (CLOSE, "ada/app\n4\ncompleted\nThanks to Bob"),
+            (REOPEN, "ada/app\nit"),
+            (REOPEN, "ada/app\n4\nIt fails again"),
+            (LABEL, "ada/app\n4"),
+            (LABEL, "ada/app\n4\nadd: ,"),
+            (LABEL, "ada/app\n4\nset: bug"),
+            (LABEL, "ada/app\n4\nadd: bug\nadd: ui"),
+            (LABEL, "ada/app\n4\nadd: bug\nremove: Bug"),
+            (LABEL, "ada/app\n4\nadd: 1,2,3,4,5,6,7,8,9,10,11"),
         ] {
             assert!(!check(tool, wrong), "{wrong}");
         }
@@ -1627,7 +1877,7 @@ mod tests {
         let tools = Github.tools(&host).into_iter().filter(writes);
         assert_eq!(
             tools.map(|it| it.name).collect::<Vec<_>>(),
-            [CREATE, COMMENT]
+            [CREATE, COMMENT, CLOSE, REOPEN, LABEL]
         );
     }
 
@@ -1649,6 +1899,114 @@ mod tests {
         let (_, body) = draft(&host, CREATE, input).unwrap();
         let fields = shown(CREATE, input);
         assert_eq!([&body["title"], &body["body"]], [&fields[1], &fields[2]]);
+
+        for (tool, input) in [
+            (CLOSE, "ada/app\n#4\nduplicate of #12"),
+            (CLOSE, " ada/app\n\n 4\nnot planned\n"),
+            (REOPEN, "ada/app\n4"),
+            (LABEL, "ada/app\n4\nremove: a, b\nadd: c"),
+        ] {
+            let (_, number, change) = change(&host, tool, input).unwrap();
+            let mut expected = vec!["ada/app".to_owned(), number.to_string()];
+            match change {
+                Change::Close(Reason::Completed) => expected.push("completed".into()),
+                Change::Close(Reason::NotPlanned) => expected.push("not planned".into()),
+                Change::Close(Reason::DuplicateOf(other)) => expected.push(other.to_string()),
+                Change::Reopen => {}
+                Change::Label { added, removed } => {
+                    let lists = [added, removed].into_iter().filter(|it| !it.is_empty());
+                    expected.extend(lists.map(|it| it.join(", ")));
+                }
+            }
+            assert_eq!(shown(tool, input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn issues_are_closed_and_opened_again() {
+        let at = "2026-12-01T10:00:00Z";
+        let mut closed = issue(4, at);
+        closed["state"] = "closed".into();
+        let mut first = issue(12, at);
+        first["id"] = 9012.into();
+        let host = Fake::new("repos/Ada/app/issues/4", issue(4, at))
+            .with("repos/Ada/app/issues/12", 200, first)
+            .with("PATCH repos/Ada/app/issues/4", 200, closed.clone());
+        for (reason, sent) in [
+            (
+                "completed",
+                json!({ "state": "closed", "state_reason": "completed" }),
+            ),
+            (
+                "not planned",
+                json!({ "state": "closed", "state_reason": "not_planned" }),
+            ),
+            (
+                "duplicate of #12",
+                json!({ "state": "closed", "state_reason": "duplicate", "duplicate_issue_id": 9012 }),
+            ),
+        ] {
+            let done = host.run(CLOSE, &format!("ada/app\n4\n{reason}")).unwrap();
+            assert_eq!(done, format!("#4 is now closed: {reason}"));
+            assert_eq!(host.last(), ("PATCH repos/Ada/app/issues/4".into(), sent));
+        }
+        assert!(
+            host.run(REOPEN, "ada/app\n4")
+                .unwrap()
+                .starts_with("nothing to do")
+        );
+        // An original that does not exist.
+        assert!(host.run(CLOSE, "ada/app\n4\nduplicate of 99").is_err());
+
+        host.set("repos/Ada/app/issues/4", 200, closed);
+        assert!(
+            host.run(CLOSE, "ada/app\n4\ncompleted")
+                .unwrap()
+                .contains("already closed")
+        );
+        host.set("PATCH repos/Ada/app/issues/4", 200, issue(4, at));
+        assert_eq!(host.run(REOPEN, "ada/app\n4").unwrap(), "#4 is open again");
+    }
+
+    #[test]
+    fn labels_are_chosen_among_those_of_the_repository() {
+        let at = "2026-12-01T10:00:00Z";
+        let labeled = |names: &[&str]| {
+            let mut issue = issue(4, at);
+            issue["labels"] = names.iter().map(|name| json!({ "name": name })).collect();
+            issue
+        };
+        let host = Fake::new("repos/Ada/app/issues/4", labeled(&["to sort", "ui"]))
+            .with(
+                "repos/Ada/app/labels?",
+                200,
+                json!([{ "name": "Bug" }, { "name": "ui" }]),
+            )
+            .with("repos/Ada/app/labels/bug", 200, json!({ "name": "Bug" }))
+            .with("PATCH ", 200, labeled(&["Bug", "ui"]));
+        let done = host.run(LABEL, "ada/app\n4\nadd: bug\nremove: To Sort");
+        assert_eq!(done.unwrap(), "#4 now has these labels: Bug, ui");
+        assert_eq!(host.last().1, json!({ "labels": ["ui", "Bug"] }));
+
+        let error = host.run(LABEL, "ada/app\n4\nadd: crash").unwrap_err();
+        assert!(error.ends_with("choose among: Bug, ui"), "{error}");
+        let done = host.run(LABEL, "ada/app\n4\nremove: crash").unwrap();
+        assert!(done.starts_with("nothing to do"), "{done}");
+        // GitHub ignores those who have no right.
+        host.set("PATCH ", 200, labeled(&["to sort", "ui"]));
+        assert!(host.run(LABEL, "ada/app\n4\nadd: bug").is_err());
+    }
+
+    #[test]
+    fn pull_requests_are_left_to_the_human() {
+        let mut pull = issue(4, "2026-12-01T10:00:00Z");
+        pull["pull_request"] = json!({});
+        let host = Fake::new("repos/Ada/app/issues/4", pull);
+        for (tool, rest) in [(CLOSE, "completed"), (REOPEN, ""), (LABEL, "add: bug")] {
+            let error = host.run(tool, &format!("ada/app\n4\n{rest}")).unwrap_err();
+            assert!(error.contains("pull request"), "{error}");
+        }
+        assert!(!host.last().0.starts_with("PATCH"));
     }
 
     #[test]
