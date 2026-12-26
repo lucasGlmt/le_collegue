@@ -9,6 +9,7 @@ use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use protocol::{Administration, ColleagueSpending, DaySpending, MissionSpending};
 
 use super::{AdministrationScreen, title};
+use crate::budget_form::BudgetForm;
 use crate::cap_form::CapForm;
 use crate::components::{Bar, bar_chart, meter};
 use crate::i18n::tr;
@@ -33,7 +34,7 @@ impl AdministrationScreen {
             .collect();
         v_flex()
             .gap_8()
-            .child(Self::month(known, cx))
+            .child(self.month(known, cx))
             .child(
                 v_flex()
                     .gap_2()
@@ -58,9 +59,43 @@ impl AdministrationScreen {
             )
     }
 
-    fn month(known: &Administration, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn month(&self, known: &Administration, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let month = known.month;
+        // A server of a previous version has none.
+        let budget = known.budget.map(|budget| {
+            let button = Button::new("budget")
+                .debug_selector(|| "budget".into())
+                .small()
+                .label(tr!("budget-ask"))
+                // It would have no effect.
+                .disabled(known.setup.price.is_none() && budget.monthly.is_none())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    BudgetForm::open(this.overview.clone(), budget, window, cx);
+                }));
+            let usage = budget.monthly.map(|monthly| {
+                let alert = self.missions.read(cx).budget_alert();
+                v_flex()
+                    .gap_2()
+                    .child(tr!(
+                        "cap-usage",
+                        cost = labels::money(month.cost),
+                        cap = labels::money(monthly)
+                    ))
+                    .child(meter(month.cost, monthly, cx))
+                    .children(alert.map(|alert| {
+                        div()
+                            .text_sm()
+                            .text_color(theme.warning)
+                            .child(labels::budget_alert(alert))
+                    }))
+            });
+            v_flex()
+                .pt_2()
+                .gap_3()
+                .children(usage)
+                .child(h_flex().child(button))
+        });
         v_flex()
             .gap_1()
             .child(title(tr!("this-month")))
@@ -84,6 +119,7 @@ impl AdministrationScreen {
                         .child(tr!("unknown-price"))
                 }),
             )
+            .children(budget)
     }
 
     fn colleague(

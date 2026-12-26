@@ -649,6 +649,9 @@ pub struct GeneralChannel {
     /// [`AutoLeave`]. A message calls them back.
     #[serde(default)]
     pub away: bool,
+    /// Null unless the [`Budget`] of the month is almost spent, or is spent.
+    #[serde(default)]
+    pub budget: Option<BudgetAlert>,
 }
 
 /// What the human has read.
@@ -702,6 +705,9 @@ pub struct Administration {
     /// When all colleagues go on leave by themselves. Always there.
     #[serde(default)]
     pub auto_leave: Option<AutoLeave>,
+    /// What all colleagues can spend together. Always there.
+    #[serde(default)]
+    pub budget: Option<Budget>,
     /// All plugins, including those that are not used.
     #[serde(default)]
     pub plugins: Vec<Plugin>,
@@ -991,6 +997,40 @@ pub struct Cap {
     #[serde(deserialize_with = "Option::deserialize")]
     #[cfg_attr(feature = "openapi", schema(required, example = 5_000_000))]
     pub monthly: Option<u64>,
+}
+
+/// What all colleagues can spend together each month. Once this is reached, they do nothing
+/// until the next month: their last requests may exceed it a little.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Budget {
+    /// In millionths of a dollar. Null for no limit. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = 20_000_000))]
+    pub monthly: Option<u64>,
+    /// From which percentage of it the human is alerted, from 1 to 99. Null to be alerted only
+    /// once it is spent. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = 80))]
+    pub alert: Option<u8>,
+}
+
+/// Tells that a [`Budget`] is almost spent, or is spent if both amounts are the same or the
+/// first one is higher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct BudgetAlert {
+    /// Since the start of the month, in millionths of a dollar.
+    pub spent: u64,
+    /// See [`Budget`].
+    pub monthly: u64,
+}
+
+impl BudgetAlert {
+    /// Whether nothing is left.
+    pub fn is_reached(self) -> bool {
+        self.spent >= self.monthly
+    }
 }
 
 /// What several colleagues do together.

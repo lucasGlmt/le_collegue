@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use client::Api;
 use gpui::{App, AppContext, Task};
-use protocol::{Channel, Event, Mission};
+use protocol::{BudgetAlert, Channel, Event, Mission};
 use uuid::Uuid;
 
 use super::{Missions, Place, ask, is_waiting};
@@ -22,6 +22,8 @@ pub struct Seen {
     unread: HashMap<Uuid, usize>,
     /// The missions and conversations that wait for the human.
     waiting: HashSet<Uuid>,
+    /// `None` while the budget of the month is far, then whether it is spent.
+    budget: Option<bool>,
 }
 
 /// Something new, that the human should be told about.
@@ -31,6 +33,8 @@ pub enum News {
     Message(Place),
     /// This mission, or the conversation of a colleague, needs the human.
     Waiting(Uuid),
+    /// The budget of the month is almost spent, or is spent.
+    Budget,
 }
 
 impl Seen {
@@ -41,6 +45,7 @@ impl Seen {
         let conversations = colleagues.iter().map(|colleague| &colleague.conversation);
         let waiting = all.into_iter().chain(conversations);
         Some(Self {
+            budget: missions.budget_alert().map(BudgetAlert::is_reached),
             general: missions.general_unread(),
             unread: colleagues.iter().map(|it| (it.id, it.unread)).collect(),
             waiting: waiting
@@ -55,6 +60,9 @@ impl Seen {
         let mut news = Vec::new();
         if self.general > before.general {
             news.push(News::Message(Place::General));
+        }
+        if self.budget > before.budget {
+            news.push(News::Budget);
         }
         let mut told = HashSet::new();
         for colleague in missions.colleagues() {
@@ -75,6 +83,11 @@ impl Seen {
             }
         }
         news
+    }
+
+    /// Whether there is nothing more to say about the budget.
+    pub fn is_budget_clear(&self) -> bool {
+        self.budget.is_none()
     }
 
     /// Whether nothing is left to look at for a colleague, or in a mission without any. `None`

@@ -57,6 +57,8 @@ pub struct SignOut;
 /// Emitted when the human chose another language.
 pub struct LanguageChanged;
 
+/// Identifies the notification about the budget.
+const BUDGET: &str = "budget";
 /// Longest text of a notification of the system, in characters.
 const MAX_NOTIFICATION: usize = 200;
 
@@ -162,7 +164,10 @@ impl AppView {
             return;
         };
         // They were read, maybe elsewhere.
-        let is_clear = |tag: &SharedString| seen.is_clear(tag.parse().ok(), missions);
+        let is_clear = |tag: &SharedString| match tag.as_ref() {
+            BUDGET => seen.is_budget_clear(),
+            _ => seen.is_clear(tag.parse().ok(), missions),
+        };
         let read: Vec<_> = self
             .notified
             .keys()
@@ -185,6 +190,13 @@ impl AppView {
     fn tell(&mut self, news: News, cx: &mut Context<Self>) {
         let missions = self.missions.read(cx);
         match news {
+            News::Budget => {
+                if let Some(alert) = missions.budget_alert() {
+                    let text = labels::budget_alert(alert);
+                    let title = tr!("budget-title");
+                    self.notify(BUDGET.into(), title, &text, Route::Administration, cx);
+                }
+            }
             News::Message(place) => {
                 let last = last_message(&self.api, place, missions, cx);
                 cx.spawn(async move |this, cx| {
@@ -1825,6 +1837,44 @@ mod tests {
         assert_eq!(cap(), None);
         let route = view.read_with(cx, |view, _| view.route);
         assert_eq!(route, Route::Administration);
+    }
+
+    #[gpui::test]
+    fn everyone_has_a_budget(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let budget = || demo.administration().unwrap().budget.unwrap();
+        let refresh = |cx: &mut VisualTestContext| {
+            let live = view.read_with(cx, |view, _| view.live.clone());
+            live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+            cx.run_until_parked();
+        };
+        let default = budget();
+        click(cx, "administration");
+        click(cx, "budget");
+        click(cx, "budget-alert");
+        cx.simulate_keystrokes("end 0");
+        click(cx, "save-budget");
+        // 800 %.
+        assert_eq!(budget(), default);
+        cx.simulate_keystrokes("backspace backspace backspace");
+        click(cx, "budget-amount");
+        cx.simulate_input("0,01");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let small = protocol::Budget {
+            monthly: Some(10_000),
+            alert: None,
+        };
+        assert_eq!(budget(), small);
+        assert!(cx.debug_bounds("save-budget").is_none());
+
+        // It is already spent: this is told everywhere.
+        refresh(cx);
+        click(cx, "channel-1");
+        assert!(cx.debug_bounds("budget-notice").is_some());
+        demo.set_budget(default).unwrap();
+        refresh(cx);
+        assert!(cx.debug_bounds("budget-notice").is_none());
     }
 
     #[gpui::test]

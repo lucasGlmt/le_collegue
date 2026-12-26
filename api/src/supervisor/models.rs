@@ -5,6 +5,7 @@ use engine::{Brain, Mission};
 use protocol::Model;
 use uuid::Uuid;
 
+use super::budget;
 use super::worker::Order;
 use super::{ColleagueView, MissionView, Supervisor, SupervisorError, Update, lock, spending};
 
@@ -133,11 +134,30 @@ impl Supervisor {
         colleague: Uuid,
         model: Option<&str>,
     ) -> Result<(), SupervisorError> {
-        let is_limited = self.store().cap(colleague)?.is_some();
+        let is_limited = self.store().cap(colleague)?.is_some() || self.has_budget()?;
         match is_limited && !self.is_priced(model) {
             true => Err(SupervisorError::UnknownPrice),
             false => Ok(()),
         }
+    }
+
+    /// Checks that the budget of all colleagues, if any, still has an effect with this model.
+    pub(super) fn check_price_for_all(&self, model: Option<&str>) -> Result<(), SupervisorError> {
+        match self.has_budget()? && !self.is_priced(model) {
+            true => Err(SupervisorError::UnknownPrice),
+            false => Ok(()),
+        }
+    }
+
+    fn has_budget(&self) -> Result<bool, SupervisorError> {
+        Ok(budget::read(&self.store())?.monthly.is_some())
+    }
+
+    /// Same as [`check_prices`](Self::check_prices), for all colleagues.
+    pub(super) fn check_all_prices(&self) -> Result<(), SupervisorError> {
+        let colleagues = self.store().colleagues()?;
+        let mut colleagues = colleagues.iter();
+        colleagues.try_for_each(|colleague| self.check_prices(colleague.id()))
     }
 
     /// Checks that the price of all that a colleague relies on is known.

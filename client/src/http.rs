@@ -7,11 +7,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
-    AccountDetails, Action, Administration, Assignment, AutoLeave, Cap, Colleague, Delivery,
-    ErrorBody, FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions,
-    JournalPage, Leave, Mission, Model, ModelChoice, NewAccount, NewColleague, NewMessage,
-    NewMission, Note, PluginTest, PluginValues, Project, ProjectName, ReadMark, Round, Text,
-    ToolChoice, Update, Version,
+    AccountDetails, Action, Administration, Assignment, AutoLeave, Budget, Cap, Colleague,
+    Delivery, ErrorBody, FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage,
+    Instructions, JournalPage, Leave, Mission, Model, ModelChoice, NewAccount, NewColleague,
+    NewMessage, NewMission, Note, PluginTest, PluginValues, Project, ProjectName, ReadMark, Round,
+    Text, ToolChoice, Update, Version,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -339,6 +339,11 @@ impl Api for Http {
 
     fn set_auto_leave(&self, days: Option<u32>) -> Result<(), Error> {
         self.put::<AutoLeave>("/administration/auto-leave", &AutoLeave { days })
+            .map(drop)
+    }
+
+    fn set_budget(&self, budget: Budget) -> Result<(), Error> {
+        self.put::<Budget>("/administration/budget", &budget)
             .map(drop)
     }
 

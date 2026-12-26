@@ -60,7 +60,11 @@ Le changement vaut dès la prochaine étape, et pour ce travail seulement : les 
 
 ## Maîtriser les dépenses
 
-Administration montre le coût estimé par jour, par collègue et par mission. Donnez un plafond mensuel à un collègue : une fois atteint, il vous prévient et s'arrête. Suivre une boîte mail très remplie coûte plus cher, car chaque mail le réveille.
+Administration montre le coût estimé par jour, par collègue et par mission. Donnez un plafond mensuel à un collègue : une fois atteint, il vous prévient et s'arrête.
+
+« Budget… » limite aussi ce que tous vos collègues dépensent ensemble chaque mois. Vous êtes prévenu une fois à 80 % du budget (un pourcentage que vous pouvez changer), dans l'app et sur Telegram, puis tout s'arrête quand il est atteint. Les dernières demandes en cours peuvent le dépasser un peu.
+
+Suivre une boîte mail très remplie coûte plus cher, car chaque mail le réveille.
 
 ## Ce qui sort de votre serveur
 

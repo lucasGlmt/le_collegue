@@ -1256,6 +1256,11 @@ impl Render for ChannelScreen {
             _ => missions.is_everyone_away().then(|| tr!("everyone-away")),
         };
         let notice = notice.map(|text| notice_line(text, is_away || !is_paused, cx));
+        // Near the limit, telling it once is enough.
+        let budget = missions
+            .budget_alert()
+            .filter(|alert| alert.is_reached() || thread.place() == Place::General)
+            .map(|alert| budget_line(labels::budget_alert(alert), cx));
         let promises = match (thread.place(), thread.mission()) {
             (Place::Private { .. }, Some(mission)) => promises(&mission.promises, cx),
             _ => None,
@@ -1293,6 +1298,7 @@ impl Render for ChannelScreen {
                     .children(replying)
                     .children(thread.error().map(error_alert))
                     .children(notice)
+                    .children(budget)
                     .children(
                         thread
                             .mission()
@@ -1424,6 +1430,22 @@ fn notice_line(text: String, is_leave: bool, cx: &App) -> impl IntoElement + use
         .text_sm()
         .text_color(theme.muted_foreground)
         .child(icon.small().flex_none())
+        .child(div().flex_1().min_w_0().child(text))
+}
+
+/// Says that the budget of the month is almost spent, or is spent.
+fn budget_line(text: String, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    h_flex()
+        .debug_selector(|| "budget-notice".into())
+        .px_4()
+        .py_2()
+        .gap_3()
+        .rounded(px(16.0))
+        .bg(theme.muted)
+        .text_sm()
+        .text_color(theme.warning)
+        .child(Icon::new(IconName::TriangleAlert).small().flex_none())
         .child(div().flex_1().min_w_0().child(text))
 }
 

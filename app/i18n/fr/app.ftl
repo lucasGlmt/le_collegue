@@ -132,6 +132,7 @@ error-refused = { $code ->
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
     [invalid_account] Ce nom est déjà utilisé, ou trop long.
     [invalid_settings] Configuration incomplète ou invalide.
+    [invalid_budget] Choisissez un pourcentage entre 1 et 99.
     [invalid_idle_days] Choisissez entre 1 et 365 jours.
     [invalid_leave] Le retour ne peut pas être avant demain.
     [unknown_price] Le prix du modèle est inconnu : aucun plafond ne peut s'appliquer.
@@ -472,6 +473,19 @@ requests = { $count ->
    *[other] { $count } requêtes au modèle
 }
 unknown-price = Le prix du modèle est inconnu pour certaines requêtes : le total est incomplet. Définissez LLM_INPUT_PRICE et LLM_OUTPUT_PRICE sur le serveur.
+
+budget-title = Budget du mois
+budget-ask = Budget…
+budget-none = Aucun budget
+budget-help = Pour tous les collègues réunis. Une fois le budget atteint, ils s'arrêtent tous jusqu'au mois suivant. Laissez vide pour ne pas limiter.
+budget-alert-label = Alerte, en pourcentage du budget
+budget-alert-none = Aucune alerte
+budget-alert-help = Vous êtes prévenu une fois par mois, dans l'app et sur Telegram s'il est relié.
+budget-alert-invalid = Choisissez un pourcentage entre 1 et 99.
+budget-saved = Budget enregistré.
+budget-removed = Budget supprimé.
+budget-near = Le budget du mois est bientôt atteint : { $spent } sur { $monthly }.
+budget-reached = Le budget du mois est atteint : { $spent } sur { $monthly }. Vos collègues s'arrêtent jusqu'au mois prochain, ou jusqu'à ce que vous l'augmentiez dans Administration.
 
 cap-ask = Plafond…
 cap-title = Plafond de { $name }

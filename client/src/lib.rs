@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
-    AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralChannel,
+    AccountDetails, Action, Administration, Budget, Colleague, Delivery, Folder, GeneralChannel,
     GeneralMessage, HistoryPage, JournalPage, Leave, Mission, Model, NewAccount, Note, Project,
     Text, ToolChoice, Update,
 };
@@ -162,6 +162,9 @@ pub trait Api: Send + Sync {
     /// Chooses after how many days without the human all colleagues go on leave. `None` for
     /// never.
     fn set_auto_leave(&self, days: Option<u32>) -> Result<(), Error>;
+
+    /// Changes what all colleagues can spend together each month, and when to alert the human.
+    fn set_budget(&self, budget: Budget) -> Result<(), Error>;
 
     /// Changes what a colleague can spend each month, in millionths of a dollar.
     /// `None` for no limit.

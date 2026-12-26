@@ -6,12 +6,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use jiff::civil::Time;
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
-    Account, AccountDetails, AccountTool, Action, Administration, Author, AutoLeave, Channel,
-    Colleague, ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralChannel,
-    GeneralMessage, HistoryPage, JournalPage, Leave, MAX_ACCOUNT_NAME, MAX_CAP, MAX_IDLE_DAYS,
-    MAX_INSTRUCTIONS, Mission, MissionSpending, MissionStatus, Model, NewAccount, Note, Plugin,
-    PluginSetting, PluginStatus, Price, Project, Promise, PromiseChange, Report, SettingKind,
-    Setup, Spent, Sprint, State, Step, StepStatus, Text, ToolAccess, ToolChoice, Update,
+    Account, AccountDetails, AccountTool, Action, Administration, Author, AutoLeave, Budget,
+    BudgetAlert, Channel, Colleague, ColleagueSpending, DaySpending, Delivery, Entry, Event,
+    Folder, GeneralChannel, GeneralMessage, HistoryPage, JournalPage, Leave, MAX_ACCOUNT_NAME,
+    MAX_CAP, MAX_IDLE_DAYS, MAX_INSTRUCTIONS, Mission, MissionSpending, MissionStatus, Model,
+    NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Promise, PromiseChange,
+    Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, ToolAccess,
+    ToolChoice, Update,
 };
 use uuid::Uuid;
 
@@ -42,6 +43,8 @@ struct World {
     is_everyone_away: bool,
     /// After how many days. The outer `None` is the default.
     idle_days: Option<Option<u32>>,
+    /// `None` until it is chosen.
+    budget: Option<Budget>,
     /// The last ones, today being the last.
     days: Vec<Spent>,
     sites: BTreeSet<String>,
@@ -403,6 +406,16 @@ impl World {
         members
             .find(|member| member.id == id)
             .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))
+    }
+
+    fn budget_alert(&self) -> Option<BudgetAlert> {
+        let budget = self.budget?;
+        let monthly = budget.monthly?;
+        let members = self.members.iter().map(|member| member.spent.cost);
+        let missions = self.missions.iter().map(|mission| mission.spent.cost);
+        let spent = members.chain(missions).sum::<u64>();
+        let share = u64::from(budget.alert.unwrap_or(100));
+        (spent * 100 >= monthly * share).then_some(BudgetAlert { spent, monthly })
     }
 
     /// Ends the leave of everyone, except those that the human sent there.
@@ -1077,6 +1090,7 @@ impl Api for Demo {
         Ok(GeneralChannel {
             unread: world.general.iter().filter(is_unread).count(),
             away: world.is_everyone_away,
+            budget: world.budget_alert(),
         })
     }
 
@@ -1173,6 +1187,10 @@ impl Api for Demo {
                 }),
                 web_sites: vec!["rust-lang.org".into(), "lemonde.fr".into()],
             },
+            budget: Some(world.budget.unwrap_or(Budget {
+                monthly: None,
+                alert: Some(80),
+            })),
             month,
             days,
             colleagues,
@@ -1186,6 +1204,19 @@ impl Api for Demo {
         }
         let mut world = self.world();
         world.idle_days = Some(days);
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn set_budget(&self, budget: Budget) -> Result<(), Error> {
+        if budget.alert.is_some_and(|alert| !(1..=99).contains(&alert)) {
+            return Err(refused("invalid_budget", "invalid percentage"));
+        }
+        let mut world = self.world();
+        world.budget = Some(Budget {
+            monthly: budget.monthly.map(|monthly| monthly.min(MAX_CAP)),
+            ..budget
+        });
         world.publish(Update::Everything);
         Ok(())
     }

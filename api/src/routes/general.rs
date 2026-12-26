@@ -40,6 +40,7 @@ fn channel(supervisor: &Supervisor) -> Result<GeneralChannel, SupervisorError> {
     Ok(GeneralChannel {
         unread: supervisor.general_unread()?,
         away: supervisor.is_everyone_away(),
+        budget: supervisor.budget_alert()?,
     })
 }
 

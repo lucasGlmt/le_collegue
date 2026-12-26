@@ -1,6 +1,7 @@
 //! Runs agents, without knowing how they are administered.
 
 mod action;
+mod budget;
 mod idle;
 mod images;
 mod leaves;
@@ -164,6 +165,9 @@ pub enum SupervisorError {
     /// This number of days can't be used.
     #[error("colleagues go on leave after 1 to {} days", protocol::MAX_IDLE_DAYS)]
     InvalidIdleDays,
+    /// This percentage can't be used.
+    #[error("the human is alerted from 1 to 99 % of the budget")]
+    InvalidBudget,
     /// This model can't be chosen.
     #[error("model {0:?} is not available")]
     UnknownModel(String),
@@ -374,6 +378,7 @@ impl Supervisor {
     ) -> Result<ColleagueView, SupervisorError> {
         let colleague = Colleague::new(name)?.with_instructions(instructions)?;
         self.check_model(model)?;
+        self.check_price_for_all(model)?;
         self.store().save_colleague(&colleague)?;
         self.store().save_model(colleague.id(), model)?;
         let conversation = self.start_conversation(&colleague)?;

@@ -5,6 +5,7 @@
 
 mod account_form;
 mod app_view;
+mod budget_form;
 mod cap_form;
 mod colleague_form;
 mod components;

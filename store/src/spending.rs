@@ -112,6 +112,19 @@ impl Store {
         )?)
     }
 
+    /// Same as [`spent`](Self::spent), for all colleagues, including the deleted ones.
+    ///
+    /// # Errors
+    ///
+    /// Any error from SQLite, or [`StoreError::TimeOutOfRange`].
+    pub fn spent_by_all(&self, since: SystemTime) -> Result<u64, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE(SUM(cost), 0) FROM spending WHERE at >= ?1",
+            [to_nanos(since)?],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Changes what a colleague can spend each month, in billionths of a dollar.
     /// `None` for no limit. This only remembers it.
     ///

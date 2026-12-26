@@ -108,6 +108,7 @@ impl Supervisor {
                         let now = ZonedDateTime::now();
                         supervisor.end_leaves(&now);
                         supervisor.leave_if_idle(SystemTime::now());
+                        supervisor.watch_budget(SystemTime::now());
                         // What happens meanwhile is found once they are back.
                         if !supervisor.is_everyone_away() {
                             supervisor.start_rounds(&now);

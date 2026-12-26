@@ -1,5 +1,5 @@
 use axum::extract::State;
-use protocol::{Administration, AutoLeave, ErrorBody};
+use protocol::{Administration, AutoLeave, Budget, ErrorBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -11,6 +11,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(routes!(get))
         .routes(routes!(set_auto_leave))
+        .routes(routes!(set_budget))
 }
 
 /// Get how agents are set up and what they cost
@@ -48,5 +49,30 @@ async fn set_auto_leave(
     Json(new): Json<AutoLeave>,
 ) -> Result<axum::Json<AutoLeave>, ApiError> {
     let saved = blocking(supervisor, move |supervisor| supervisor.set_auto_leave(new)).await?;
+    Ok(axum::Json(saved))
+}
+
+/// Limit what all colleagues spend together
+///
+/// Each month. The human is alerted once before that, and again once it is spent: colleagues
+/// then do nothing until the next month. If they were stopped by the previous limit, they go
+/// on at once unless they are over the new one.
+#[utoipa::path(
+    put,
+    path = "/budget",
+    tag = "administration",
+    operation_id = "set_budget",
+    request_body = Budget,
+    responses(
+        (status = OK, body = Budget),
+        (status = UNPROCESSABLE_ENTITY, description = "Invalid percentage", body = ErrorBody),
+        (status = CONFLICT, description = "The price of a model is not known", body = ErrorBody),
+    )
+)]
+async fn set_budget(
+    State(supervisor): State<Shared>,
+    Json(new): Json<Budget>,
+) -> Result<axum::Json<Budget>, ApiError> {
+    let saved = blocking(supervisor, move |supervisor| supervisor.set_budget(new)).await?;
     Ok(axum::Json(saved))
 }

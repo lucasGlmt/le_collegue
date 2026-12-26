@@ -1328,16 +1328,34 @@ impl Supervisor {
         }))
     }
 
-    /// Sends a message of a colleague with all the plugins that are ready.
-    fn notify(&self, colleague: Uuid, text: &str) -> Result<String, BoxError> {
-        let author = self.find_colleague(colleague)?;
-        // Not locked while sending.
-        let ready: Vec<_> = lock(&self.plugins.running)
+    /// The plugins that can write to the human now.
+    fn ready_messengers(&self) -> Vec<Arc<Runner>> {
+        lock(&self.plugins.running)
             .values()
             .filter(|runner| runner.plugin.messenger().is_some())
             .filter(|runner| matches!(*lock(&runner.status), PluginStatus::On { .. }))
             .cloned()
-            .collect();
+            .collect()
+    }
+
+    /// Tells something to the human, in the name of nobody, with all the plugins that are
+    /// ready.
+    pub(super) fn tell(&self, text: &Text) {
+        // Not locked while sending.
+        for runner in self.ready_messengers() {
+            let Some(messenger) = runner.plugin.messenger() else {
+                continue;
+            };
+            if let Err(error) = messenger.tell(&runner.host, text, None) {
+                tracing::warn!(%error, "can't tell something to the human");
+            }
+        }
+    }
+
+    /// Sends a message of a colleague with all the plugins that are ready.
+    fn notify(&self, colleague: Uuid, text: &str) -> Result<String, BoxError> {
+        let author = self.find_colleague(colleague)?;
+        let ready = self.ready_messengers();
         if ready.is_empty() {
             return Err(
                 "nothing is linked, or it does not work for now: the human can see to it \

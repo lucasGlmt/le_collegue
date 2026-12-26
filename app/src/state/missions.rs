@@ -4,7 +4,7 @@ use client::{Api, Error};
 use gpui::{App, Context, Entity, Task};
 use jiff::Timestamp;
 use jiff::civil::Time;
-use protocol::{Action, Colleague, GeneralChannel, Leave, Mission, Model, Sprint};
+use protocol::{Action, BudgetAlert, Colleague, GeneralChannel, Leave, Mission, Model, Sprint};
 use uuid::Uuid;
 
 use super::{Change, Live, ask, is_over, is_waiting, is_working};
@@ -158,6 +158,11 @@ impl Missions {
     /// How many messages of the general channel are unread.
     pub fn general_unread(&self) -> usize {
         self.general.unread
+    }
+
+    /// Tells that the budget of the month is almost spent, or is spent.
+    pub fn budget_alert(&self) -> Option<BudgetAlert> {
+        self.general.budget
     }
 
     /// Whether all colleagues are on leave because the human did nothing for long.

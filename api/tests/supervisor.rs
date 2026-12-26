@@ -1143,7 +1143,20 @@ fn models_are_chosen_at_any_time() {
         supervisor.set_cap(bob, Cap { monthly }).map(drop)
     ));
     assert!(is_unpriced(supervisor.assign(mission, Some(ada)).map(drop)));
+    supervisor.set_cap(ada, Cap { monthly: None }).unwrap();
+    let budget = |monthly| {
+        let alert = None;
+        supervisor.set_budget(protocol::Budget { monthly, alert })
+    };
+    assert!(is_unpriced(budget(monthly).map(drop)));
     supervisor.set_mission_model(mission, None).unwrap();
+    budget(monthly).unwrap();
+    assert!(is_unpriced(
+        supervisor.set_model(bob, Some("unpriced")).map(drop)
+    ));
+    let refused = supervisor.create_colleague("Eve", "", Some("unpriced"));
+    assert!(is_unpriced(refused.map(drop)));
+    budget(None).unwrap();
 
     // Choices are kept, and ignored while they are not available.
     assert!(supervisor.stop(Duration::from_secs(5)));
@@ -1211,6 +1224,57 @@ fn colleagues_do_nothing_while_on_leave() {
         wait_for(&supervisor, id, is_sleeping);
     }
     assert_eq!(requests(&supervisor), before + 2);
+}
+
+#[test]
+fn colleagues_share_a_budget() {
+    let database = Database::new();
+    let supervisor = database.start(sleep);
+    let id = activate(&supervisor);
+    wait_for(&supervisor, id, is_sleeping);
+    let bob = supervisor.create_colleague("Bob", "", None).unwrap();
+    let bob = bob.conversation.overview.mission.id();
+    let say = |id| {
+        let say = Action::Say {
+            text: "Hi".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+    };
+    let requests = || supervisor.administration().unwrap().month.requests;
+    let is_reached = || {
+        let alert = supervisor.budget_alert().unwrap();
+        alert.map(protocol::BudgetAlert::is_reached)
+    };
+    let limit = |monthly, alert| {
+        supervisor
+            .set_budget(protocol::Budget { monthly, alert })
+            .unwrap()
+    };
+    assert_eq!((requests(), is_reached()), (1, None));
+    limit(Some(2 * COST), Some(60));
+    assert_eq!(is_reached(), None);
+    limit(Some(2 * COST), Some(50));
+    assert_eq!(is_reached(), Some(false));
+
+    // What one spends is no longer there for the other.
+    say(bob);
+    eventually(|| (is_reached() == Some(true)).then_some(()));
+    wait_for(&supervisor, bob, is_sleeping);
+    say(id);
+    eventually(|| {
+        let journal = supervisor.journal(id, 0, 100).unwrap();
+        let mut events = journal.into_iter().map(|entry| entry.event);
+        events
+            .any(|event| matches!(event, Event::OutOfBudget { .. }))
+            .then_some(())
+    });
+    assert_eq!(requests(), 2);
+
+    // It goes on at once.
+    limit(None, None);
+    eventually(|| (requests() == 3).then_some(()));
+    assert_eq!(is_reached(), None);
 }
 
 #[test]

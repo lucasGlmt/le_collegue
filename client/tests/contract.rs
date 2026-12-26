@@ -13,7 +13,7 @@ use plugins::{
     Approval, Host, Incoming, Manifest, Messenger, Outcome, Outgoing, Plugin, Problem, Telegram,
 };
 use protocol::{
-    AccountDetails, Action, Author, Channel, Event, Leave, MAX_ACCOUNT_NAME, MAX_FILE,
+    AccountDetails, Action, Author, Budget, Channel, Event, Leave, MAX_ACCOUNT_NAME, MAX_FILE,
     MissionStatus, NewAccount, PluginStatus, RESOURCES, State, Text, ToolAccess, ToolChoice,
     Update,
 };
@@ -439,6 +439,25 @@ fn check_caps(api: &dyn Api) {
     api.set_cap(ada, None).unwrap();
     assert_eq!(cap(), None);
     assert_eq!(code(api.set_cap(Uuid::nil(), None)), "unknown_colleague");
+
+    let budget = || api.administration().unwrap().budget.unwrap();
+    let alert = Some(80);
+    let monthly = None;
+    assert_eq!(budget(), Budget { monthly, alert });
+    let small = Budget {
+        monthly: Some(1_500_000),
+        alert: None,
+    };
+    api.set_budget(small).unwrap();
+    assert_eq!(budget(), small);
+    // Nothing is spent.
+    assert_eq!(api.general_channel().unwrap().budget, None);
+    for wrong in [0, 100] {
+        let alert = Some(wrong);
+        let refused = api.set_budget(Budget { monthly, alert });
+        assert_eq!(code(refused), "invalid_budget");
+    }
+    api.set_budget(Budget { monthly, alert }).unwrap();
 }
 
 #[test]

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
-use protocol::{AccountDetails, Administration, NewAccount, Text, ToolChoice};
+use protocol::{AccountDetails, Administration, Budget, NewAccount, Text, ToolChoice};
 use uuid::Uuid;
 
 use super::{Live, ask};
@@ -138,6 +138,11 @@ impl Overview {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), Error>> {
         self.change(cx, move |api| api.set_auto_leave(days))
+    }
+
+    /// Changes what all colleagues can spend together each month.
+    pub fn set_budget(&self, budget: Budget, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.set_budget(budget))
     }
 
     /// Changes what a colleague can spend each month, in millionths of a dollar.

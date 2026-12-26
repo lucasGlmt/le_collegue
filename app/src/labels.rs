@@ -7,8 +7,8 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Entry, Event, Field, Leave, Mission, MissionStatus, Note,
-    PluginStatus, ProjectAction, PromiseChange, Report, Spent, Sprint, State,
+    Action, Administration, Author, BudgetAlert, Entry, Event, Field, Leave, Mission,
+    MissionStatus, Note, PluginStatus, ProjectAction, PromiseChange, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
 
@@ -391,6 +391,15 @@ pub fn money(micros: u64) -> String {
     match micros {
         1..10_000 => tr!("money-tiny"),
         _ => tr!("money", amount = amount(micros)),
+    }
+}
+
+/// Says that the budget of the month is almost spent, or is spent.
+pub fn budget_alert(alert: BudgetAlert) -> String {
+    let (spent, monthly) = (money(alert.spent), money(alert.monthly));
+    match alert.is_reached() {
+        true => tr!("budget-reached", spent = spent, monthly = monthly),
+        false => tr!("budget-near", spent = spent, monthly = monthly),
     }
 }
 
