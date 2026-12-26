@@ -13,9 +13,9 @@ use plugins::{
     Approval, Host, Incoming, Manifest, Messenger, Outcome, Outgoing, Plugin, Problem, Telegram,
 };
 use protocol::{
-    AccountDetails, Action, Author, Budget, Channel, Event, Leave, MAX_ACCOUNT_NAME, MAX_FILE,
-    MissionStatus, NewAccount, PluginStatus, RESOURCES, State, Text, ToolAccess, ToolChoice,
-    Update,
+    AccountDetails, Action, Author, Budget, Channel, CommandOutcome, Computer, Event, Leave,
+    MAX_ACCOUNT_NAME, MAX_FILE, MissionStatus, NewAccount, PluginStatus, RESOURCES, State, Text,
+    ToolAccess, ToolChoice, Update,
 };
 use server::Secret;
 use skills::files::Workspace;
@@ -464,6 +464,39 @@ fn check_caps(api: &dyn Api) {
 fn caps_behave_the_same() {
     check_caps(&Demo::empty());
     with_api(|address| check_caps(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_computers(api: &dyn Api) {
+    let blocked = || api.administration().unwrap().blocked_commands.unwrap();
+    assert_eq!(blocked(), protocol::BLOCKED_COMMANDS);
+    api.block_commands(&["Git  push".into(), "sudo".into(), "sudo".into()])
+        .unwrap();
+    assert_eq!(blocked(), ["git push", "sudo"]);
+    let refused = api.block_commands(&["*".into()]);
+    assert_eq!(code(refused), "invalid_blocked_commands");
+    api.block_commands(&[]).unwrap();
+    assert!(blocked().is_empty());
+
+    let (id, system) = (Uuid::new_v4(), "macOS, zsh".into());
+    api.offer_computer(id, &Computer { system }).unwrap();
+    // Nobody approved it.
+    assert_eq!(api.claim_command(Uuid::new_v4(), "ls").unwrap(), None);
+    let outcome = CommandOutcome {
+        code: Some(0),
+        output: String::new(),
+        is_cut: false,
+    };
+    let refused = api.finish_command(Uuid::new_v4(), &outcome);
+    assert_eq!(code(refused), "unknown_command");
+    for _ in 0..2 {
+        api.withdraw_computer(id).unwrap();
+    }
+}
+
+#[test]
+fn computers_behave_the_same() {
+    check_computers(&Demo::empty());
+    with_api(|address| check_computers(&Http::new(address, TOKEN).unwrap()));
 }
 
 fn check_sites(api: &dyn Api) {

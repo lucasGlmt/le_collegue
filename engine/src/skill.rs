@@ -33,6 +33,13 @@ pub trait Skill: Send {
         self.is_read_only()
     }
 
+    /// Whether it may take minutes. Once approved, it is then only run by
+    /// [`run_approved`](crate::Engine::run_approved), so that the human does not wait for its
+    /// end.
+    fn is_long(&self) -> bool {
+        false
+    }
+
     /// Whether the human already approved this precise input, so that nobody is
     /// asked again. Only matters if the skill needs an approval.
     fn is_approved(&self, _input: &str) -> bool {
@@ -84,6 +91,10 @@ impl<S: Skill + ?Sized> Skill for Box<S> {
 
     fn is_source(&self) -> bool {
         (**self).is_source()
+    }
+
+    fn is_long(&self) -> bool {
+        (**self).is_long()
     }
 
     fn is_approved(&self, input: &str) -> bool {

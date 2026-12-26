@@ -867,6 +867,9 @@ impl Runner {
             self.insist(|| messenger.settle(&self.host, &known.message, outcome));
             self.keep(asked);
         }
+        // Commands are only run by the app in which they are approved.
+        let is_here = |skill: &str| skill != protocol::RUN_ON_COMPUTER;
+        let pending = pending.filter(|it| is_here(&it.skill));
         let Some(pending) = pending.filter(|_| !asked.contains_key(&mission)) else {
             return;
         };

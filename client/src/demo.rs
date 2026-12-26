@@ -7,12 +7,12 @@ use jiff::civil::Time;
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
     Account, AccountDetails, AccountTool, Action, Administration, Author, AutoLeave, Budget,
-    BudgetAlert, Channel, Colleague, ColleagueSpending, DaySpending, Delivery, Entry, Event,
-    Folder, GeneralChannel, GeneralMessage, HistoryPage, JournalPage, Leave, MAX_ACCOUNT_NAME,
-    MAX_CAP, MAX_IDLE_DAYS, MAX_INSTRUCTIONS, Mission, MissionSpending, MissionStatus, Model,
-    NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project, Promise, PromiseChange,
-    Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus, Text, ToolAccess,
-    ToolChoice, Update,
+    BudgetAlert, Channel, Colleague, ColleagueSpending, CommandOutcome, Computer, DaySpending,
+    Delivery, Entry, Event, Folder, GeneralChannel, GeneralMessage, HistoryPage, JournalPage,
+    Leave, MAX_ACCOUNT_NAME, MAX_CAP, MAX_IDLE_DAYS, MAX_INSTRUCTIONS, Mission, MissionSpending,
+    MissionStatus, Model, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project,
+    Promise, PromiseChange, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus,
+    Text, ToolAccess, ToolChoice, Update,
 };
 use uuid::Uuid;
 
@@ -45,6 +45,8 @@ struct World {
     idle_days: Option<Option<u32>>,
     /// `None` until it is chosen.
     budget: Option<Budget>,
+    /// The forbidden commands. `None` for the default ones.
+    blocked: Option<Vec<String>>,
     /// The last ones, today being the last.
     days: Vec<Spent>,
     sites: BTreeSet<String>,
@@ -1187,6 +1189,10 @@ impl Api for Demo {
                 }),
                 web_sites: vec!["rust-lang.org".into(), "lemonde.fr".into()],
             },
+            blocked_commands: Some(world.blocked.clone().unwrap_or_else(|| {
+                let commands = protocol::BLOCKED_COMMANDS.iter();
+                commands.map(|&command| command.to_owned()).collect()
+            })),
             budget: Some(world.budget.unwrap_or(Budget {
                 monthly: None,
                 alert: Some(80),
@@ -1219,6 +1225,33 @@ impl Api for Demo {
         });
         world.publish(Update::Everything);
         Ok(())
+    }
+
+    fn block_commands(&self, commands: &[String]) -> Result<(), Error> {
+        let Some(commands) = protocol::blocked_commands(commands) else {
+            return Err(refused("invalid_blocked_commands", "invalid command"));
+        };
+        let mut world = self.world();
+        world.blocked = Some(commands);
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    /// Nothing is ever run in the demo.
+    fn offer_computer(&self, _: Uuid, _: &Computer) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn withdraw_computer(&self, _: Uuid) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn claim_command(&self, _: Uuid, _: &str) -> Result<Option<Uuid>, Error> {
+        Ok(None)
+    }
+
+    fn finish_command(&self, _: Uuid, _: &CommandOutcome) -> Result<(), Error> {
+        Err(refused("unknown_command", "nobody waits for this command"))
     }
 
     fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {

@@ -140,6 +140,15 @@ impl Overview {
         self.change(cx, move |api| api.set_auto_leave(days))
     }
 
+    /// Chooses the commands that can't be run on computers.
+    pub fn block_commands(
+        &self,
+        commands: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.block_commands(&commands))
+    }
+
     /// Changes what all colleagues can spend together each month.
     pub fn set_budget(&self, budget: Budget, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         self.change(cx, move |api| api.set_budget(budget))

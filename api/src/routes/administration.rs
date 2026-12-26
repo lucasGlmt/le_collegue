@@ -1,5 +1,5 @@
 use axum::extract::State;
-use protocol::{Administration, AutoLeave, Budget, ErrorBody};
+use protocol::{Administration, AutoLeave, BlockedCommands, Budget, ErrorBody};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -12,6 +12,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(get))
         .routes(routes!(set_auto_leave))
         .routes(routes!(set_budget))
+        .routes(routes!(block_commands))
 }
 
 /// Get how agents are set up and what they cost
@@ -75,4 +76,30 @@ async fn set_budget(
 ) -> Result<axum::Json<Budget>, ApiError> {
     let saved = blocking(supervisor, move |supervisor| supervisor.set_budget(new)).await?;
     Ok(axum::Json(saved))
+}
+
+/// Choose the commands that can't be run on computers
+///
+/// Even if the human approves them. This replaces the whole list. It stops mistakes, not all
+/// ways to hide a command.
+#[utoipa::path(
+    put,
+    path = "/blocked-commands",
+    tag = "administration",
+    operation_id = "block_commands",
+    request_body = BlockedCommands,
+    responses(
+        (status = OK, body = BlockedCommands),
+        (status = UNPROCESSABLE_ENTITY, description = "Invalid command", body = ErrorBody),
+    )
+)]
+async fn block_commands(
+    State(supervisor): State<Shared>,
+    Json(new): Json<BlockedCommands>,
+) -> Result<axum::Json<BlockedCommands>, ApiError> {
+    let commands = blocking(supervisor, move |supervisor| {
+        supervisor.block_commands(&new.commands)
+    })
+    .await?;
+    Ok(axum::Json(BlockedCommands { commands }))
 }

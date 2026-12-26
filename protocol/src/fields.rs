@@ -16,6 +16,10 @@ pub struct Field {
 /// `None` if there is nothing to name, if the tool is not known here, or if the input is not
 /// as expected: it must then be shown as it is, for nothing to be hidden.
 pub fn fields(skill: &str, input: &str) -> Option<Vec<Field>> {
+    // Whatever it starts with.
+    if skill == crate::RUN_ON_COMPUTER {
+        return Some(vec![content("command", input)]);
+    }
     // MCP servers may have tools with the same names, whose inputs are in JSON.
     if input.trim_start().starts_with('{') {
         return None;

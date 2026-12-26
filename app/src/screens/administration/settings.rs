@@ -1,6 +1,8 @@
 //! The language of the app, and how the server is set up.
 
-use gpui::{Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, div};
+use gpui::{
+    App, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,
+};
 use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
@@ -8,17 +10,20 @@ use protocol::Administration;
 
 use super::{AdministrationScreen, title};
 use crate::app_view::LanguageChanged;
-use crate::components::toast_warning;
+use crate::blocked_form::BlockedForm;
+use crate::components::{confirm, toast_warning};
+use crate::computer;
 use crate::i18n::{self, Language, tr};
 use crate::labels;
 use crate::state::releases::releases;
 use crate::theme::scaled;
 
 impl AdministrationScreen {
-    pub(super) fn settings(known: &Administration, cx: &Context<Self>) -> Div {
+    pub(super) fn settings(&self, known: &Administration, cx: &Context<Self>) -> Div {
         v_flex()
             .gap_8()
             .child(Self::language(cx))
+            .children(self.computer(known, cx))
             .child(Self::setup(known, cx))
             .children(Self::releases(known, cx))
     }
@@ -44,6 +49,65 @@ impl AdministrationScreen {
             .gap_2()
             .child(title(tr!("language")))
             .child(h_flex().flex_wrap().gap_2().children(buttons))
+    }
+
+    /// Whether colleagues can ask to run commands here, and those that nobody can run.
+    fn computer(
+        &self,
+        known: &Administration,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        // A server of a previous version can't ask for any.
+        let blocked = known.blocked_commands.clone()?;
+        let muted = cx.theme().muted_foreground;
+        let line = |text: String| div().text_sm().text_color(muted).child(text);
+        let choice = computer::permission(cx).map(|permission| {
+            let is_enabled = permission.read(cx).is_enabled();
+            Checkbox::new("run-commands")
+                .debug_selector(|| "run-commands".into())
+                .label(tr!("computer-allow"))
+                .checked(is_enabled)
+                .on_click(cx.listener(move |_, is_enabled: &bool, window, cx| {
+                    let (permission, is_enabled) = (permission.clone(), *is_enabled);
+                    let choose = move |window: &mut Window, cx: &mut App| {
+                        let kept = permission.update(cx, |it, cx| it.enable(is_enabled, cx));
+                        if kept.is_err() {
+                            toast_warning(tr!("computer-unsaved"), window, cx);
+                        }
+                    };
+                    if !is_enabled {
+                        choose(window, cx);
+                        return;
+                    }
+                    confirm(
+                        tr!("computer-question"),
+                        tr!("computer-warning"),
+                        tr!("computer-confirm"),
+                        choose,
+                        window,
+                        cx,
+                    );
+                    // Not checked until then.
+                    cx.notify();
+                }))
+        });
+        let count = blocked.len();
+        let overview = self.overview.clone();
+        let button = Button::new("blocked-commands")
+            .debug_selector(|| "blocked-commands".into())
+            .small()
+            .label(tr!("blocked-ask", count = count))
+            .on_click(move |_, window, cx| {
+                BlockedForm::open(overview.clone(), &blocked, window, cx);
+            });
+        Some(
+            v_flex()
+                .gap_2()
+                .child(title(tr!("computer")))
+                .children(choice)
+                .child(line(tr!("computer-help")))
+                .child(h_flex().child(button)),
+        )
     }
 
     /// Whether the app looks for new versions, and the one it found.

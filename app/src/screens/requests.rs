@@ -11,11 +11,13 @@ use jiff::Timestamp;
 use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
-use crate::components::{error_alert, request_fields, toast, toast_error, top_bar};
+use crate::components::{
+    command_notice, error_alert, is_command, request_fields, toast, toast_error, top_bar,
+};
 use crate::i18n::tr;
 use crate::route::{Navigate, Route};
 use crate::state::{Change, Missions, Place, find, pending_request};
-use crate::{labels, site, theme as colors};
+use crate::{computer, labels, site, theme as colors};
 
 /// Everything that waits for the human, whoever asks and wherever.
 pub struct RequestsScreen {
@@ -295,10 +297,10 @@ impl Render for RequestCard {
                     let label = tr!("trust", site = site.as_str());
                     self.button("trust", label, Change::Trust { site, request }, cx)
                 });
-                let mut buttons = vec![
-                    self.button("approve", tr!("approve"), approve, cx)
-                        .primary(),
-                ];
+                let approve = self.button("approve", tr!("approve"), approve, cx);
+                let is_refused = computer::is_refused(skill, cx);
+                let approve = approve.when(is_refused, |button| button.disabled(true));
+                let mut buttons = vec![approve.primary()];
                 buttons.extend(trust);
                 buttons.push(self.button("deny", tr!("deny"), deny, cx).ghost());
                 (title, fields, buttons)
@@ -322,7 +324,8 @@ impl Render for RequestCard {
             .child(
                 div()
                     .id("input")
-                    .max_h(px(260.0))
+                    // A command must be read whole.
+                    .when(!is_command(mission), |it| it.max_h(px(260.0)))
                     .overflow_y_scroll()
                     .child(request_fields(fields, cx)),
             )
@@ -331,6 +334,7 @@ impl Render for RequestCard {
                     .debug_selector(move || format!("reply-{id}"))
                     .child(Input::new(&self.reply).small()),
             )
+            .children(command_notice(mission, cx))
             .child(h_flex().flex_wrap().gap_2().children(buttons))
     }
 }

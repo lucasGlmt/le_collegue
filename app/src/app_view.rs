@@ -19,7 +19,6 @@ use crate::colleague_form::{ColleagueForm, Created};
 use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast_info};
 use crate::file_viewer::{FileViewer, save_and_open};
 use crate::i18n::{APP_NAME, tr};
-use crate::labels;
 use crate::mission_form::{self, MissionForm};
 use crate::palette::{Command, Palette, TogglePalette};
 use crate::route::{Navigate, Route};
@@ -29,6 +28,7 @@ use crate::screens::{
 };
 use crate::state::{Live, Missions, News, Place, Seen, find, is_previewable, last_message};
 use crate::theme::scaled;
+use crate::{computer, labels};
 
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
@@ -49,6 +49,8 @@ pub struct AppView {
     channels: HashMap<Place, Entity<ChannelScreen>>,
     /// The latest one, maybe closed.
     palette: Option<Entity<Palette>>,
+    /// Tells the server that commands can be run here. Stops when dropped.
+    _presence: gpui::Task<()>,
 }
 
 /// Emitted when the human wants to use another API.
@@ -108,6 +110,16 @@ impl AppView {
             });
         });
 
+        if let Some(permission) = computer::permission(cx) {
+            cx.observe(&permission, |this, _, cx| {
+                this._presence = computer::tell(&this.api, true, cx);
+                // Some screens show what can be approved here.
+                cx.refresh_windows();
+            })
+            .detach();
+        }
+        let presence = computer::tell(&api, false, cx);
+
         let general = cx.new(|cx| {
             let api = Arc::clone(&api);
             ChannelScreen::new(api, &live, missions.clone(), Place::General, window, cx)
@@ -126,6 +138,7 @@ impl AppView {
             notified: HashMap::new(),
             channels: HashMap::from([(Place::General, general)]),
             palette: None,
+            _presence: presence,
         }
     }
 
@@ -1837,6 +1850,32 @@ mod tests {
         assert_eq!(cap(), None);
         let route = view.read_with(cx, |view, _| view.route);
         assert_eq!(route, Route::Administration);
+    }
+
+    #[gpui::test]
+    fn commands_are_allowed_by_the_human(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("app-test-{}", uuid::Uuid::new_v4()));
+        cx.update(|cx| computer::init(Some(folder.join("computer.json")), cx));
+        let (demo, _, cx) = open_app(cx);
+        let is_enabled = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| !computer::is_refused(protocol::RUN_ON_COMPUTER, cx))
+        };
+        click(cx, "administration");
+        click(cx, "tab-settings");
+        click(cx, "run-commands");
+        assert!(!is_enabled(cx));
+        click(cx, "confirm");
+        assert!(is_enabled(cx));
+        click(cx, "run-commands");
+        assert!(!is_enabled(cx));
+
+        click(cx, "blocked-commands");
+        cx.simulate_keystrokes("secondary-a backspace");
+        cx.simulate_input("git push");
+        click(cx, "save-blocked");
+        let blocked = demo.administration().unwrap().blocked_commands;
+        assert_eq!(blocked.unwrap(), ["git push"]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

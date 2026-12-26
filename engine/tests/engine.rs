@@ -1488,3 +1488,46 @@ fn a_skill_knows_that_its_request_is_dropped() {
         assert_eq!(count.load(Ordering::Relaxed), expected);
     }
 }
+
+/// Same as [`Echo`], but takes minutes.
+struct Slow;
+
+impl Skill for Slow {
+    fn name(&self) -> &str {
+        "slow"
+    }
+
+    fn description(&self) -> &str {
+        "Takes minutes."
+    }
+
+    fn requires_approval(&self) -> bool {
+        true
+    }
+
+    fn is_long(&self) -> bool {
+        true
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, BoxError> {
+        Ok(input.into())
+    }
+}
+
+#[test]
+fn long_skill_is_run_after_its_approval() {
+    let mut engine = engine([use_skill("slow", "x"), complete()])
+        .with_skill(Slow)
+        .unwrap();
+    engine.tick(at(0));
+    engine.approve(at(1)).unwrap();
+    // This can be told to the human before it starts.
+    assert!(matches!(
+        events(&engine).last().unwrap(),
+        Event::ApprovalGranted { .. }
+    ));
+    assert_eq!(engine.state(), State::Ready);
+    assert!(engine.run_approved(at(1)));
+    assert_eq!(*events(&engine).last().unwrap(), succeeded("slow", "x"));
+    assert!(!engine.run_approved(at(1)), "it is only run once");
+}

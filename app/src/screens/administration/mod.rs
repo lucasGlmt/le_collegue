@@ -224,7 +224,7 @@ impl AdministrationScreen {
             Section::Connectors => self.connectors(known, cx),
             Section::Sites => Self::sites(known, cx),
             Section::Appearance => div(),
-            Section::Settings => Self::settings(known, cx),
+            Section::Settings => self.settings(known, cx),
         };
         content.w_full().max_w(px(760.0))
     }

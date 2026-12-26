@@ -58,6 +58,15 @@ Chaque collègue a un modèle habituel, réglé dans « Configurer ». Pour un t
 
 Le changement vaut dès la prochaine étape, et pour ce travail seulement : les autres gardent le modèle habituel. L'app propose les modèles des fournisseurs dont la clé est [sur le serveur](installer.md#le-serveur), avec leur prix.
 
+## Exécuter des commandes sur votre ordinateur
+
+Un collègue peut vous proposer une commande à exécuter sur votre propre ordinateur, par exemple pour regarder l'espace disque ou lancer un script. C'est désactivé au départ : autorisez-le dans Administration › Réglages, sur chaque ordinateur concerné.
+
+- Chaque commande attend votre accord, et n'est exécutée que par l'app où vous l'approuvez. Elle n'est pas proposée sur Telegram.
+- Elle a tous vos droits, part de votre dossier personnel et s'arrête après 5 minutes. Le serveur n'accède pas à vos fichiers autrement.
+- Ce qu'elle affiche est envoyé au fournisseur du modèle : évitez ce qui montre des mots de passe.
+- « Commandes interdites » liste celles qui sont refusées d'office, comme `sudo` ou `rm`. C'est un garde-fou contre les erreurs, pas une protection totale : une commande peut être déguisée. Lisez toujours ce que vous approuvez, et refusez ce que vous ne comprenez pas.
+
 ## Maîtriser les dépenses
 
 Administration montre le coût estimé par jour, par collègue et par mission. Donnez un plafond mensuel à un collègue : une fois atteint, il vous prévient et s'arrête.

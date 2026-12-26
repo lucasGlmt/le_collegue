@@ -31,9 +31,9 @@ use uuid::Uuid;
 use crate::colleague_form::ColleagueForm;
 use crate::components::{
     Arrival, Author, Content, Message, Pace, Reference, Typing, Usual, appear, avatar, avatar_size,
-    confirm, entrance, error_alert, file_icon, message, model_menu, presence, promises, raw_text,
-    replying, request_fields, sprint as sprint_steps, suggestions, toast, toast_error,
-    toast_warning, top_bar,
+    command_notice, confirm, entrance, error_alert, file_icon, is_command, message, model_menu,
+    presence, promises, raw_text, replying, request_fields, sprint as sprint_steps, suggestions,
+    toast, toast_error, toast_warning, top_bar,
 };
 use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
@@ -42,7 +42,7 @@ use crate::state::{
     Attached, Line, Live, Missions, Notice, Place, Projects, Thread, Unsent, attach,
     image_extension, is_waiting, name_of,
 };
-use crate::{labels, site, theme as colors};
+use crate::{computer, labels, site, theme as colors};
 
 /// Widest that messages are, to be read without moving the head.
 const WIDTH: Pixels = px(820.0);
@@ -1004,6 +1004,7 @@ impl ChannelScreen {
                         .update(cx, |thread, cx| thread.trust(site, request, cx));
                 }))
         });
+        let is_refused = computer::is_refused(skill, cx);
         let approve = Action::Approve { request };
         let deny = Action::Deny {
             request,
@@ -1040,15 +1041,21 @@ impl ChannelScreen {
                 .child(
                     div()
                         .id(("input", request))
-                        .max_h(px(220.0))
+                        // A command must be read whole.
+                        .when(!is_command(mission), |it| it.max_h(px(220.0)))
                         .overflow_y_scroll()
                         .child(request_fields(fields, cx)),
                 )
+                .children(command_notice(mission, cx))
                 .child(
                     h_flex()
                         .flex_wrap()
                         .gap_2()
-                        .child(button("approve", tr!("approve"), approve).primary())
+                        .child(
+                            button("approve", tr!("approve"), approve)
+                                .primary()
+                                .when(is_refused, |button| button.disabled(true)),
+                        )
                         .children(trust)
                         .child(button("deny", tr!("deny"), deny).ghost()),
                 ),

@@ -4,6 +4,7 @@
 //! These types are kept apart from those of the engine, which can so change
 //! without breaking clients.
 
+mod commands;
 mod fields;
 
 use std::collections::BTreeMap;
@@ -16,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+pub use commands::{
+    BLOCKED_COMMANDS, MAX_BLOCKED, MAX_COMMAND, RUN_ON_COMPUTER, blocked, blocked_commands,
+    unreadable,
+};
 pub use fields::{Field, fields};
 
 /// An agent, to which one writes and gives missions.
@@ -705,6 +710,9 @@ pub struct Administration {
     /// When all colleagues go on leave by themselves. Always there.
     #[serde(default)]
     pub auto_leave: Option<AutoLeave>,
+    /// The commands that can't be run on the computers of the human. Always there.
+    #[serde(default)]
+    pub blocked_commands: Option<Vec<String>>,
     /// What all colleagues can spend together. Always there.
     #[serde(default)]
     pub budget: Option<Budget>,
@@ -1031,6 +1039,56 @@ impl BudgetAlert {
     pub fn is_reached(self) -> bool {
         self.spent >= self.monthly
     }
+}
+
+/// The commands that can't be run on the computers of the human, even if they approve them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct BlockedCommands {
+    /// At most 200 commands, such as `sudo`, or their first words, such as `git push`. A final
+    /// `*` stands for any end.
+    pub commands: Vec<String>,
+}
+
+/// A computer on which colleagues can ask to run commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Computer {
+    /// Its system and its shell, for colleagues to write commands that work there.
+    #[cfg_attr(feature = "openapi", schema(example = "macOS, zsh"))]
+    pub system: String,
+}
+
+/// Asks for a command that the human just approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CommandClaim {
+    pub mission_id: Uuid,
+    /// Exactly the one that was approved.
+    pub command: String,
+}
+
+/// Replies to a [`CommandClaim`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ClaimedCommand {
+    /// Identifies it, to give its result. Null if it must not be run: it is not waited for, or
+    /// not yet.
+    pub id: Option<Uuid>,
+}
+
+/// What came out of a command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CommandOutcome {
+    /// Zero if it worked. Null if it was stopped, or did not start.
+    #[serde(default)]
+    pub code: Option<i32>,
+    /// What it printed.
+    pub output: String,
+    /// Whether it printed more than that.
+    #[serde(default)]
+    pub is_cut: bool,
 }
 
 /// What several colleagues do together.

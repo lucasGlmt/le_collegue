@@ -129,6 +129,7 @@ error-refused = { $code ->
     [unknown_plugin] This connector does not exist on the server.
     [invalid_account] This name is already used, or too long.
     [invalid_settings] Incomplete or invalid configuration.
+    [invalid_blocked_commands] Write one command per line, 200 at most. A star is only possible at the end.
     [invalid_budget] Choose a percentage between 1 and 99.
     [invalid_idle_days] Choose between 1 and 365 days.
     [invalid_leave] They cannot be back before tomorrow.
@@ -216,6 +217,7 @@ approval = { $skill ->
     [close_issue] { $name } asks to close this issue on GitHub:
     [reopen_issue] { $name } asks to reopen this issue on GitHub:
     [label_issue] { $name } asks to change the labels of this issue on GitHub:
+    [run_on_computer] { $name } asks to run this command on this computer:
    *[other] { $name } asks to use { $skill } with this data:
 }
 approval-field = { $field ->
@@ -240,12 +242,15 @@ approval-field = { $field ->
     [duplicate_of] Duplicate of issue
     [labels_added] Labels added
     [labels_removed] Labels removed
+    [command] Command
    *[other] { $field }
 }
 approval-reason = { $reason ->
     [completed] Completed
    *[not_planned] Not planned
 }
+command-notice = It runs with all your rights. The model reads what it prints.
+command-refused = To approve this command, first allow this computer in Administration › Settings.
 approval-field-empty = (empty)
 approval-account = Account “{ $account }”. { $text }
 approval-change-mission = { $name } suggests a new objective for "{ $mission }":
@@ -352,6 +357,7 @@ skill = { $name ->
     [read_mail] Read an email
     [send_mail] Send an email
     [notify_human] Send a notification
+    [run_on_computer] Run a command on your computer
     [run_script] Run a calculation
     [read_web_page] Read a web page
     [read_trusted_page] Read a web page
@@ -641,6 +647,7 @@ project-used = { $name ->
     [replace_own_file] File changed
     [send_mail] Email sent
     [read_mail] Email read
+    [run_on_computer] Command run on your computer
     [run_script] Calculation run
     [read_web_page] Web page read
     [read_trusted_page] Web page read
@@ -721,6 +728,21 @@ release-see = See this version
 release-ready = Download the new app to use it.
 release-server-first = Update your server first (it has the version { $server }), then the app.
 release-incompatible = It does not work with your current server ({ $server }): update it along with the app.
+computer = This computer
+computer-allow = Let my colleagues ask to run commands here
+computer-help = Each command waits for your approval in this app, while it is open. What it prints is sent to the provider of the model.
+computer-question = Allow commands on this computer?
+computer-warning = An approved command acts with all your rights: it can read, change or delete your files. Only approve what you understand.
+computer-confirm = Allow
+computer-unsaved = This choice will not be kept once the app is closed.
+blocked-ask = { $count ->
+    [0] Forbidden commands: none…
+   *[other] Forbidden commands ({ $count })…
+}
+blocked-title = Forbidden commands
+blocked-help = One per line, such as "sudo" or "git push". A star at the end stands for anything. They are refused without even being shown to you. This guards against mistakes: a command can be disguised, so always read what you approve.
+blocked-saved = Forbidden commands saved.
+
 releases = New versions
 releases-look = Tell me when there is a new version
 releases-help = The app asks GitHub once a day, without sending anything about you nor your server.

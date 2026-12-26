@@ -1,10 +1,33 @@
-use gpui::{App, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{
+    App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px,
+};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
-use protocol::Field;
+use protocol::{Field, Mission, RUN_ON_COMPUTER, State};
 
 use super::raw_text;
 use crate::i18n::tr;
-use crate::labels;
+use crate::{computer, labels};
+
+/// Whether a mission asks to run a command on the computer of the human.
+pub fn is_command(mission: &Mission) -> bool {
+    matches!(&mission.state, State::AwaitingApproval { skill, .. } if skill == RUN_ON_COMPUTER)
+}
+
+/// What the human must know before approving a command.
+pub fn command_notice(mission: &Mission, cx: &App) -> Option<impl IntoElement + use<>> {
+    is_command(mission).then(|| {
+        let is_refused = computer::is_refused(RUN_ON_COMPUTER, cx);
+        let (text, color) = match is_refused {
+            true => (tr!("command-refused"), cx.theme().warning),
+            false => (tr!("command-notice"), cx.theme().muted_foreground),
+        };
+        div()
+            .debug_selector(|| "command-notice".into())
+            .text_sm()
+            .text_color(color)
+            .child(text)
+    })
+}
 
 /// What a colleague asks to approve. The names of the parts are ours, next to the raw text: it
 /// can't look like one of them.

@@ -11,6 +11,7 @@ use protocol::{
 use uuid::Uuid;
 
 use super::{Live, Missions, ask, is_working, trust};
+use crate::computer::Approved;
 
 /// How much of a journal is read at once.
 const JOURNAL_LEN: usize = 200;
@@ -335,7 +336,18 @@ impl Thread {
 
     /// Approves or denies what the agent asks.
     pub fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.perform(None, cx, move |api, id| api.act(id, &action));
+        // As it is shown now, whatever the server says next.
+        let approved = self
+            .mission()
+            .and_then(|mission| Approved::by([&action].into_iter(), mission, cx));
+        let own = Arc::clone(&self.api);
+        self.perform(None, cx, move |api, id| {
+            let mission = api.act(id, &action)?;
+            if let Some(approved) = approved {
+                approved.start(own);
+            }
+            Ok(mission)
+        });
     }
 
     /// Approves reading a page, and lets all agents read its site from now on.

@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use client::{Api, Error};
-use gpui::{Context, Entity, EventEmitter, Task};
+use gpui::{App, Context, Entity, EventEmitter, Task};
 use protocol::{Action, Entry, Mission, Note, State, Update};
 use uuid::Uuid;
 
 use super::{Live, ask, trust};
+use crate::computer::Approved;
 
 /// How much of the end of the journal is shown, and added each time more is
 /// wanted.
@@ -50,6 +51,14 @@ pub enum Change {
 }
 
 impl Change {
+    /// The command that this lets run here, if any, in a mission as it is shown.
+    pub(super) fn approved(&self, mission: Option<&Mission>, cx: &App) -> Option<Approved> {
+        match self {
+            Self::Act(actions) => Approved::by(actions.iter(), mission?, cx),
+            _ => None,
+        }
+    }
+
     pub(super) fn apply(&self, api: &dyn Api, id: Uuid) -> Result<(), Error> {
         match self {
             Self::Act(actions) => actions
@@ -156,8 +165,14 @@ impl OpenMission {
         cx.notify();
 
         let (id, shown) = (self.id, self.shown);
+        let mission = self.details.as_ref().map(|details| &details.mission);
+        let approved = change.approved(mission, cx);
+        let own = Arc::clone(&self.api);
         let outcome = ask(&self.api, cx, move |api| {
             let result = change.apply(api, id);
+            if let Some(approved) = approved.filter(|_| result.is_ok()) {
+                approved.start(own);
+            }
             Ok((Changed { change, result }, fetch(api, id, shown)))
         });
         cx.spawn(async move |this, cx| {

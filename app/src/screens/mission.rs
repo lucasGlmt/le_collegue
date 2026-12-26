@@ -15,13 +15,13 @@ use protocol::{Action, Mission, State};
 use uuid::Uuid;
 
 use crate::components::{
-    Pace, Usual, confirm, error_alert, journal, model_menu, notes, request_fields, sprint as steps,
-    status_tag, toast, toast_error, top_bar,
+    Pace, Usual, command_notice, confirm, error_alert, journal, model_menu, notes, request_fields,
+    sprint as steps, status_tag, toast, toast_error, top_bar,
 };
 use crate::i18n::tr;
 use crate::route::{Navigate, Route};
 use crate::state::{Change, Changed, Live, Missions, OpenMission, Place, is_over};
-use crate::{labels, site, theme as colors};
+use crate::{computer, labels, site, theme as colors};
 
 /// A mission, where the human replies to its agent.
 pub struct MissionScreen {
@@ -302,10 +302,14 @@ impl MissionScreen {
                 let deny = vec![Action::Deny { request, reason }];
                 let (title, fields) =
                     labels::approval(name, skill, input, |id| missions.objective(id));
-                let mut buttons = vec![
-                    self.button("approve", tr!("approve"), approve, cx)
-                        .primary(),
-                ];
+                let approve = self.button("approve", tr!("approve"), approve, cx);
+                let is_refused = computer::is_refused(skill, cx);
+                let approve = if is_refused {
+                    approve.disabled(true)
+                } else {
+                    approve
+                };
+                let mut buttons = vec![approve.primary()];
                 if let Some(site) = site::requested(skill, input) {
                     let label = tr!("trust", site = site.as_str());
                     let trust = Change::Trust { site, request };
@@ -347,6 +351,7 @@ impl MissionScreen {
                 .bg(colors::colleague_message(cx))
                 .child(title)
                 .child(request_fields(fields, cx))
+                .children(command_notice(mission, cx))
                 .child(
                     div()
                         .debug_selector(|| "reply".into())

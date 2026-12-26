@@ -20,9 +20,9 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
-    AccountDetails, Action, Administration, Budget, Colleague, Delivery, Folder, GeneralChannel,
-    GeneralMessage, HistoryPage, JournalPage, Leave, Mission, Model, NewAccount, Note, Project,
-    Text, ToolChoice, Update,
+    AccountDetails, Action, Administration, Budget, Colleague, CommandOutcome, Computer, Delivery,
+    Folder, GeneralChannel, GeneralMessage, HistoryPage, JournalPage, Leave, Mission, Model,
+    NewAccount, Note, Project, Text, ToolChoice, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -165,6 +165,23 @@ pub trait Api: Send + Sync {
 
     /// Changes what all colleagues can spend together each month, and when to alert the human.
     fn set_budget(&self, budget: Budget) -> Result<(), Error>;
+
+    /// Chooses the commands that can't be run on the computers of the human.
+    fn block_commands(&self, commands: &[String]) -> Result<(), Error>;
+
+    /// Tells that colleagues can ask to run commands on this computer. To be repeated each
+    /// minute.
+    fn offer_computer(&self, id: Uuid, computer: &Computer) -> Result<(), Error>;
+
+    /// Tells that they no longer can.
+    fn withdraw_computer(&self, id: Uuid) -> Result<(), Error>;
+
+    /// Asks for a command that the human just approved here. `None` if no mission waits for
+    /// it, or not yet: it must then not be run.
+    fn claim_command(&self, mission: Uuid, command: &str) -> Result<Option<Uuid>, Error>;
+
+    /// Gives the result of such a command.
+    fn finish_command(&self, id: Uuid, outcome: &CommandOutcome) -> Result<(), Error>;
 
     /// Changes what a colleague can spend each month, in millionths of a dollar.
     /// `None` for no limit.

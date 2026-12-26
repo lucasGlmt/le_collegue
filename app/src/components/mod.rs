@@ -42,7 +42,7 @@ pub use presence::presence;
 pub use promises::promises;
 pub use raw_text::raw_text;
 pub use replying::replying;
-pub use request::request_fields;
+pub use request::{command_notice, is_command, request_fields};
 pub use rich_text::rich_text;
 pub use sprint::{Pace, sprint};
 pub use status_tag::status_tag;

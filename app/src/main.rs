@@ -5,10 +5,12 @@
 
 mod account_form;
 mod app_view;
+mod blocked_form;
 mod budget_form;
 mod cap_form;
 mod colleague_form;
 mod components;
+mod computer;
 mod file_form;
 mod file_viewer;
 mod i18n;
@@ -104,6 +106,7 @@ fn run(start: Start) {
             if std::env::args().len() == 1 {
                 let file = storage::file("releases.json");
                 releases::init(Arc::new(client::latest), file, cx);
+                computer::init(storage::file("computer.json"), cx);
             }
 
             let bounds = Bounds::centered(None, size(px(1100.0), px(750.0)), cx);

@@ -188,6 +188,9 @@ pub struct Engine {
     /// Never `Inactive` nor `Unassigned`: these are derived from the mission by
     /// `state()`.
     state: State,
+    /// The skill and the input that were just approved, if it is long to run. Not in the
+    /// snapshot: rather never run than run twice.
+    approved: Option<(String, String)>,
 }
 
 /// Reads the whole history of a project, and shows a file.
@@ -256,6 +259,7 @@ impl Engine {
             journal,
             memory,
             state,
+            approved: None,
         }
     }
 
@@ -681,6 +685,9 @@ impl Engine {
         now: SystemTime,
         mut after_step: impl FnMut(&Self) -> Result<(), E>,
     ) -> Result<State, E> {
+        if self.run_approved(now) {
+            after_step(self)?;
+        }
         match self.state() {
             State::Ready => {}
             State::Sleeping { until } if until <= now => self.state = State::Ready,
@@ -725,7 +732,8 @@ impl Engine {
         Ok(self.state())
     }
 
-    /// Approves the pending skill run and runs it immediately.
+    /// Approves the pending skill run and runs it immediately, unless it is
+    /// [long](Skill::is_long): [`run_approved`](Self::run_approved) must then be called next.
     ///
     /// A failure of the skill itself is logged, not returned.
     ///
@@ -745,8 +753,23 @@ impl Engine {
                 input: input.clone(),
             },
         );
-        self.run_skill(now, skill, input);
+        self.find_tools();
+        let known = self.infos.iter().position(|info| info.name == skill);
+        if known.is_some_and(|index| self.skills[index].is_long()) {
+            self.approved = Some((skill, input));
+        } else {
+            self.run_skill(now, skill, input);
+        }
         Ok(())
+    }
+
+    /// Runs the long skill that was just approved, if any. Returns whether there was one.
+    pub fn run_approved(&mut self, now: SystemTime) -> bool {
+        let Some((skill, input)) = self.approved.take() else {
+            return false;
+        };
+        self.run_skill(now, skill, input);
+        true
     }
 
     /// Refuses the pending skill run. The brain will see the reason.

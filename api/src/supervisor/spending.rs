@@ -12,9 +12,9 @@ use protocol::{Administration, Cap, ColleagueSpending, DaySpending, MissionSpend
 use store::{Expense, Store, StoreError};
 use uuid::Uuid;
 
-use super::budget;
 use super::worker::Order;
 use super::{Meter, Supervisor, SupervisorError, Update, lock};
+use super::{budget, computer};
 
 /// How many days are detailed, today included.
 const DAYS: i32 = 30;
@@ -39,6 +39,7 @@ impl Supervisor {
         let spending = store.spending(start(first_day.min(first_of_month)))?;
         let caps = store.caps()?;
         let budget = budget::read(&store)?;
+        let blocked = computer::read(&store)?;
         let known = store.colleagues()?;
         let missions = store.missions()?;
         let sites = store.sites()?;
@@ -107,6 +108,7 @@ impl Supervisor {
             sites,
             auto_leave: Some(auto_leave),
             budget: Some(budget),
+            blocked_commands: Some(blocked),
             plugins: self.plugins.describe(&accounts),
             month: rounded(Some(month)),
             days: days

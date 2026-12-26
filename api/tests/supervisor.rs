@@ -2892,3 +2892,120 @@ fn colleagues_look_at_images_with_their_model() {
     supervisor.stop(Duration::from_secs(5));
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+/// Runs what it is told on the computer of the human, then says what came out.
+fn run_commands(context: &Context<'_>) -> Decision {
+    let last = context.journal.last().map(|entry| &entry.event);
+    let say = |text: String| Decision::Say {
+        text,
+        channel: Channel::Private,
+    };
+    let is_offered = |name| context.skills.iter().any(|skill| skill.name == name);
+    match last {
+        Some(Event::HumanSaid { text, .. }) if !is_offered("run_on_computer") => {
+            say(format!("no computer for {text}"))
+        }
+        Some(Event::HumanSaid { text, .. }) => Decision::UseSkill {
+            skill: "run_on_computer".into(),
+            input: text.clone(),
+        },
+        Some(Event::SkillSucceeded { output, .. }) => say(format!("ok: {output}")),
+        Some(Event::SkillFailed { error, .. }) => say(format!("failed: {error}")),
+        _ => Decision::SleepUntil(context.now + Duration::from_secs(3600)),
+    }
+}
+
+#[test]
+fn commands_are_run_by_the_app_that_approves_them() {
+    let database = Database::new();
+    let supervisor = database.start(run_commands);
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
+    let talk = ada.conversation.overview.mission.id();
+    let ask = |text: &str| {
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(talk, say).unwrap();
+    };
+    let said = |start: &str| {
+        eventually(|| {
+            let journal = supervisor.journal(talk, 0, 1_000).unwrap();
+            let mut events = journal.into_iter().map(|entry| entry.event);
+            events.find_map(|event| match event {
+                Event::AgentSaid { text, .. } if text.starts_with(start) => Some(text),
+                _ => None,
+            })
+        })
+    };
+    let request = || eventually(|| supervisor.mission(talk).unwrap().pending_request());
+
+    // The human must first allow it on a computer.
+    ask("ls");
+    said("no computer for ls");
+    let computer = Uuid::new_v4();
+    let system = "macOS, zsh".into();
+    supervisor.offer_computer(computer, protocol::Computer { system });
+
+    // Nobody is even asked.
+    ask("sudo ls");
+    assert!(said("failed: \"sudo\"").contains("forbidden"));
+    ask("ls \u{202e}a");
+    said("failed: the command has characters");
+
+    ask("uname");
+    let asked = request();
+    // Not yet approved.
+    assert_eq!(supervisor.claim_command(talk, "uname"), None);
+    supervisor
+        .act(talk, Action::Approve { request: asked })
+        .unwrap();
+    let id = eventually(|| supervisor.claim_command(talk, "uname"));
+    // Only once, and only this command.
+    assert_eq!(supervisor.claim_command(talk, "uname"), None);
+    let outcome = |code, output: &str| protocol::CommandOutcome {
+        code,
+        output: output.into(),
+        is_cut: false,
+    };
+    supervisor
+        .finish_command(id, outcome(Some(0), "Darwin\n"))
+        .unwrap();
+    said("ok: Darwin");
+    let again = supervisor.finish_command(id, outcome(Some(0), "Linux"));
+    assert!(matches!(again, Err(SupervisorError::UnknownCommand)));
+
+    ask("false");
+    let asked = request();
+    // Forbidden meanwhile.
+    supervisor.block_commands(&["false".into()]).unwrap();
+    supervisor
+        .act(talk, Action::Approve { request: asked })
+        .unwrap();
+    said("failed: \"false\"");
+    supervisor.block_commands(&[]).unwrap();
+    ask("false");
+    let asked = request();
+    supervisor
+        .act(talk, Action::Approve { request: asked })
+        .unwrap();
+    assert_eq!(supervisor.claim_command(Uuid::new_v4(), "false"), None);
+    let id = eventually(|| supervisor.claim_command(talk, "false"));
+    supervisor.finish_command(id, outcome(Some(1), "")).unwrap();
+    said("failed: the command failed with the code 1");
+
+    supervisor.withdraw_computer(computer);
+    ask("date");
+    said("no computer for date");
+
+    // Waiting for a computer does not prevent the server from stopping.
+    let system = "macOS, zsh".into();
+    supervisor.offer_computer(computer, protocol::Computer { system });
+    ask("pwd");
+    let asked = request();
+    let act = std::sync::Arc::clone(&supervisor);
+    let approval = std::thread::spawn(move || act.act(talk, Action::Approve { request: asked }));
+    eventually(|| supervisor.claim_command(talk, "pwd"));
+    assert!(supervisor.stop(Duration::from_secs(5)));
+    let _ = approval.join().unwrap();
+}

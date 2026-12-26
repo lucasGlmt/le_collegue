@@ -7,11 +7,12 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
-    AccountDetails, Action, Administration, Assignment, AutoLeave, Budget, Cap, Colleague,
-    Delivery, ErrorBody, FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage,
-    Instructions, JournalPage, Leave, Mission, Model, ModelChoice, NewAccount, NewColleague,
-    NewMessage, NewMission, Note, PluginTest, PluginValues, Project, ProjectName, ReadMark, Round,
-    Text, ToolChoice, Update, Version,
+    AccountDetails, Action, Administration, Assignment, AutoLeave, BlockedCommands, Budget, Cap,
+    ClaimedCommand, Colleague, CommandClaim, CommandOutcome, Computer, Delivery, ErrorBody,
+    FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage,
+    Leave, Mission, Model, ModelChoice, NewAccount, NewColleague, NewMessage, NewMission, Note,
+    PluginTest, PluginValues, Project, ProjectName, ReadMark, Round, Text, ToolChoice, Update,
+    Version,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -120,6 +121,15 @@ impl Http {
             .post(format!("{}{path}", self.base))
             .header("authorization", &self.authorization);
         read(request.send_json(body))
+    }
+
+    /// Same as [`put`](Self::put), without anything in return.
+    fn tell(&self, path: &str, body: &impl Serialize) -> Result<(), Error> {
+        let request = self
+            .agent
+            .put(format!("{}{path}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.send_json(body)).map(drop)
     }
 
     fn put<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, Error> {
@@ -345,6 +355,38 @@ impl Api for Http {
     fn set_budget(&self, budget: Budget) -> Result<(), Error> {
         self.put::<Budget>("/administration/budget", &budget)
             .map(drop)
+    }
+
+    fn block_commands(&self, commands: &[String]) -> Result<(), Error> {
+        let commands = commands.to_vec();
+        let blocked = BlockedCommands { commands };
+        self.put::<BlockedCommands>("/administration/blocked-commands", &blocked)
+            .map(drop)
+    }
+
+    fn offer_computer(&self, id: Uuid, computer: &Computer) -> Result<(), Error> {
+        self.tell(&format!("/computers/{id}"), computer)
+    }
+
+    fn withdraw_computer(&self, id: Uuid) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(format!("{}/computers/{id}", self.base))
+            .header("authorization", &self.authorization);
+        check(request.call()).map(drop)
+    }
+
+    fn claim_command(&self, mission: Uuid, command: &str) -> Result<Option<Uuid>, Error> {
+        let claim = CommandClaim {
+            mission_id: mission,
+            command: command.into(),
+        };
+        let claimed: ClaimedCommand = self.post("/computers/claims", &claim)?;
+        Ok(claimed.id)
+    }
+
+    fn finish_command(&self, id: Uuid, outcome: &CommandOutcome) -> Result<(), Error> {
+        self.tell(&format!("/computers/commands/{id}"), outcome)
     }
 
     fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {

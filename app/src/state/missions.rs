@@ -124,8 +124,13 @@ impl Missions {
         change: Change,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), Error>> {
+        let approved = change.approved(super::find(self, id), cx);
+        let own = Arc::clone(&self.api);
         let changed = ask(&self.api, cx, move |api| {
             change.apply(api, id)?;
+            if let Some(approved) = approved {
+                approved.start(own);
+            }
             api.mission(id)
         });
         cx.spawn(async move |this, cx| {

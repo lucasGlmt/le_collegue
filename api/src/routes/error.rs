@@ -112,6 +112,10 @@ impl From<SupervisorError> for ApiError {
             E::Plugin(_) => (StatusCode::BAD_GATEWAY, "plugin_failed"),
             E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
             E::UnknownModel(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_model"),
+            E::InvalidBlockedCommands => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_blocked_commands")
+            }
+            E::UnknownCommand => (StatusCode::NOT_FOUND, "unknown_command"),
             E::InvalidBudget => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_budget"),
             E::InvalidIdleDays => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_idle_days"),
             E::InvalidLeave => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_leave"),

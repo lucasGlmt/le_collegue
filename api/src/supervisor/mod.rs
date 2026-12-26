@@ -2,6 +2,7 @@
 
 mod action;
 mod budget;
+mod computer;
 mod idle;
 mod images;
 mod leaves;
@@ -38,6 +39,7 @@ use uuid::Uuid;
 
 use ::plugins::Problem;
 pub use action::Action;
+use computer::Computers;
 use idle::Idle;
 use missions::OwnMissions;
 use plugins::Plugins;
@@ -168,6 +170,12 @@ pub enum SupervisorError {
     /// This percentage can't be used.
     #[error("the human is alerted from 1 to 99 % of the budget")]
     InvalidBudget,
+    /// These commands can't be forbidden.
+    #[error("commands are words, without a star except at the end, and there are 200 at most")]
+    InvalidBlockedCommands,
+    /// No agent waits for the result of this command.
+    #[error("nobody waits for this command")]
+    UnknownCommand,
     /// This model can't be chosen.
     #[error("model {0:?} is not available")]
     UnknownModel(String),
@@ -274,6 +282,8 @@ pub struct Supervisor {
     watching: Mutex<Option<Sender<()>>>,
     /// Whether the human is still there.
     idle: Arc<Idle>,
+    /// Where commands can be run.
+    computers: Computers,
     /// `None` once stopped, to end subscriptions.
     updates: Mutex<Option<broadcast::Sender<Update>>>,
 }
@@ -301,6 +311,7 @@ impl Supervisor {
             assigning: Mutex::default(),
             watching: Mutex::default(),
             idle,
+            computers: Computers::default(),
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
         });
 
@@ -869,6 +880,7 @@ impl Supervisor {
     }
 
     fn engine(&self, snapshot: Snapshot, model: Option<&str>) -> Result<Engine, SupervisorError> {
+        let mission_id = snapshot.mission().id();
         let brain = self.brain(snapshot.mission(), model)?;
         let mut skills = self.skills(snapshot.mission());
         let is_conversation = snapshot.mission().is_conversation();
@@ -886,7 +898,12 @@ impl Supervisor {
             })
             .with_tools(move |colleague| {
                 let supervisor = owner.upgrade();
-                supervisor.map_or_else(Vec::new, |s| s.plugin_skills(colleague))
+                supervisor.map_or_else(Vec::new, |s| {
+                    let mut skills = s.plugin_skills(colleague);
+                    // First, not to be replaced by a tool with the same name.
+                    skills.insert(0, s.computer_skill(mission_id));
+                    skills
+                })
             })
             .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
         engine = self.with_projects(engine);

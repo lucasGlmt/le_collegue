@@ -255,6 +255,10 @@ fn follow(
     }
     // The sender may be gone: this is not our problem.
     let _ = command.reply.send(result);
+    // Now that everyone knows that it is approved.
+    if engine.run_approved(SystemTime::now()) {
+        save(engine)?;
+    }
     Ok(())
 }
 
