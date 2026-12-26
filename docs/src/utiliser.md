@@ -12,13 +12,13 @@ Demandez les choses simplement :
 
 Ce qu'il doit retenir, dites-le-lui aussi. Vous pouvez relire et corriger sa mémoire depuis son canal.
 
-Pour lui donner un fichier, déposez-le dans la conversation ou cliquez sur le trombone. Il est rangé dans `pieces-jointes/`, 20 Mo au maximum.
+Pour lui donner un fichier, déposez-le dans la conversation, collez-le dans votre message ou cliquez sur le trombone. Une capture d'écran copiée se colle aussi. Il est rangé dans `pieces-jointes/`, 20 Mo au maximum.
 
 **Plus vite, au clavier** : `Cmd+P` (`Ctrl+P` sur Windows et Linux) ouvre la palette de commandes, où que vous soyez. « @Ada vérifie les chiffres de /Bilan des ventes » part dans le canal privé d'Ada sans changer d'écran. Si vous nommez plusieurs collègues, le message va dans « Général ». La palette ouvre aussi un canal, une page ou une mission par son nom.
 
 ## Donner votre accord
 
-Un collègue vous demande avant d'envoyer un mail, de créer une mission, de remplacer un fichier qui n'est pas de lui ou de lire un site inconnu. Un point orange signale qu'il attend. Vous voyez exactement ce qu'il veut faire.
+Un collègue vous demande avant d'envoyer un mail, de créer une mission, de remplacer un fichier qui n'est pas de lui ou de lire un site inconnu. Un point orange signale qu'il attend. La page « Demandes » réunit tout ce qui attend une réponse, les questions comprises : vous voyez exactement ce que chacun veut faire, et répondez sur place.
 
 Écrire un message n'approuve jamais rien : il faut cliquer sur « Approuver », dans l'app ou sur Telegram. « Toujours autoriser » vaut pour un site, et se retire dans Administration.
 
@@ -28,7 +28,7 @@ Un travail qui aboutit à un document a son projet, avec un dossier et un histor
 
 Déposez dans `ressources/` ce qui explique le projet. Les résultats arrivent dans `livrables/`.
 
-Vos collègues lisent les textes, les PDF, Word, Excel et PowerPoint, mais ni les images ni les PDF scannés.
+Vos collègues lisent les textes, les PDF, Word, Excel et PowerPoint, et regardent les images PNG et JPEG, comme une capture d'écran, si leur modèle en est capable. Les PDF scannés ne sont pas lus.
 
 Cliquez sur un fichier pour le voir. Word et PowerPoint n'affichent que leur texte : téléchargez-les pour la mise en page.
 

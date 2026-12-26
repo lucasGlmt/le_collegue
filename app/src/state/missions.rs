@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use client::{Api, Error};
-use gpui::{Context, Entity, Task};
+use gpui::{App, Context, Entity, Task};
+use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{Action, Colleague, Mission, Model, Sprint};
 use uuid::Uuid;
 
-use super::{Live, ask, is_over, is_waiting, is_working};
+use super::{Change, Live, ask, is_over, is_waiting, is_working};
 
 /// All missions, kept up to date.
 pub struct Missions {
@@ -95,10 +96,53 @@ impl Missions {
             .find_map(|mission| mission.sprint.as_ref())
     }
 
-    /// Number of missions that wait for the human.
-    pub fn waiting(&self) -> usize {
+    /// The missions and conversations that wait for the human.
+    pub fn all_waiting(&self) -> Vec<&Mission> {
+        let conversations = self.colleagues.iter().map(|it| &it.conversation);
         let missions = self.missions.iter().flatten();
-        missions.filter(|mission| is_waiting(mission)).count()
+        let all = conversations.chain(missions);
+        all.filter(|mission| is_waiting(mission)).collect()
+    }
+
+    /// When a mission asked something. `None` if this is not known.
+    pub fn asked_at(
+        &self,
+        id: Uuid,
+        request: usize,
+        cx: &App,
+    ) -> Task<Result<Option<Timestamp>, Error>> {
+        ask(&self.api, cx, move |api| {
+            let page = api.journal(id, request)?;
+            Ok(page.entries.first().map(|entry| entry.at))
+        })
+    }
+
+    /// Changes a mission or a conversation. The result is known here as soon as this ends.
+    pub fn change(
+        &self,
+        id: Uuid,
+        change: Change,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        let changed = ask(&self.api, cx, move |api| {
+            change.apply(api, id)?;
+            api.mission(id)
+        });
+        cx.spawn(async move |this, cx| {
+            let mission = changed.await?;
+            // Fails if the app was closed.
+            let _ = this.update(cx, |this, cx| {
+                let conversations = this.colleagues.iter_mut().map(|it| &mut it.conversation);
+                let missions = this.missions.iter_mut().flatten();
+                let known = conversations.chain(missions).find(|known| known.id == id);
+                if let Some(known) = known {
+                    *known = mission;
+                }
+                this.revision += 1;
+                cx.notify();
+            });
+            Ok(())
+        })
     }
 
     /// Oldest first.
@@ -336,7 +380,7 @@ mod tests {
         let missions = cx.new(|cx| Missions::new(Arc::new(Demo::new()), &live, cx));
         cx.run_until_parked();
         missions.read_with(cx, |missions, _| {
-            assert_eq!(missions.waiting(), 2);
+            assert_eq!(missions.all_waiting().len(), 3);
             let sorted = missions.sorted().unwrap();
             let waiting: Vec<_> = sorted.iter().map(|mission| is_waiting(mission)).collect();
             assert_eq!(

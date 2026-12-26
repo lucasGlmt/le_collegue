@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 mod calendar;
+mod github;
 mod google;
 mod i18n;
 mod mail;
@@ -29,6 +30,7 @@ use protocol::{PluginStatus, SettingKind, Text};
 use serde_json::Value;
 
 pub use calendar::Calendar;
+pub use github::Github;
 pub use mail::{Mail, MailRequest, MailTrouble};
 pub use mcp::Mcp;
 pub use network::{Body, Network};
@@ -290,6 +292,9 @@ pub struct Manifest {
     pub description: Text,
     /// The only sites that it can reach, over HTTPS.
     pub hosts: Vec<String>,
+    /// How the names of the sites end that can be reached to download something, when one of
+    /// the `hosts` sends there. They get no header, so no secret. See [`Host::end`].
+    pub downloads: Vec<String>,
     /// The setting that holds the address of one more site, chosen by the human. It may
     /// be private, and over HTTP.
     pub site: Option<String>,
@@ -371,6 +376,22 @@ pub trait Host {
     /// The same ones.
     fn exchange(&self, _request: &Request<'_>) -> Result<Reply, Problem> {
         Err(Problem(Text::untranslated("this is not supported")))
+    }
+
+    /// Same as [`get`](Self::get), to read a long text that may be kept on another site, see
+    /// [`Manifest::downloads`]. The body is then this text, without its start if it has more
+    /// bytes than `size`.
+    ///
+    /// # Errors
+    ///
+    /// The same ones.
+    fn end(&self, _url: &str, _size: usize) -> Result<Answer, Problem> {
+        Err(Problem(Text::untranslated("this is not supported")))
+    }
+
+    /// What the human wrote in a setting, unless it is a secret.
+    fn value(&self, _key: &str) -> Option<String> {
+        None
     }
 
     /// The content of a file of the workspace of colleagues, `None` if it can't be read.

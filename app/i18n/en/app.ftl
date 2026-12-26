@@ -176,6 +176,7 @@ write = Write a message
 write-help = Enter to send, Shift + Enter for a new line
 send = Send
 attach = Attach files
+pasted-image = Screenshot { $time }
 detach = Remove
 actions = Actions
 configure = Configure
@@ -193,6 +194,8 @@ unheard = Message not delivered: no matching colleague is active.
 
 ## Approval requests
 
+human-requests = Requests
+no-request = Nobody waits for an answer from you.
 approve = Approve
 deny = Deny
 denied = denied
@@ -205,8 +208,30 @@ approval = { $skill ->
     [replace_file] { $name } asks to change this file:
     [create_mission] { $name } suggests this new mission:
     [add_event] { $name } asks to add this event to your calendar:
+    [create_issue] { $name } asks to create this issue on GitHub:
+    [comment_issue] { $name } asks to post this comment on GitHub:
    *[other] { $name } asks to use { $skill } with this data:
 }
+approval-field = { $field ->
+    [repository] Repository
+    [number] Issue or pull request
+    [comment] Comment
+    [title] Title
+    [description] Description
+    [event_start] Start
+    [event_end] End
+    [to] To
+    [cc] Cc
+    [subject] Subject
+    [reply_to] Reply to email
+    [text] Text
+    [file] File
+    [content] Content
+    [address] Address
+    [start] From character
+   *[other] { $field }
+}
+approval-field-empty = (empty)
 approval-account = Account “{ $account }”. { $text }
 approval-change-mission = { $name } suggests a new objective for "{ $mission }":
 approval-resume-mission = { $name } suggests resuming this mission:
@@ -299,6 +324,7 @@ state-idle = Waiting for a message
 skill = { $name ->
     [list_files] Browse files
     [read_file] Read a file
+    [look_at_image] Look at an image
     [create_file] Create a file
     [create_pdf] Create a PDF
     [replace_file] Change a file
@@ -321,9 +347,19 @@ skill = { $name ->
     [list_metrics] Look for a metric
     [query_metrics] Read metrics
     [list_alerts] Read alerts
+    [find_issues] Search on GitHub
+    [read_issue] Read an issue or a pull request
+    [read_diff] Read changes of code
+    [list_ci_runs] Check the CI
+    [read_ci_log] Read the logs of the CI
+    [list_commits] Check the commits
+    [read_repository] Read a file on GitHub
+    [create_issue] Create an issue on GitHub
+    [comment_issue] Comment on GitHub
    *[other] { $name }
 }
 with-account = { $text } ({ $account })
+activity-times = { $activity } (x { $count })
 event-skill-succeeded = { $skill }: succeeded
 event-skill-failed = { $skill }: failed
 event-approval-requested = { $skill }: approval requested
@@ -363,6 +399,10 @@ signal = { $name ->
     [calendar_changed] calendar changed
     [alert_firing] new alert
     [alert_resolved] alert over
+    [ci_failed] failure of the CI
+    [issue_opened] new issue
+    [pull_request_opened] new pull request
+    [new_comment] new comment
    *[other] { $name }
 }
 event-project-opened = Project: { $name }
@@ -568,6 +608,12 @@ theme-catppuccin-latte = Catppuccin Latte
 theme-catppuccin-frappe = Catppuccin Frappé
 theme-catppuccin-macchiato = Catppuccin Macchiato
 theme-catppuccin-mocha = Catppuccin Mocha
+theme-nord = Nord
+theme-dracula = Dracula
+theme-dracula-alucard = Dracula Alucard
+theme-ayu-light = Ayu Light
+theme-ayu-mirage = Ayu Mirage
+theme-ayu-dark = Ayu Dark
 font = Font
 font-system = System font
 font-missing = { $name } is not installed.
@@ -615,3 +661,12 @@ server-outdated = The server (version { $server }) is older than the app ({ $app
 incompatible-server = This server (version { $server }) is too old for the app ({ $app }). Update the server.
 incompatible-server-unknown = This server is too old for the app ({ $app }). Update the server.
 incompatible-app = The app ({ $app }) is too old for this server (version { $server }). Download the new app.
+release-new = Version { $version } is available
+release-see = See this version
+release-ready = Download the new app to use it.
+release-server-first = Update your server first (it has the version { $server }), then the app.
+release-incompatible = It does not work with your current server ({ $server }): update it along with the app.
+releases = New versions
+releases-look = Tell me when there is a new version
+releases-help = The app asks GitHub once a day, without sending anything about you nor your server.
+releases-unsaved = This choice can't be kept for the next time.

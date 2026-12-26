@@ -608,7 +608,7 @@ mod tests {
             (2, mail("Subject: Big", &line.repeat(MAX_SIZE / 50))),
         ]);
         let first = fake.run("read_mail", "17-1").unwrap();
-        assert!(first.ends_with("[continues from character 3500]"));
+        assert!(first.contains("\n[continues from character 3500: "));
         assert!(fake.run("read_mail", "17-1\n7000").unwrap().ends_with('a'));
 
         let end = format!("17-2\n{}", MAX_SIZE / 100 * 99);

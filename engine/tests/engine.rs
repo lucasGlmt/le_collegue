@@ -1436,3 +1436,55 @@ fn a_round_does_not_last_nor_insist() {
     mission.tick(at(0));
     assert!(!mission.start_round(at(1)), "this is not a conversation");
 }
+
+#[test]
+fn a_skill_knows_that_its_request_is_dropped() {
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+
+    struct Write(Arc<AtomicUsize>);
+    impl Skill for Write {
+        fn name(&self) -> &str {
+            "write"
+        }
+
+        fn description(&self) -> &str {
+            "Writes."
+        }
+
+        fn requires_approval(&self) -> bool {
+            true
+        }
+
+        fn abandon(&mut self, input: &str) {
+            assert_eq!(input, "a");
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn run(&mut self, input: &str) -> Result<String, BoxError> {
+            Ok(input.into())
+        }
+    }
+
+    type End = fn(&mut Engine);
+    let ends: [(End, usize); 5] = [
+        (|it| it.approve(at(1)).unwrap(), 0),
+        (|it| it.deny(at(1), "no").unwrap(), 1),
+        (|it| it.redefine(at(1), "Other").unwrap(), 1),
+        (|it| it.pause().unwrap(), 1),
+        (|it| it.cancel().unwrap(), 1),
+    ];
+    for (end, expected) in ends {
+        let count = Arc::new(AtomicUsize::new(0));
+        let write = Decision::UseSkill {
+            skill: "write".into(),
+            input: "a".into(),
+        };
+        let mut engine = engine([write])
+            .with_skill(Write(Arc::clone(&count)))
+            .unwrap();
+        engine.tick(at(0));
+        assert!(matches!(engine.state(), State::AwaitingApproval { .. }));
+        end(&mut engine);
+        assert_eq!(count.load(Ordering::Relaxed), expected);
+    }
+}

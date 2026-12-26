@@ -33,7 +33,10 @@ pub(crate) fn part(text: &str, start: usize) -> String {
     }
     if rest.next().is_some() {
         let next = start + MAX_CHARS;
-        part.push_str(&format!("\n[continues from character {next}]"));
+        part.push_str(&format!(
+            "\n[continues from character {next}: to read on, use the same first line again, then \
+             {next} alone on the second line]"
+        ));
     }
     part
 }

@@ -282,6 +282,7 @@ impl Plugin for Mcp {
             name: "MCP".into(),
             description: text!("mcp-description"),
             hosts: Vec::new(),
+            downloads: Vec::new(),
             site: Some("url".into()),
             mail: false,
             has_choice: true,

@@ -475,6 +475,7 @@ impl Plugin for Prometheus {
             name: "Prometheus".into(),
             description: text!("prometheus-description"),
             hosts: Vec::new(),
+            downloads: Vec::new(),
             site: Some("url".into()),
             mail: false,
             has_choice: false,

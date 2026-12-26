@@ -1,0 +1,262 @@
+//! Themes known by a few official colors, from which all the others follow.
+
+use gpui_component::{ThemeConfig, ThemeMode};
+use serde_json::json;
+
+/// The colors of a theme, and of the code that it shows.
+pub struct Palette {
+    pub background: u32,
+    pub sidebar: u32,
+    pub popover: u32,
+    /// Behind messages and what is less important.
+    pub message: u32,
+    /// Behind what is chosen or under the mouse.
+    pub hover: u32,
+    pub border: u32,
+    /// Around text fields.
+    pub field: u32,
+    pub text: u32,
+    /// For what is less important. It is made easier to read where needed.
+    pub faint: u32,
+    pub accent: u32,
+    pub on_accent: u32,
+    pub red: u32,
+    pub orange: u32,
+    pub green: u32,
+    pub teal: u32,
+    pub blue: u32,
+    pub purple: u32,
+    pub keyword: u32,
+    pub function: u32,
+    pub string: u32,
+    pub constant: u32,
+    pub type_name: u32,
+}
+
+/// Its dark ambiance, after <https://www.nordtheme.com> (MIT).
+pub const NORD: Palette = Palette {
+    background: 0x2e3440,
+    sidebar: 0x3b4252,
+    popover: 0x3b4252,
+    message: 0x3b4252,
+    hover: 0x434c5e,
+    border: 0x434c5e,
+    field: 0x4c566a,
+    text: 0xeceff4,
+    faint: 0x4c566a,
+    accent: 0x88c0d0,
+    on_accent: 0x2e3440,
+    red: 0xbf616a,
+    orange: 0xd08770,
+    green: 0xa3be8c,
+    teal: 0x8fbcbb,
+    blue: 0x81a1c1,
+    purple: 0xb48ead,
+    keyword: 0x81a1c1,
+    function: 0x88c0d0,
+    string: 0xa3be8c,
+    constant: 0xb48ead,
+    type_name: 0x8fbcbb,
+};
+
+/// After <https://draculatheme.com/spec> (MIT).
+pub const DRACULA: Palette = Palette {
+    background: 0x282a36,
+    sidebar: 0x21222c,
+    popover: 0x343746,
+    message: 0x343746,
+    hover: 0x44475a,
+    border: 0x44475a,
+    field: 0x6272a4,
+    text: 0xf8f8f2,
+    faint: 0x6272a4,
+    accent: 0xbd93f9,
+    on_accent: 0x282a36,
+    red: 0xff5555,
+    orange: 0xffb86c,
+    green: 0x50fa7b,
+    teal: 0x8be9fd,
+    blue: 0x6272a4,
+    purple: 0xff79c6,
+    keyword: 0xff79c6,
+    function: 0x50fa7b,
+    string: 0xf1fa8c,
+    constant: 0xffb86c,
+    type_name: 0x8be9fd,
+};
+
+/// The light Dracula, from the same page.
+pub const ALUCARD: Palette = Palette {
+    background: 0xfffbeb,
+    sidebar: 0xefeddc,
+    popover: 0xfffbeb,
+    message: 0xece9df,
+    hover: 0xdedccf,
+    border: 0xdedccf,
+    field: 0xbcbab3,
+    text: 0x1f1f1f,
+    faint: 0x6c664b,
+    accent: 0x644ac9,
+    on_accent: 0xfffbeb,
+    red: 0xcb3a2a,
+    orange: 0xa34d14,
+    green: 0x14710a,
+    teal: 0x036a96,
+    blue: 0x644ac9,
+    purple: 0xa3144d,
+    keyword: 0xa3144d,
+    function: 0x14710a,
+    string: 0x846e15,
+    constant: 0xa34d14,
+    type_name: 0x036a96,
+};
+
+/// After <https://github.com/ayu-theme/ayu-colors>, as the next ones.
+pub const AYU_LIGHT: Palette = Palette {
+    background: 0xfcfcfc,
+    sidebar: 0xf8f9fa,
+    popover: 0xffffff,
+    message: 0xebeef0,
+    hover: 0xebeef0,
+    border: 0xe7eaed,
+    field: 0x828e9f,
+    text: 0x5c6166,
+    faint: 0x828e9f,
+    accent: 0xf29718,
+    on_accent: 0x020a12,
+    red: 0xf07171,
+    orange: 0xfa8532,
+    green: 0x86b300,
+    teal: 0x4cbf99,
+    blue: 0x22a4e6,
+    purple: 0xa37acc,
+    keyword: 0xfa8532,
+    function: 0xeba400,
+    string: 0x86b300,
+    constant: 0xa37acc,
+    type_name: 0x22a4e6,
+};
+
+/// Between the light one and the dark one.
+pub const AYU_MIRAGE: Palette = Palette {
+    background: 0x242936,
+    sidebar: 0x1f2430,
+    popover: 0x1c212c,
+    message: 0x1a1f29,
+    hover: 0x282e3b,
+    border: 0x171b24,
+    field: 0x707a8c,
+    text: 0xcccac2,
+    faint: 0x707a8c,
+    accent: 0xffcc66,
+    on_accent: 0x181c26,
+    red: 0xf28779,
+    orange: 0xffa659,
+    green: 0xd5ff80,
+    teal: 0x95e6cb,
+    blue: 0x73d0ff,
+    purple: 0xdfbfff,
+    keyword: 0xffa659,
+    function: 0xffcd66,
+    string: 0xd5ff80,
+    constant: 0xdfbfff,
+    type_name: 0x73d0ff,
+};
+
+/// The darkest one.
+pub const AYU_DARK: Palette = Palette {
+    background: 0x10141c,
+    sidebar: 0x0d1017,
+    popover: 0x0f131a,
+    message: 0x1b1f29,
+    hover: 0x1b1f29,
+    border: 0x1b1f29,
+    field: 0x5a6378,
+    text: 0xbfbdb6,
+    faint: 0x5a6378,
+    accent: 0xe6b450,
+    on_accent: 0x0d1017,
+    red: 0xf07178,
+    orange: 0xff8f40,
+    green: 0xaad94c,
+    teal: 0x95e6cb,
+    blue: 0x59c2ff,
+    purple: 0xd2a6ff,
+    keyword: 0xff8f40,
+    function: 0xffb454,
+    string: 0xaad94c,
+    constant: 0xd2a6ff,
+    type_name: 0x59c2ff,
+};
+
+impl Palette {
+    /// As in the file of a theme.
+    pub fn config(&self, mode: ThemeMode) -> ThemeConfig {
+        let hex = |color: u32| format!("#{color:06x}");
+        let code = |color: u32| json!({ "color": hex(color) });
+        let comment = json!({ "color": hex(self.faint), "font_style": "italic" });
+        let config = json!({
+            "name": "",
+            "mode": if mode.is_dark() { "dark" } else { "light" },
+            "colors": {
+                "background": hex(self.background),
+                "foreground": hex(self.text),
+                "border": hex(self.border),
+                "input.border": hex(self.field),
+                "ring": hex(self.accent),
+                "accent.background": hex(self.hover),
+                "accent.foreground": hex(self.text),
+                "muted.background": hex(self.message),
+                "muted.foreground": hex(self.faint),
+                "popover.background": hex(self.popover),
+                "popover.foreground": hex(self.text),
+                "primary.background": hex(self.accent),
+                "primary.foreground": hex(self.on_accent),
+                "secondary.background": hex(self.message),
+                "secondary.hover.background": hex(self.hover),
+                "secondary.active.background": hex(self.border),
+                "secondary.foreground": hex(self.text),
+                "list.hover.background": hex(self.hover),
+                "list.active.background": format!("{}29", hex(self.accent)),
+                "list.active.border": hex(self.accent),
+                "title_bar.background": hex(self.sidebar),
+                "title_bar.border": hex(self.border),
+                "base.red": hex(self.red),
+                "base.yellow": hex(self.orange),
+                "base.green": hex(self.green),
+                "base.cyan": hex(self.teal),
+                "base.blue": hex(self.blue),
+                "base.magenta": hex(self.purple),
+            },
+            "highlight": {
+                "editor.foreground": hex(self.text),
+                "editor.background": hex(self.background),
+                "editor.line_number": hex(self.faint),
+                "editor.active_line_number": hex(self.text),
+                "syntax": {
+                    "attribute": code(self.function),
+                    "boolean": code(self.constant),
+                    "comment": comment,
+                    "comment.doc": comment,
+                    "constant": code(self.constant),
+                    "constructor": code(self.type_name),
+                    "function": code(self.function),
+                    "keyword": code(self.keyword),
+                    "link_text": code(self.accent),
+                    "link_uri": code(self.faint),
+                    "number": code(self.constant),
+                    "property": code(self.text),
+                    "string": code(self.string),
+                    "string.escape": code(self.string),
+                    "string.regex": code(self.teal),
+                    "string.special": code(self.string),
+                    "tag": code(self.type_name),
+                    "title": { "color": hex(self.keyword), "font_weight": 600 },
+                    "type": code(self.type_name),
+                    "variable.special": code(self.constant),
+                },
+            },
+        });
+        serde_json::from_value(config).expect("only known names and valid colors")
+    }
+}

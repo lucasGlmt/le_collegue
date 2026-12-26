@@ -9,11 +9,12 @@ use api::{Action, AgentFactory, ColleagueView, Meter, MissionView, Supervisor, S
 use common::{COST, Database, eventually, send_ask_complete, sleep};
 use engine::review::{Dossier, Finding, ReviewDecision};
 use engine::{
-    BoxError, Brain, Channel, Context, Decision, EngineError, Event, Mission, MissionError,
+    BoxError, Brain, Channel, Context, Decision, EngineError, Entry, Event, Mission, MissionError,
     MissionStatus, News, Report, Skill, State, Watch, project::Action as ProjectAction,
 };
-use protocol::{Cap, PluginStatus, Text, Update};
+use protocol::{Cap, Model, PluginStatus, Text, Update};
 use skills::files::Workspace;
+use store::Expense;
 use uuid::Uuid;
 
 /// Creates a mission and activates it.
@@ -2359,6 +2360,62 @@ fn colleagues_know_who_else_hears_the_human() {
 }
 
 #[test]
+fn colleagues_see_what_others_already_answered() {
+    // Zoé waits for the others, and Bob for Ada. They look again when told so.
+    fn take_turns(context: &Context<'_>) -> Decision {
+        let has_answered = |entry: &Entry| matches!(entry.event, Event::AgentSaid { .. });
+        let heard = context.journal.iter().rposition(|entry| {
+            matches!(&entry.event, Event::HumanSaid { channel, .. } if *channel == Channel::General)
+        });
+        let Some(heard) = heard else {
+            return Decision::Wait;
+        };
+        if context.journal[heard..].iter().any(has_answered) {
+            return Decision::Wait;
+        }
+        let name = context.colleague.unwrap().name();
+        let expected = ["Ada", "Bob", "Zoé"].iter().position(|it| *it == name);
+        if context.replies.len() < expected.unwrap() {
+            return Decision::Wait;
+        }
+        let seen: Vec<_> = (context.replies.iter())
+            .map(|reply| format!("{} ({})", reply.author, reply.text.len()))
+            .collect();
+        Decision::Say {
+            text: format!("after {}", seen.join(", ")),
+            channel: Channel::General,
+        }
+    }
+    let database = Database::new();
+    let supervisor = database.start(take_turns);
+    let ids = ["Ada", "Bob", "Zoé"].map(|name| {
+        let view = supervisor.create_colleague(name, "", None).unwrap();
+        view.conversation.overview.mission.id()
+    });
+    // Neither what was answered before nor what one said itself is shown.
+    for _ in 0..2 {
+        supervisor.announce("Hello").unwrap();
+        let said = |count: usize| {
+            eventually(|| {
+                let messages = supervisor.general(10).unwrap();
+                let last = messages.iter().rposition(|it| it.author.is_none()).unwrap();
+                let said = messages[last + 1..].iter().map(|it| it.text.clone());
+                let said: Vec<_> = said.collect();
+                (said.len() >= count).then_some(said)
+            })
+        };
+        for (count, id) in (1..).zip(&ids[1..]) {
+            said(count);
+            let text = "Look again".into();
+            let channel = Channel::Private;
+            supervisor.act(*id, Action::Say { text, channel }).unwrap();
+        }
+        let said = said(3);
+        assert_eq!(said, ["after ", "after Ada (6)", "after Ada (6), Bob (13)"]);
+    }
+}
+
+#[test]
 fn colleagues_share_the_history_of_a_project() {
     let database = Database::new();
     let supervisor = database.start(work_together);
@@ -2617,4 +2674,100 @@ fn project_has_a_folder_with_its_sources_and_documents() {
     assert!(!folder.exists() && root.join("may.csv").exists());
     drop(supervisor);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Its agents look at the image that they are told about. What they see is the model that they
+/// rely on.
+struct Gallery(Workspace);
+
+impl AgentFactory for Gallery {
+    fn brain(&self, _: Option<&str>, _: Meter) -> Result<Box<dyn Brain>, BoxError> {
+        struct Curious;
+        impl Brain for Curious {
+            fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+                Ok(match context.journal.last().map(|entry| &entry.event) {
+                    Some(Event::HumanSaid { text, .. }) => Decision::UseSkill {
+                        skill: "look_at_image".into(),
+                        input: text.clone(),
+                    },
+                    Some(Event::SkillSucceeded { output, .. }) => Decision::Say {
+                        text: output.clone(),
+                        channel: Channel::Private,
+                    },
+                    _ => Decision::Wait,
+                })
+            }
+        }
+        Ok(Box::new(Curious))
+    }
+
+    fn models(&self) -> Vec<Model> {
+        let model = |id: &str, is_default| Model {
+            id: id.into(),
+            provider: "test".into(),
+            name: id.into(),
+            price: None,
+            is_default,
+        };
+        vec![model("usual", true), model("other", false)]
+    }
+
+    fn look(
+        &self,
+        model: Option<&str>,
+        mut meter: Meter,
+        path: &str,
+        question: &str,
+    ) -> Result<String, BoxError> {
+        meter(Expense {
+            model: "eyes".into(),
+            input: 1_500,
+            cached_input: 0,
+            output: 10,
+            cost: Some(7_000),
+        });
+        Ok(format!("{model:?} {path} {question}"))
+    }
+
+    fn workspace(&self) -> Option<Workspace> {
+        Some(self.0.clone())
+    }
+
+    fn skills(&self, _: &Mission) -> Vec<Box<dyn Skill>> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn colleagues_look_at_images_with_their_model() {
+    let database = Database::new();
+    let folder = std::env::temp_dir().join(format!("api-test-{}", Uuid::new_v4()));
+    let gallery = Gallery(Workspace::open(&folder).unwrap());
+    let supervisor = Supervisor::start(database.store(), gallery).unwrap();
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
+    let id = ada.conversation.overview.mission.id();
+    let look = || {
+        let from = wait_for(&supervisor, id, is_idle).overview.journal_len;
+        let say = Action::Say {
+            text: "a b.png\nWhich error?\nWhere?".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+        eventually(|| {
+            let new = supervisor.journal(id, from, 10).unwrap().into_iter();
+            new.map(|entry| entry.event).find_map(|event| match event {
+                Event::AgentSaid { text, .. } => Some(text),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(look(), "None a b.png Which error?\nWhere?");
+    supervisor.set_mission_model(id, Some("other")).unwrap();
+    assert_eq!(look(), "Some(\"other\") a b.png Which error?\nWhere?");
+    // Both are counted.
+    let month = supervisor.administration().unwrap().month;
+    assert_eq!((month.requests, month.cost), (2, 14));
+
+    supervisor.stop(Duration::from_secs(5));
+    std::fs::remove_dir_all(folder).unwrap();
 }

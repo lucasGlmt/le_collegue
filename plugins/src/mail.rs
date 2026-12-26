@@ -70,9 +70,9 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: READ.into(),
             description: "Reads a mail, which stays unread for the human. The input is its \
-                              id. Long mails are read in parts: the output then ends with the \
-                              character to continue from, to be given alone on a second line of \
-                              the input."
+                              id. Long mails are read in parts: to read the next \
+                              one, the input is the id again, then on a second line the character \
+                              that the output says to continue from."
                 .into(),
             requires_approval: false,
             input: None,
@@ -105,6 +105,7 @@ impl Plugin for Mail {
             name: "E-mail".into(),
             description: text!("mail-description"),
             hosts: Vec::new(),
+            downloads: Vec::new(),
             site: None,
             mail: true,
             has_choice: false,

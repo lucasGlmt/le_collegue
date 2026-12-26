@@ -20,7 +20,7 @@ pub struct AppearanceTab {
     fonts: Entity<SelectState<SearchableVec<String>>>,
     /// The code of the accent.
     accent: Entity<InputState>,
-    previews: [Preview; 6],
+    previews: [Preview; 12],
 }
 
 impl AppearanceTab {

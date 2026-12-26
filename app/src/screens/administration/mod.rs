@@ -23,6 +23,7 @@ use crate::app_view::{LanguageChanged, SignOut};
 use crate::components::{confirm, error_alert, toast, toast_error, top_bar};
 use crate::i18n::tr;
 use crate::route::Navigate;
+use crate::state::releases::releases;
 use crate::state::{Live, Missions, Overview};
 use crate::theme::scaled;
 
@@ -107,6 +108,9 @@ impl AdministrationScreen {
         let overview = cx.new(|cx| Overview::new(api, live, cx));
         cx.observe(&overview, |_, _, cx| cx.notify()).detach();
         cx.observe(&missions, |_, _, cx| cx.notify()).detach();
+        if let Some(releases) = releases(cx) {
+            cx.observe(&releases, |_, _, cx| cx.notify()).detach();
+        }
         Self {
             section: Section::Spending,
             overview,

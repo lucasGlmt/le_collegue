@@ -38,8 +38,30 @@ telegram-approval = { $kind ->
     [resume_mission] { $author } propose de reprendre cette mission :
     [cancel_mission] { $author } propose d'arrêter définitivement cette mission :
     [add_event] { $author } demande à ajouter cet événement à votre agenda :
+    [create_issue] { $author } demande à créer cette issue sur GitHub :
+    [comment_issue] { $author } demande à publier ce commentaire sur GitHub :
    *[other] { $author } demande à utiliser { $skill } avec ces données :
 }
+telegram-field = { $field ->
+    [repository] Dépôt :
+    [number] Issue ou pull request :
+    [comment] Commentaire :
+    [title] Titre :
+    [description] Description :
+    [event_start] Début :
+    [event_end] Fin :
+    [to] Destinataires :
+    [cc] Copie :
+    [subject] Objet :
+    [reply_to] Réponse à l'e-mail :
+    [text] Texte :
+    [file] Fichier :
+    [content] Contenu :
+    [address] Adresse :
+    [start] À partir du caractère :
+   *[other] { $field } :
+}
+telegram-field-empty = (vide)
 telegram-approval-file = demande.txt
 telegram-approval-attached = Le contenu complet est dans le fichier ci-dessus.
 telegram-approval-too-long = Trop long pour Telegram : répondez depuis l'app.
@@ -103,3 +125,20 @@ mcp-ready = { $count ->
 mcp-error-token = jeton manquant ou refusé
 mcp-error-unknown = aucun serveur MCP ne répond à cette adresse
 mcp-error-other = refus du serveur ({ $reason })
+
+github-description = Vos collègues suivent vos dépôts, lisent issues, code et CI, et écrivent avec votre accord.
+github-repositories = Dépôts
+github-repositories-help = Par exemple moi/mon-app, moi/mon-site ({ $max } au plus). Les autres restent inaccessibles.
+github-token = Jeton d'accès
+github-token-help = Un jeton à droits limités, créé dans Settings > Developer settings > Fine-grained tokens.
+github-ready = Accès à { $names }
+github-error-none = indiquez au moins un dépôt
+github-error-many = { $max } dépôts au plus
+github-error-name = dépôt mal écrit : { $name }
+github-error-repository = dépôt { $name } introuvable, ou non autorisé par ce jeton
+github-error-token = jeton refusé par GitHub, il est peut-être expiré
+github-error-rights = droits du jeton insuffisants pour cette action
+github-error-not-found = introuvable sur GitHub, ou non autorisé par ce jeton
+github-error-moved = dépôt renommé ou déplacé, corrigez son nom
+github-error-slow = trop de demandes envoyées à GitHub
+github-error-other = erreur { $status } de GitHub ({ $reason })

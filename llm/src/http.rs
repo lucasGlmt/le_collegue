@@ -69,9 +69,17 @@ pub(crate) fn api_key(variable: &'static str) -> Result<String, LlmError> {
     }
 }
 
-/// Encodes a PNG image as an URL that holds it.
+/// What an image is, for providers.
+pub(crate) fn media_type(image: &[u8]) -> &'static str {
+    match image.starts_with(&[0xff, 0xd8]) {
+        true => "image/jpeg",
+        false => "image/png",
+    }
+}
+
+/// Encodes an image as an URL that holds it.
 pub(crate) fn data_url(image: &[u8]) -> String {
-    format!("data:image/png;base64,{}", base64(image))
+    format!("data:{};base64,{}", media_type(image), base64(image))
 }
 
 pub(crate) fn base64(bytes: &[u8]) -> String {

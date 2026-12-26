@@ -87,7 +87,7 @@ fn body(model: &str, request: &Request) -> Value {
                     "type": "image",
                     "source": {
                         "type": "base64",
-                        "media_type": "image/png",
+                        "media_type": http::media_type(image),
                         "data": http::base64(image),
                     },
                 })

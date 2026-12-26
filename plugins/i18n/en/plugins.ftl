@@ -38,8 +38,30 @@ telegram-approval = { $kind ->
     [resume_mission] { $author } suggests resuming this mission:
     [cancel_mission] { $author } suggests permanently stopping this mission:
     [add_event] { $author } asks to add this event to your calendar:
+    [create_issue] { $author } asks to create this issue on GitHub:
+    [comment_issue] { $author } asks to post this comment on GitHub:
    *[other] { $author } asks to use { $skill } with this data:
 }
+telegram-field = { $field ->
+    [repository] Repository:
+    [number] Issue or pull request:
+    [comment] Comment:
+    [title] Title:
+    [description] Description:
+    [event_start] Start:
+    [event_end] End:
+    [to] To:
+    [cc] Cc:
+    [subject] Subject:
+    [reply_to] Reply to email:
+    [text] Text:
+    [file] File:
+    [content] Content:
+    [address] Address:
+    [start] From character:
+   *[other] { $field }:
+}
+telegram-field-empty = (empty)
 telegram-approval-file = request.txt
 telegram-approval-attached = The whole content is in the file above.
 telegram-approval-too-long = Too long for Telegram: reply from the app.
@@ -103,3 +125,20 @@ mcp-ready = { $count ->
 mcp-error-token = the token is missing or rejected
 mcp-error-unknown = no MCP server responds at this address
 mcp-error-other = the server refused ({ $reason })
+
+github-description = Your colleagues follow your repositories, read issues, code and CI, and write with your approval.
+github-repositories = Repositories
+github-repositories-help = For example me/my-app, me/my-site ({ $max } at most). The others can't be reached.
+github-token = Access token
+github-token-help = A token with limited rights, created in Settings > Developer settings > Fine-grained tokens.
+github-ready = Access to { $names }
+github-error-none = give at least one repository
+github-error-many = { $max } repositories at most
+github-error-name = this is not a repository: { $name }
+github-error-repository = the repository { $name } does not exist, or this token does not give access to it
+github-error-token = GitHub rejected the token, it may have expired
+github-error-rights = the rights of the token are not enough for this
+github-error-not-found = not found on GitHub, or this token does not give access to it
+github-error-moved = the repository was renamed or moved, change its name
+github-error-slow = too many requests sent to GitHub
+github-error-other = error { $status } of GitHub ({ $reason })

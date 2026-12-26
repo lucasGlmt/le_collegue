@@ -5,10 +5,12 @@ mod administration;
 mod channel;
 mod mission;
 mod missions;
+mod requests;
 mod workspace;
 
 pub use administration::AdministrationScreen;
 pub use channel::ChannelScreen;
 pub use mission::MissionScreen;
 pub use missions::MissionsScreen;
+pub use requests::RequestsScreen;
 pub use workspace::WorkspaceScreen;

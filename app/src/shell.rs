@@ -2,18 +2,19 @@ use std::sync::Arc;
 
 use client::{Api, Error, VERSION, is_outdated};
 use gpui::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Task, Window, div, px,
+    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 
 use crate::app_view::{AppView, SignOut};
-use crate::components::{toast_warning, top_bar};
+use crate::components::{toast_release, toast_warning, top_bar};
 use crate::i18n::{APP_NAME, tr};
 use crate::labels;
 use crate::login_form::LoginForm;
+use crate::state::releases::{Releases, releases};
 use crate::state::{Connect, Credentials, Live, ask, forget, load, save};
 
 /// Where the API to use comes from.
@@ -34,6 +35,8 @@ pub struct Shell {
     is_saved: bool,
     /// What is being waited for. The previous one stops when replaced.
     task: Task<()>,
+    /// Listens to new versions of the app.
+    releases: Option<Subscription>,
 }
 
 enum Stage {
@@ -56,6 +59,7 @@ impl Shell {
             stage: Stage::Connecting,
             is_saved: false,
             task: Task::ready(()),
+            releases: None,
         };
         match start {
             Start::Saved => this.read_saved(window, cx),
@@ -150,17 +154,19 @@ impl Shell {
         let live = cx.new(|cx| Live::new(Arc::clone(&api), cx));
         let app = cx.new(|cx| AppView::new(api, live, server, window, cx));
         // Not the task of this view, which may still be saving the credentials.
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             // Otherwise the app tells itself that nothing works.
-            if let Ok(version) = version.await
-                && is_outdated(&version)
-            {
-                // Fails if the window was closed.
-                let _ = cx.update(|window, cx| {
-                    let text = tr!("server-outdated", server = version, app = VERSION);
+            let Ok(version) = version.await else {
+                return;
+            };
+            // Fails if the window was closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                if is_outdated(&version) {
+                    let text = tr!("server-outdated", server = version.as_str(), app = VERSION);
                     toast_warning(text, window, cx);
-                });
-            }
+                }
+                this.follow_releases(version, window, cx);
+            });
         })
         .detach();
         cx.subscribe_in(&app, window, |this, _, _: &SignOut, window, cx| {
@@ -169,6 +175,24 @@ impl Shell {
         .detach();
         self.stage = Stage::Open(app);
         cx.notify();
+    }
+
+    /// Tells the human about new versions of the app, that use a server of this version.
+    fn follow_releases(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(releases) = releases(cx) else {
+            return;
+        };
+        let tell = move |releases: Entity<Releases>, window: &mut Window, cx: &mut App| {
+            if let Some(release) = releases.update(cx, |releases, _| releases.take_news()) {
+                toast_release(&release, &server, window, cx);
+            }
+        };
+        tell(releases.clone(), window, cx);
+        self.releases = Some(
+            cx.observe_in(&releases, window, move |_, releases, window, cx| {
+                tell(releases, window, cx);
+            }),
+        );
     }
 
     fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,6 +384,31 @@ mod tests {
         assert!(cx.debug_bounds("general").is_some());
         let expected = ["https://collegue.example.com"; 2];
         assert_eq!(server.lock().unwrap().asked, expected);
+    }
+
+    #[gpui::test]
+    fn new_versions_are_offered_once(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let version = "999.0.0".into();
+            let latest = move || {
+                let version = String::clone(&version);
+                Ok(client::Release { version })
+            };
+            crate::state::releases::init(Arc::new(latest), None, cx);
+        });
+        let (_, _, cx) = start(settings(TOKEN), cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("see-release").is_some());
+        click(cx, "see-release");
+        let expected = "https://github.com/lucasGlmt/le_collegue/releases/tag/v999.0.0";
+        assert_eq!(cx.opened_url().as_deref(), Some(expected));
+
+        // The settings still show it, unless the human does not want to know.
+        click(cx, "administration");
+        click(cx, "tab-settings");
+        assert!(cx.debug_bounds("open-release").is_some());
+        click(cx, "look-for-releases");
+        assert!(cx.debug_bounds("open-release").is_none());
     }
 
     #[gpui::test]

@@ -24,7 +24,8 @@ use crate::mission_form::{self, MissionForm};
 use crate::palette::{Command, Palette, TogglePalette};
 use crate::route::{Navigate, Route};
 use crate::screens::{
-    AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, WorkspaceScreen,
+    AdministrationScreen, ChannelScreen, MissionScreen, MissionsScreen, RequestsScreen,
+    WorkspaceScreen,
 };
 use crate::state::{Live, Missions, News, Place, Seen, find, is_previewable, last_message};
 use crate::theme::scaled;
@@ -140,7 +141,11 @@ impl AppView {
         self.channels.retain(|place, _| exists(*place));
         let is_open = match self.route {
             Route::Channel(place) | Route::Conversation { place, .. } => exists(place),
-            Route::Missions | Route::Mission(_) | Route::Workspace | Route::Administration => true,
+            Route::Requests
+            | Route::Missions
+            | Route::Mission(_)
+            | Route::Workspace
+            | Route::Administration => true,
         };
         if !is_open {
             self.navigate(Route::Channel(Place::General), window, cx);
@@ -350,6 +355,10 @@ impl AppView {
             show(screen, window, cx)
         };
         match route {
+            Route::Requests => {
+                let screen = cx.new(|cx| RequestsScreen::new(missions, window, cx));
+                show(screen, window, cx)
+            }
             Route::Missions => show(cx.new(|cx| MissionsScreen::new(missions, cx)), window, cx),
             Route::Mission(id) => mission(id, Route::Missions, window, cx),
             Route::Conversation { id, place } => mission(id, Route::Channel(place), window, cx),
@@ -394,6 +403,14 @@ impl AppView {
             Route::Channel(Place::General),
             cx,
         );
+        let requests = self.link(
+            "requests",
+            tr!("human-requests"),
+            Some(Icon::new(IconName::Hand).into_any_element()),
+            missions.all_waiting().len(),
+            Route::Requests,
+            cx,
+        );
         let colleagues: Vec<_> = missions
             .colleagues()
             .iter()
@@ -415,7 +432,8 @@ impl AppView {
             "missions",
             tr!("missions"),
             Some(Icon::new(IconName::ListTodo).into_any_element()),
-            missions.waiting(),
+            // They are counted in the requests.
+            0,
             Route::Missions,
             cx,
         );
@@ -484,6 +502,7 @@ impl AppView {
                         .pt_1()
                         .gap(px(2.0))
                         .child(general)
+                        .child(requests)
                         .child(workspace)
                         .child(missions)
                         .child(self.colleagues_title(cx))
@@ -633,7 +652,7 @@ mod tests {
     use client::Demo;
     use gpui::{Modifiers, SystemNotificationResponse, TestAppContext, VisualTestContext};
     use gpui_component::Root;
-    use protocol::{Action, State};
+    use protocol::{Action, Mission, State};
 
     use super::*;
 
@@ -679,6 +698,79 @@ mod tests {
         click(cx, "back");
         let route = view.read_with(cx, |view, _| view.route);
         assert_eq!(route, Route::Missions);
+    }
+
+    #[gpui::test]
+    fn all_requests_are_settled_in_one_place(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1300.0), gpui::px(1600.0)));
+        let waiting = || {
+            let conversations = demo.colleagues().unwrap().into_iter();
+            let all = conversations.map(|it| it.conversation);
+            all.chain(demo.missions().unwrap())
+                .filter(crate::state::is_waiting)
+                .collect::<Vec<_>>()
+        };
+        let all = waiting();
+        assert!(all.len() > 2);
+        let selector = |name: &str, id| -> &'static str { format!("{name}-{id}").leak() };
+        click(cx, "requests");
+        // The oldest one is above.
+        let asked = |mission: &Mission| {
+            let request = crate::state::pending_request(mission).unwrap();
+            demo.journal(mission.id, request).unwrap().entries[0].at
+        };
+        let top =
+            |cx: &mut VisualTestContext, id| cx.debug_bounds(selector("reply", id)).unwrap().top();
+        let mut sorted = all.clone();
+        sorted.sort_by_key(asked);
+        let tops: Vec<_> = sorted.iter().map(|it| top(cx, it.id)).collect();
+        assert!(tops.is_sorted(), "{tops:?}");
+
+        for mission in &all {
+            let id = mission.id;
+            let is_question = matches!(mission.state, State::AwaitingAnswer { .. });
+            click(cx, selector("reply", id));
+            cx.simulate_input("Plutôt demain");
+            click(
+                cx,
+                selector(if is_question { "answer" } else { "deny" }, id),
+            );
+            assert!(!waiting().iter().any(|it| it.id == id));
+            // Only this one goes away.
+            assert!(cx.debug_bounds(selector("reply", id)).is_none());
+            let journal = demo.journal(id, mission.journal_len).unwrap().entries;
+            let reply = format!("{:?}", journal[0].event);
+            assert!(reply.contains("Plutôt demain"), "{reply}");
+        }
+        assert!(waiting().is_empty());
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Requests);
+    }
+
+    #[gpui::test]
+    fn a_request_leads_to_its_work(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1300.0), gpui::px(1600.0)));
+        let mission = demo.missions().unwrap()[0].clone();
+        click(cx, "requests");
+        let approve = |id| -> &'static str { format!("approve-{id}").leak() };
+        assert!(cx.debug_bounds(approve(mission.id)).is_some());
+        // Settled elsewhere, such as from Telegram.
+        let request = crate::state::pending_request(&mission).unwrap();
+        demo.act(mission.id, &Action::Approve { request }).unwrap();
+        view.update(cx, |view, cx| {
+            let id = mission.id;
+            let update = protocol::Update::Mission { id };
+            view.live.update(cx, |_, cx| cx.emit(update));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(approve(mission.id)).is_none());
+
+        let ada = demo.colleagues().unwrap()[0].clone();
+        click(cx, format!("origin-{}", ada.conversation.id).leak());
+        let route = view.read_with(cx, |view, _| view.route);
+        assert_eq!(route, Route::Channel(Place::private(&ada)));
     }
 
     #[gpui::test]
@@ -1089,6 +1181,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn same_actions_are_told_on_demand(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(2000.0)));
+        click(cx, "channel-2");
+        assert!(cx.debug_bounds("reason-2-0").is_none());
+        click(cx, "failure-2");
+        // A line for each page.
+        let height = cx.debug_bounds("reason-2-0").unwrap().size.height;
+        assert!(height > gpui::px(50.0), "{height}");
+        click(cx, "failure-2");
+        assert!(cx.debug_bounds("reason-2-0").is_none());
+    }
+
+    #[gpui::test]
     fn the_model_changes_at_any_time(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
         let ada = || demo.colleagues().unwrap()[0].clone();
@@ -1248,6 +1354,80 @@ mod tests {
         assert_eq!(said(), "Et là ?");
     }
 
+    #[gpui::test]
+    fn copied_images_and_files_go_with_messages(cx: &mut TestAppContext) {
+        use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat};
+
+        let (demo, _, cx) = open_app(cx);
+        click(cx, "channel-1");
+        cx.executor().allow_parking();
+        let encoded = |format| {
+            let mut content = std::io::Cursor::new(Vec::new());
+            let image = image::RgbImage::from_pixel(2, 3, image::Rgb([255, 0, 0]));
+            image.write_to(&mut content, format).unwrap();
+            content.into_inner()
+        };
+        let paste = |cx: &mut VisualTestContext, entries: Vec<ClipboardEntry>| {
+            cx.write_to_clipboard(ClipboardItem { entries });
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-v"
+            });
+            cx.run_until_parked();
+        };
+        let sent = || {
+            let files = demo.folder("pieces-jointes").unwrap().entries;
+            let is_ours = |name: &String| name.starts_with("Screenshot ");
+            let names = files.into_iter().map(|it| it.name).filter(is_ours);
+            names.collect::<Vec<_>>()
+        };
+        click(cx, "draft");
+
+        // Once is enough, and what comes with a text is that text.
+        let tiff = encoded(image::ImageFormat::Tiff);
+        let copied = Image::from_bytes(ImageFormat::Tiff, tiff);
+        paste(cx, vec![ClipboardEntry::Image(copied.clone())]);
+        paste(cx, vec![ClipboardEntry::Image(copied.clone())]);
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        assert!(cx.debug_bounds("attachment-1").is_none());
+        let text = ClipboardEntry::String(ClipboardString::new("Look".into()));
+        paste(cx, vec![ClipboardEntry::Image(copied), text]);
+        assert!(cx.debug_bounds("attachment-1").is_none());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let [name] = sent().try_into().unwrap();
+        assert!(name.ends_with(".png"), "{name}");
+        let content = demo.file(&format!("pieces-jointes/{name}")).unwrap();
+        let image = image::load_from_memory(&content).unwrap();
+        assert_eq!((image.width(), image.height()), (2, 3));
+
+        // Something else than an image is refused, and stays there.
+        let broken = Image::from_bytes(ImageFormat::Webp, b"nothing".to_vec());
+        paste(cx, vec![ClipboardEntry::Image(broken)]);
+        click(cx, "send");
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        assert_eq!(sent().len(), 1);
+        click(cx, "detach-0");
+
+        // The system also gives the path as a text.
+        let given = std::env::temp_dir().join(format!("app-pasted-{}.txt", std::process::id()));
+        std::fs::write(&given, "one").unwrap();
+        let files = gpui::ExternalPaths(std::iter::once(given.clone()).collect());
+        let path = ClipboardString::new(given.to_string_lossy().into_owned());
+        paste(
+            cx,
+            vec![
+                ClipboardEntry::ExternalPaths(files),
+                ClipboardEntry::String(path),
+            ],
+        );
+        assert!(cx.debug_bounds("attachment-0").is_some());
+        click(cx, "send");
+        std::fs::remove_file(&given).unwrap();
+        assert!(cx.debug_bounds("attachment-0").is_none());
+    }
+
     /// The API refuses this message: its file is already there, and stays with it.
     #[gpui::test]
     fn files_of_refused_messages_are_kept(cx: &mut TestAppContext) {
@@ -1377,6 +1557,14 @@ mod tests {
         let project = demo.projects().unwrap()[0].clone();
         assert_eq!(project.name, "Refonte de la carte 2");
 
+        // Its folder does not exist yet, and has another path once renamed: it stays open.
+        click(cx, "rename-folder");
+        cx.simulate_input("Menu ");
+        click(cx, "save-file");
+        let project = demo.projects().unwrap()[0].clone();
+        assert!(project.name.contains("Menu"), "{}", project.name);
+        assert!(cx.debug_bounds("rename-folder").is_some());
+
         // It is open. What is dropped there explains it.
         let given = std::env::temp_dir().join(format!("app-given-{}.md", std::process::id()));
         std::fs::write(&given, "Blue").unwrap();
@@ -1450,7 +1638,7 @@ mod tests {
     fn a_mission_is_opened_from_what_it_reports(cx: &mut TestAppContext) {
         let (demo, view, cx) = open_app(cx);
         click(cx, "channel-2");
-        click(cx, "report-2");
+        click(cx, "report-3");
         let zoe = demo.colleagues().unwrap()[2].id;
         let missions = demo.missions().unwrap();
         let mission = missions
@@ -1695,18 +1883,18 @@ mod tests {
     #[gpui::test]
     fn an_account_is_added_then_given_to_some_colleagues(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
-        let accounts = || demo.administration().unwrap().plugins.remove(2).accounts;
+        let accounts = || demo.administration().unwrap().plugins.remove(3).accounts;
         let url = "http://10.0.0.1:9090";
         click(cx, "administration");
         click(cx, "tab-connectors");
-        click(cx, "set-up-2");
+        click(cx, "set-up-3");
         assert!(cx.debug_bounds("account-name").is_none());
         click(cx, "setting-url");
         cx.simulate_input(url);
         click(cx, "save-plugin");
         assert_eq!(accounts().len(), 1);
 
-        click(cx, "add-account-2");
+        click(cx, "add-account-3");
         click(cx, "setting-url");
         cx.simulate_input(url);
         // It needs a name.
@@ -1718,7 +1906,7 @@ mod tests {
         assert_eq!(accounts()[1].name, "Home");
         assert_eq!(accounts()[1].colleagues, None);
 
-        click(cx, "change-account-2-1");
+        click(cx, "change-account-3-1");
         assert!(cx.debug_bounds("for-colleague-0").is_none());
         click(cx, "for-all");
         click(cx, "for-colleague-0");
@@ -1732,7 +1920,7 @@ mod tests {
         assert_eq!(allowed.len(), known.len() - 1);
         assert!(!allowed.contains(&known[0].id));
 
-        click(cx, "remove-2-1");
+        click(cx, "remove-3-1");
         click(cx, "confirm");
         assert_eq!(accounts().len(), 1);
     }
@@ -1742,7 +1930,7 @@ mod tests {
         let (demo, _, cx) = open_app(cx);
         click(cx, "administration");
         click(cx, "tab-connectors");
-        click(cx, "set-up-3");
+        click(cx, "set-up-4");
         for (setting, value) in [
             ("setting-address", "ada@example.com"),
             ("setting-password", "secret"),
@@ -1752,7 +1940,7 @@ mod tests {
             cx.simulate_input(value);
         }
         click(cx, "save-plugin");
-        let accounts = || demo.administration().unwrap().plugins.remove(3).accounts;
+        let accounts = || demo.administration().unwrap().plugins.remove(4).accounts;
         assert!(accounts().is_empty());
         click(cx, "setting-smtp");
         cx.simulate_input("smtp.example.com");
@@ -1765,19 +1953,19 @@ mod tests {
         let (demo, _, cx) = open_app(cx);
         click(cx, "administration");
         click(cx, "tab-connectors");
-        click(cx, "set-up-4");
+        click(cx, "set-up-5");
         click(cx, "setting-url");
         cx.simulate_input("https://example.com/mcp");
         // Even the first account needs a name.
         click(cx, "save-plugin");
-        let plugin = || demo.administration().unwrap().plugins.remove(4);
+        let plugin = || demo.administration().unwrap().plugins.remove(5);
         assert!(plugin().accounts.is_empty());
         click(cx, "account-name");
         cx.simulate_input("GitHub");
         click(cx, "save-plugin");
         assert_eq!(plugin().accounts[0].name, "GitHub");
 
-        click(cx, "choose-tools-4");
+        click(cx, "choose-tools-5");
         click(cx, "tool-0");
         click(cx, "tool-1");
         click(cx, "tool-free-0");
@@ -1788,7 +1976,7 @@ mod tests {
         };
         use protocol::ToolAccess::{Always, Ask, Off};
         assert_eq!(access(), [Always, Ask, Off]);
-        click(cx, "choose-tools-4");
+        click(cx, "choose-tools-5");
         click(cx, "tool-0");
         click(cx, "save-tools");
         assert_eq!(access(), [Off, Ask, Off]);

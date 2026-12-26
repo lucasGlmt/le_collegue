@@ -57,6 +57,17 @@ pub struct MissionBrief {
     pub sprint: Option<Sprint>,
 }
 
+/// What a colleague wrote to the human in the general channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    /// When it was written.
+    pub at: SystemTime,
+    /// The name of the colleague.
+    pub author: String,
+    /// What it says.
+    pub text: String,
+}
+
 /// Everything a [`Brain`] knows when deciding.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
@@ -72,6 +83,9 @@ pub struct Context<'a> {
     /// In a conversation, the names of the other colleagues that hear the human in the
     /// general channel.
     pub others: &'a [String],
+    /// In a conversation, what other colleagues already answered to the last message of the
+    /// human that the agent got in the general channel, oldest first.
+    pub replies: &'a [Reply],
     /// What happened so far, oldest first.
     pub journal: &'a [Entry],
     /// The notes to keep in mind.

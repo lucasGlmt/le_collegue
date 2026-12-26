@@ -7,8 +7,8 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Event, Mission, MissionStatus, Note, PluginStatus,
-    ProjectAction, PromiseChange, Report, Spent, Sprint, State,
+    Action, Administration, Author, Entry, Event, Field, Mission, MissionStatus, Note,
+    PluginStatus, ProjectAction, PromiseChange, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
 
@@ -270,6 +270,19 @@ pub fn activity(event: &Event) -> String {
     }
 }
 
+/// On what a skill was used each time, one per line.
+pub fn targets(entries: &[Entry]) -> String {
+    let targets = entries.iter().filter_map(|entry| match &entry.event {
+        Event::SkillSucceeded { input, .. } => {
+            let lines = input.lines().map(str::trim).filter(|line| !line.is_empty());
+            Some(cut(&lines.collect::<Vec<_>>().join(" · "), 160))
+        }
+        _ => None,
+    });
+    let targets: Vec<_> = targets.filter(|target| !target.is_empty()).collect();
+    targets.join("\n")
+}
+
 /// Those that are not known here keep their name.
 fn skill(name: &str) -> String {
     let (name, account) = of_account(name);
@@ -307,11 +320,14 @@ pub fn mission(objective: &str) -> String {
 }
 
 fn shortened(objective: &str) -> String {
-    const MAX: usize = 50;
-    let line = objective.lines().next().unwrap_or_default();
-    match line.char_indices().nth(MAX) {
-        Some((end, _)) => format!("{}…", line[..end].trim_end()),
-        None => line.into(),
+    cut(objective.lines().next().unwrap_or_default(), 50)
+}
+
+/// The start of a text that has more than `max` characters.
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.into(),
     }
 }
 
@@ -423,6 +439,15 @@ pub fn setup(administration: &Administration) -> [(String, String); 5] {
     ]
 }
 
+/// What to do before using a new version of the app.
+pub fn release_help(release: &client::Release, server: &str) -> String {
+    match release.needs(server) {
+        client::Needs::Nothing => tr!("release-ready"),
+        client::Needs::NewerServer => tr!("release-server-first", server = server),
+        client::Needs::CompatibleServer => tr!("release-incompatible", server = server),
+    }
+}
+
 /// The same address without encryption, if it can be used through a VPN.
 fn without_https(address: &str) -> Option<String> {
     let plain = format!("http://{}", address.strip_prefix("https://")?);
@@ -466,14 +491,15 @@ pub fn author(author: Author) -> String {
 }
 
 /// What the colleague of this name asks to approve: a title, and exactly what it is
-/// about. `objective` finds the one of a mission.
+/// about, with the name of each part if they are known. `objective` finds the one of a mission.
 pub fn approval<'a>(
     name: Option<&str>,
     skill: &str,
     input: &'a str,
     objective: impl Fn(Uuid) -> Option<&'a str>,
-) -> (String, &'a str) {
+) -> (String, Vec<Field>) {
     let name = name.map_or_else(|| tr!("a-colleague"), str::to_owned);
+    let whole = input;
     let input = input.trim();
     let (id, text) = input.split_once('\n').unwrap_or((input, ""));
     let known = id.trim().parse().ok().and_then(objective);
@@ -481,24 +507,41 @@ pub fn approval<'a>(
         ("change_mission", Some(old)) => {
             let old = shortened(old);
             let title = tr!("approval-change-mission", name = name, mission = old);
-            (title, text.trim())
+            (title, unnamed(text.trim()))
         }
         ("resume_mission", Some(objective)) => {
-            (tr!("approval-resume-mission", name = name), objective)
+            let title = tr!("approval-resume-mission", name = name);
+            (title, unnamed(objective))
         }
         ("cancel_mission", Some(objective)) => {
-            (tr!("approval-cancel-mission", name = name), objective)
+            let title = tr!("approval-cancel-mission", name = name);
+            (title, unnamed(objective))
         }
         _ => {
             let (skill, account) = of_account(skill);
             let title = tr!("approval", name = name, skill = skill);
+            let fields = protocol::fields(skill, whole);
             let title = match account.map(|account| account.replace('_', " ")) {
                 Some(account) => tr!("approval-account", account = account, text = title),
                 None => title,
             };
-            (title, input)
+            (title, fields.unwrap_or_else(|| unnamed(input)))
         }
     }
+}
+
+/// A text that is shown whole, as its title says what it is.
+pub fn unnamed(text: &str) -> Vec<Field> {
+    vec![Field {
+        name: "",
+        value: text.to_owned(),
+        is_content: true,
+    }]
+}
+
+/// The name of a part of a request.
+pub fn field(name: &str) -> String {
+    tr!("approval-field", field = name)
 }
 
 /// When something last changed, in a few characters.
@@ -592,6 +635,11 @@ fn formatted(at: Timestamp, format: &str) -> String {
     jiff::fmt::strtime::format(format, &at).unwrap_or_else(|_| at.to_string())
 }
 
+/// To name a file.
+pub fn file_time(at: Timestamp) -> String {
+    formatted(at, "%Y-%m-%d %H.%M.%S")
+}
+
 /// When a colleague makes its daily round.
 pub fn round(time: Option<Time>) -> String {
     match time {
@@ -671,8 +719,12 @@ mod tests {
         let id = Uuid::new_v4();
         let ask = |skill, input: &str| {
             let find = |other| (other == id).then_some("Trie les photos");
-            let (title, text) = approval(Some("Ada"), skill, input, find);
-            format!("{title}|{text}")
+            let (title, fields) = approval(Some("Ada"), skill, input, find);
+            let texts = fields.iter().map(|it| match it.name {
+                "" => format!("|{}", it.value),
+                name => format!("|{}={}", field(name), it.value),
+            });
+            title + &texts.collect::<String>()
         };
         let created = ask("create_mission", "Lis\nles actus");
         assert!(created.starts_with("Ada suggests this new mission:"));
@@ -688,6 +740,17 @@ mod tests {
         let other = ask("a_new_skill", "data");
         assert!(other.contains("a_new_skill") && other.ends_with("|data"));
         assert!(mail.starts_with("Ada asks to send this email:") && mail.ends_with("|To: a\nb"));
+        // The parts of what is known are named, also for one of several accounts.
+        let mail = ask("send_mail", "To: a@b.c\nSubject: Hi\n\nCc: d@e.f");
+        assert!(
+            mail.ends_with("|To=a@b.c|Subject=Hi|Text=Cc: d@e.f"),
+            "{mail}"
+        );
+        let comment = ask("comment_issue", "a/b\n34\nHi");
+        assert!(
+            comment.ends_with("|Repository=a/b|Issue or pull request=34|Comment=Hi"),
+            "{comment}"
+        );
     }
 
     #[test]

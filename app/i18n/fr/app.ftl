@@ -179,6 +179,7 @@ write = Écrire un message
 write-help = Entrée pour envoyer, Maj + Entrée pour aller à la ligne
 send = Envoyer
 attach = Joindre des fichiers
+pasted-image = Capture { $time }
 detach = Retirer
 actions = Actions
 configure = Configurer
@@ -196,6 +197,9 @@ unheard = Message non distribué : aucun collègue concerné n'est actif.
 
 ## Demandes d'accord
 
+human-requests = Demandes
+no-request = Personne n'attend de réponse de votre part.
+
 approve = Approuver
 deny = Refuser
 denied = refusé
@@ -208,8 +212,30 @@ approval = { $skill ->
     [replace_file] { $name } demande à modifier ce fichier :
     [create_mission] { $name } propose cette nouvelle mission :
     [add_event] { $name } demande à ajouter cet événement à votre agenda :
+    [create_issue] { $name } demande à créer cette issue sur GitHub :
+    [comment_issue] { $name } demande à publier ce commentaire sur GitHub :
    *[other] { $name } demande à utiliser { $skill } avec ces données :
 }
+approval-field = { $field ->
+    [repository] Dépôt
+    [number] Issue ou pull request
+    [comment] Commentaire
+    [title] Titre
+    [description] Description
+    [event_start] Début
+    [event_end] Fin
+    [to] Destinataires
+    [cc] Copie
+    [subject] Objet
+    [reply_to] Réponse à l'e-mail
+    [text] Texte
+    [file] Fichier
+    [content] Contenu
+    [address] Adresse
+    [start] À partir du caractère
+   *[other] { $field }
+}
+approval-field-empty = (vide)
 approval-account = Compte « { $account } ». { $text }
 approval-change-mission = { $name } propose un nouvel objectif pour « { $mission } » :
 approval-resume-mission = { $name } propose de reprendre cette mission :
@@ -302,6 +328,7 @@ state-idle = En attente d'un message
 skill = { $name ->
     [list_files] Parcourir des fichiers
     [read_file] Lire un fichier
+    [look_at_image] Regarder une image
     [create_file] Créer un fichier
     [create_pdf] Créer un PDF
     [replace_file] Modifier un fichier
@@ -324,9 +351,19 @@ skill = { $name ->
     [list_metrics] Chercher une métrique
     [query_metrics] Consulter les métriques
     [list_alerts] Consulter les alertes
+    [find_issues] Chercher sur GitHub
+    [read_issue] Lire une issue ou une pull request
+    [read_diff] Lire des changements de code
+    [list_ci_runs] Consulter la CI
+    [read_ci_log] Lire les logs de la CI
+    [list_commits] Consulter les commits
+    [read_repository] Lire un fichier sur GitHub
+    [create_issue] Créer une issue sur GitHub
+    [comment_issue] Commenter sur GitHub
    *[other] { $name }
 }
 with-account = { $text } ({ $account })
+activity-times = { $activity } (x { $count })
 event-skill-succeeded = { $skill } : réussi
 event-skill-failed = { $skill } : échec
 event-approval-requested = { $skill } : accord demandé
@@ -366,6 +403,10 @@ signal = { $name ->
     [calendar_changed] agenda modifié
     [alert_firing] nouvelle alerte
     [alert_resolved] alerte terminée
+    [ci_failed] échec de la CI
+    [issue_opened] nouvelle issue
+    [pull_request_opened] nouvelle pull request
+    [new_comment] nouveau commentaire
    *[other] { $name }
 }
 event-project-opened = Projet : { $name }
@@ -571,6 +612,12 @@ theme-catppuccin-latte = Catppuccin Latte
 theme-catppuccin-frappe = Catppuccin Frappé
 theme-catppuccin-macchiato = Catppuccin Macchiato
 theme-catppuccin-mocha = Catppuccin Mocha
+theme-nord = Nord
+theme-dracula = Dracula
+theme-dracula-alucard = Dracula Alucard
+theme-ayu-light = Ayu Light
+theme-ayu-mirage = Ayu Mirage
+theme-ayu-dark = Ayu Dark
 font = Police
 font-system = Police du système
 font-missing = { $name } n'est pas installée.
@@ -618,3 +665,12 @@ server-outdated = Le serveur (version { $server }) est plus ancien que l'app ({ 
 incompatible-server = Ce serveur (version { $server }) est trop ancien pour l'app ({ $app }). Mettez le serveur à jour.
 incompatible-server-unknown = Ce serveur est trop ancien pour l'app ({ $app }). Mettez le serveur à jour.
 incompatible-app = L'app ({ $app }) est trop ancienne pour ce serveur (version { $server }). Téléchargez la nouvelle app.
+release-new = La version { $version } est disponible
+release-see = Voir la version
+release-ready = Téléchargez la nouvelle app pour en profiter.
+release-server-first = Mettez d'abord votre serveur à jour (il est en { $server }), puis l'app.
+release-incompatible = Elle ne marche pas avec votre serveur actuel ({ $server }) : mettez-le à jour en même temps que l'app.
+releases = Nouvelles versions
+releases-look = Me prévenir quand une nouvelle version existe
+releases-help = L'app le demande à GitHub une fois par jour, sans rien envoyer sur vous ni sur votre serveur.
+releases-unsaved = Ce choix ne pourra pas être retenu pour la prochaine fois.

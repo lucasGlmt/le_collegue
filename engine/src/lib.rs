@@ -54,7 +54,7 @@ pub mod snapshot;
 pub mod sprint;
 pub mod watch;
 
-pub use brain::{Brain, Context, Decision, MissionBrief};
+pub use brain::{Brain, Context, Decision, MissionBrief, Reply};
 pub use colleague::{Colleague, ColleagueError, MAX_INSTRUCTIONS};
 pub use engine::{Engine, EngineError, Limits, MAX_MESSAGE, State, check_message};
 pub use journal::{Channel, Entry, Event, Report};

@@ -29,8 +29,19 @@ pub fn is_outdated(server: &str) -> bool {
 }
 
 /// Fixes, which only change the last number, bring nothing that a client relies on.
-fn is_older(server: &str, client: &str) -> bool {
+pub(crate) fn is_older(server: &str, client: &str) -> bool {
     matches!((parse(server), parse(client)), (Some(server), Some(client)) if server < client)
+}
+
+/// All numbers of a stable version, such as `1.4.2`.
+pub(crate) fn numbers(version: &str) -> Option<[u64; 3]> {
+    let is_plain = |c: char| c.is_ascii_digit() || c == '.';
+    let numbers = version.split('.').map(|number| number.parse().ok());
+    let numbers: Vec<u64> = numbers.collect::<Option<_>>()?;
+    numbers
+        .try_into()
+        .ok()
+        .filter(|_| version.chars().all(is_plain))
 }
 
 /// The two first numbers.

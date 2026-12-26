@@ -21,7 +21,8 @@ mkdir "$out/debian"
 printf 'Source: le-collegue\n\nPackage: le-collegue\nArchitecture: any\n' > "$out/debian/control"
 libraries=$(cd "$out" && dpkg-shlibdeps -O "$root/usr/bin/le-collegue" | sed 's/^shlibs:Depends=//')
 
-version=$(cargo pkgid -p app | sed 's/.*[#@]//')
+# 1.1.0~rc.1 comes before 1.1.0, unlike 1.1.0-rc.1.
+version=$(cargo pkgid -p app | sed 's/.*[#@]//; s/-/~/')
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
 Package: le-collegue

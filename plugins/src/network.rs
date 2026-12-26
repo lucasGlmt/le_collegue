@@ -177,6 +177,51 @@ impl Network {
         })
     }
 
+    /// Does [`Host::end`](crate::Host::end).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`ask`](Self::ask).
+    pub fn end(
+        &self,
+        manifest: &Manifest,
+        settings: &BTreeMap<String, String>,
+        url: &str,
+        size: usize,
+    ) -> Result<Answer, Problem> {
+        let (host, url) = address(manifest, settings, url)?;
+        let mut request = self.agent.get(url.as_str());
+        for (name, value) in headers(manifest, settings) {
+            request = request.header(name, value);
+        }
+        // The details may hold the address, and so a secret.
+        let no_answer = |host: &str| problem!("error-no-answer", host = host);
+        let mut response = request.call().map_err(|_| no_answer(&host))?;
+        let mut host = host;
+        if response.status().is_redirection()
+            && let Some(location) = response.headers().get("location")
+        {
+            let next = location.to_str().ok();
+            let next = next.and_then(|next| download(manifest, next));
+            let (site, next) = next.ok_or_else(|| {
+                problem!("error-forbidden-address", plugin = manifest.name.as_str())
+            })?;
+            let answer = self.agent.get(next.as_str()).call();
+            response = answer.map_err(|_| no_answer(&site))?;
+            host = site;
+        }
+        let status = response.status().as_u16();
+        let reader = response.body_mut().as_reader();
+        let body = match status {
+            200 => {
+                let text = ending(reader, size).map_err(|_| no_answer(&host))?;
+                Value::String(String::from_utf8_lossy(&text).into_owned())
+            }
+            _ => serde_json::from_reader(reader.take(MAX_SIZE)).unwrap_or_default(),
+        };
+        Ok(Answer { status, body })
+    }
+
     /// Does [`Host::account`](crate::Host::account).
     ///
     /// # Errors
@@ -189,6 +234,30 @@ impl Network {
         let name = manifest.google.as_ref().map_or("", |google| &google.key);
         Ok(Key::parse(key(settings, name))?.client_email)
     }
+}
+
+/// The last bytes of something, as many as `size`.
+fn ending(mut reader: impl Read, size: usize) -> std::io::Result<Vec<u8>> {
+    let mut end = Vec::new();
+    // What is too old is dropped from time to time, not at each step.
+    while (&mut reader).take(MAX_SIZE).read_to_end(&mut end)? > 0 {
+        end.drain(..end.len().saturating_sub(size));
+    }
+    Ok(end)
+}
+
+/// Checks where a site sends to download something. Returns its host too.
+fn download(manifest: &Manifest, url: &str) -> Option<(String, Url)> {
+    let url = Url::parse(url).ok()?;
+    let Some(Host::Domain(host)) = url.host() else {
+        return None;
+    };
+    let is_allowed = url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && manifest.downloads.iter().any(|end| host.ends_with(end));
+    is_allowed.then(|| (host.to_owned(), url.clone()))
 }
 
 /// Waits for the answer to a request of JSON-RPC among events. The stream may stay open
@@ -359,7 +428,7 @@ mod tests {
     use serde_json::json;
 
     use super::Network;
-    use crate::{File, Plugin, Prometheus, Telegram};
+    use crate::{File, Github, Plugin, Prometheus, Telegram};
 
     fn address(url: &str, token: &str) -> Result<String, String> {
         let settings = [("token".to_owned(), token.to_owned())].into();
@@ -480,6 +549,33 @@ mod tests {
              data: {\"id\":2,\"result\":0}\n\ndata: {\"id\":1,\r\ndata:\"result\":7}\r\n\r\nrest";
         assert_eq!(events(stream), Some(json!({ "id": 1, "result": 7 })));
         assert_eq!(events("data: {\"id\":2}\n\n"), None);
+    }
+
+    #[test]
+    fn downloads_come_from_announced_sites() {
+        let is_allowed = |url| super::download(&Github.manifest(), url).is_some();
+        assert!(is_allowed("https://logs1.blob.core.windows.net/a?sig=b"));
+        for wrong in [
+            "http://logs1.blob.core.windows.net/a",
+            "https://logs1.blob.core.windows.net:8443/a",
+            "https://a:b@logs1.blob.core.windows.net/a",
+            "https://blob.core.windows.net.evil.com/a",
+            "https://evil.com/.blob.core.windows.net",
+            "https://127.0.0.1/a",
+            "/a",
+        ] {
+            assert!(!is_allowed(wrong), "{wrong}");
+        }
+        let telegram = Telegram.manifest();
+        assert!(super::download(&telegram, "https://logs1.blob.core.windows.net/a").is_none());
+    }
+
+    #[test]
+    fn only_the_end_of_long_texts_is_kept() {
+        let text: Vec<_> = (0..9_000_000_u32).map(|i| (i % 251) as u8).collect();
+        let end = |size| super::ending(&*text, size).unwrap();
+        assert_eq!(end(1000), text[text.len() - 1000..]);
+        assert_eq!(end(text.len() + 1), text);
     }
 
     #[test]

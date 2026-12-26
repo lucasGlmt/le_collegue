@@ -4,6 +4,8 @@
 //! These types are kept apart from those of the engine, which can so change
 //! without breaking clients.
 
+mod fields;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -13,6 +15,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+pub use fields::{Field, fields};
 
 /// An agent, to which one writes and gives missions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

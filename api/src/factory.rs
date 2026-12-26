@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use engine::{BoxError, Brain, Mission, Skill};
-use llm::LlmBrain;
-use plugins::{Calendar, Mail, Mcp, Plugin, Prometheus, Telegram};
+use llm::{LlmBrain, Look, Usage};
+use plugins::{Calendar, Github, Mail, Mcp, Plugin, Prometheus, Telegram};
 use skills::files::Workspace;
 use skills::script::Scripts;
 use skills::web::Web;
@@ -38,6 +38,15 @@ impl LlmFactory {
     fn models_settings(&self) -> impl Iterator<Item = &llm::Settings> {
         std::iter::once(&self.llm).chain(&self.others)
     }
+
+    /// The one with this id, or the default one.
+    fn model(&self, id: Option<&str>) -> Result<&llm::Settings, BoxError> {
+        let Some(id) = id else {
+            return Ok(&self.llm);
+        };
+        let found = self.models_settings().find(|it| it.id() == id);
+        found.ok_or_else(|| format!("no model is {id:?}").into())
+    }
 }
 
 /// From thousandths of a dollar to millionths.
@@ -48,25 +57,22 @@ fn price(llm: &llm::Settings) -> Option<Price> {
     })
 }
 
+fn expense(llm: &llm::Settings, usage: Usage) -> Expense {
+    Expense {
+        model: llm.model.clone(),
+        input: usage.input + usage.cache_writes,
+        cached_input: usage.cached_input,
+        output: usage.output,
+        cost: llm.price.map(|price| price.cost(usage)),
+    }
+}
+
 impl AgentFactory for LlmFactory {
     fn brain(&self, model: Option<&str>, mut meter: Meter) -> Result<Box<dyn Brain>, BoxError> {
-        let llm = match model {
-            Some(id) => (self.models_settings())
-                .find(|it| it.id() == id)
-                .ok_or_else(|| format!("no model is {id:?}"))?,
-            None => &self.llm,
-        };
+        let llm = self.model(model)?;
         let measured = Measured::new(llm.connect()?, llm);
-        let llm::Settings { model, price, .. } = llm.clone();
-        let brain = LlmBrain::new(measured).with_meter(move |usage| {
-            meter(Expense {
-                model: model.clone(),
-                input: usage.input + usage.cache_writes,
-                cached_input: usage.cached_input,
-                output: usage.output,
-                cost: price.map(|price| price.cost(usage)),
-            });
-        });
+        let llm = llm.clone();
+        let brain = LlmBrain::new(measured).with_meter(move |usage| meter(expense(&llm, usage)));
         Ok(Box::new(brain))
     }
 
@@ -100,6 +106,7 @@ impl AgentFactory for LlmFactory {
         vec![
             Arc::new(Telegram),
             Arc::new(Calendar),
+            Arc::new(Github),
             Arc::new(Prometheus),
             Arc::new(Mail),
             Arc::new(Mcp),
@@ -108,6 +115,26 @@ impl AgentFactory for LlmFactory {
 
     fn file(&self, path: &str) -> Result<Vec<u8>, BoxError> {
         self.workspace.content(path)
+    }
+
+    fn look(
+        &self,
+        model: Option<&str>,
+        mut meter: Meter,
+        path: &str,
+        question: &str,
+    ) -> Result<String, BoxError> {
+        let image = self.workspace.image(path)?;
+        let llm = self.model(model)?;
+        let look = Look {
+            is_reduced: image.size != image.original,
+            image: image.content,
+            question,
+        };
+        let mut measured = Measured::new(llm.connect()?, llm);
+        llm::look(&mut measured, &look, &mut |usage| {
+            meter(expense(llm, usage))
+        })
     }
 
     fn workspace(&self) -> Option<Workspace> {

@@ -49,6 +49,10 @@ pub trait Skill: Send {
         Ok(())
     }
 
+    /// Forgets an input that [`check`](Self::check) accepted, as it won't run: the human
+    /// refused, or the agent has something else to do. Nothing is done by default.
+    fn abandon(&mut self, _input: &str) {}
+
     /// Runs the skill. This blocks the engine until it returns.
     ///
     /// # Errors
@@ -88,6 +92,10 @@ impl<S: Skill + ?Sized> Skill for Box<S> {
 
     fn check(&self, input: &str) -> Result<(), BoxError> {
         (**self).check(input)
+    }
+
+    fn abandon(&mut self, input: &str) {
+        (**self).abandon(input);
     }
 
     fn run(&mut self, input: &str) -> Result<String, BoxError> {

@@ -23,7 +23,8 @@ use ::plugins::{
 };
 use engine::{BoxError, Channel, Event, MissionStatus, Report, SignalInfo, Skill, State};
 use protocol::{
-    AccountDetails, AccountTool, NewAccount, PluginSetting, PluginStatus, Text, ToolAccess, Update,
+    AccountDetails, AccountTool, NewAccount, PluginSetting, PluginStatus, SettingKind, Text,
+    ToolAccess, Update,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1208,8 +1209,7 @@ impl Supervisor {
             return Ok(None);
         };
         let author = self.find_colleague(colleague)?.name().to_owned();
-        let input = input.trim();
-        let (id, rest) = input.split_once('\n').unwrap_or((input, ""));
+        let (id, rest) = input.trim().split_once('\n').unwrap_or((input.trim(), ""));
         let changed = match (missions::changes(&skill), id.trim().parse()) {
             (true, Ok(id)) => self.store().mission(id)?,
             _ => None,
@@ -1219,7 +1219,8 @@ impl Supervisor {
         let text = match &changed {
             Some(_) if skill == "change_mission" => rest.trim().to_owned(),
             Some(objective) => objective.clone(),
-            None => input.to_owned(),
+            // Read there as the tool will.
+            None => input,
         };
         let (skill, account) = match skill.rsplit_once(SEPARATOR) {
             Some((skill, account)) => (skill.to_owned(), Some(account.replace('_', " "))),
@@ -1579,6 +1580,17 @@ impl Host for PluginHost {
 
     fn get(&self, url: &str) -> Result<Answer, Problem> {
         self.network.ask(&self.manifest, &self.settings, url, None)
+    }
+
+    fn end(&self, url: &str, size: usize) -> Result<Answer, Problem> {
+        self.network.end(&self.manifest, &self.settings, url, size)
+    }
+
+    fn value(&self, key: &str) -> Option<String> {
+        let mut settings = self.manifest.settings.iter();
+        let setting = settings.find(|setting| setting.key == key)?;
+        let is_secret = setting.kind == SettingKind::Secret;
+        self.settings.get(key).filter(|_| !is_secret).cloned()
     }
 
     fn account(&self) -> Result<String, Problem> {

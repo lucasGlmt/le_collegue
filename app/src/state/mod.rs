@@ -12,6 +12,7 @@ mod news;
 mod open_mission;
 mod preview;
 mod projects;
+pub mod releases;
 mod thread;
 
 use std::sync::Arc;
@@ -22,7 +23,10 @@ use protocol::{Action, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 pub use administration::Overview;
-pub use changes::{FileChange, Sent, attach, change, is_editable, join, name_of, read_text, send};
+pub use changes::{
+    Attached, FileChange, Sent, attach, change, image_extension, is_editable, join, name_of,
+    read_text, send,
+};
 pub use connection::{Connect, Credentials, connect, forget, load, save};
 pub use explorer::{Explorer, View};
 #[cfg(test)]
@@ -31,7 +35,7 @@ pub use files::{FileError, download};
 pub use live::Live;
 pub use missions::Missions;
 pub use news::{News, Seen, find, last_message};
-pub use open_mission::{Change, Changed, OpenMission};
+pub use open_mission::{Change, Changed, OpenMission, pending_request};
 pub use preview::{Preview, PreviewError, Sheet, is_previewable, preview};
 pub use projects::Projects;
 pub use thread::{Line, Notice, Place, Thread, Unsent, is_waiting};
