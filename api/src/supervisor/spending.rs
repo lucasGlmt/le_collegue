@@ -33,6 +33,7 @@ impl Supervisor {
         let first_of_month = today.first_of_month();
         let first_day = today.saturating_sub((DAYS - 1).days());
 
+        let auto_leave = self.auto_leave()?;
         let store = self.store();
         let spending = store.spending(start(first_day.min(first_of_month)))?;
         let caps = store.caps()?;
@@ -102,6 +103,7 @@ impl Supervisor {
             version: env!("CARGO_PKG_VERSION").into(),
             setup: self.factory.setup(),
             sites,
+            auto_leave: Some(auto_leave),
             plugins: self.plugins.describe(&accounts),
             month: rounded(Some(month)),
             days: days

@@ -132,6 +132,7 @@ error-refused = { $code ->
     [unknown_plugin] Ce connecteur n'existe pas sur le serveur.
     [invalid_account] Ce nom est déjà utilisé, ou trop long.
     [invalid_settings] Configuration incomplète ou invalide.
+    [invalid_idle_days] Choisissez entre 1 et 365 jours.
     [invalid_leave] Le retour ne peut pas être avant demain.
     [unknown_price] Le prix du modèle est inconnu : aucun plafond ne peut s'appliquer.
     [unknown_model] Ce modèle n'est plus proposé par le serveur.
@@ -326,6 +327,7 @@ status = { $status ->
 }
 away = Absent du bureau
 away-until = Absent du bureau, de retour le { $day }
+everyone-away = Les collègues sont en congé. Envoyez un message pour les réactiver.
 conversation-away = { $name } est en congé. Vos messages seront lus à son retour.
 state-stopped = Arrêt sur erreur, voir les journaux du serveur
 notification-general = { $name } dans Général
@@ -513,6 +515,14 @@ tool-free = Sans demander votre accord
 leaves = Congés
 leaves-help = Un collègue en congé ne fait plus rien : ni réponse, ni mission, ni point du jour. Il reprend là où il en était à son retour.
 leaves-nobody = Aucun collègue
+auto-leave = Congé automatique
+auto-leave-days = { $days ->
+    [one] Après { $days } jour sans vous
+   *[other] Après { $days } jours sans vous
+}
+auto-leave-never = Jamais
+auto-leave-help = Si vous n'ouvrez pas l'app et n'écrivez rien pendant ce temps, tous vos collègues se mettent en congé. Un message suffit à les faire revenir, sauf ceux que vous avez mis en congé.
+auto-leave-saved = Congé automatique enregistré.
 present = Au travail
 leave-start = Mettre en congé
 leave-end = Faire revenir

@@ -353,6 +353,34 @@ async fn all_routes_need_the_token_unless_documented_otherwise() {
     assert_eq!(public, ["/health"]);
 }
 
+/// Apps refresh what they show by themselves: this must not look like a human.
+#[tokio::test]
+async fn only_what_the_human_does_is_an_activity() {
+    let database = Database::new();
+    let seen = ("server", "leave.seen");
+    let mut store = database.store();
+    let mut forget = || store.save_plugin_state(seen.0, seen.1, "0").unwrap();
+    forget();
+    let client = Client {
+        router: api::router(database.start(sleep), Secret::new(TOKEN, 1).unwrap(), None),
+        _database: database,
+    };
+    let is_seen = || {
+        let store = client._database.store();
+        store.plugin_state(seen.0, seen.1).unwrap().unwrap() != "0"
+    };
+    for path in ["/v1/colleagues", "/v1/general", "/health"] {
+        client.get(path).await;
+        assert!(!is_seen(), "{path}");
+    }
+    let mut intruder = request(Method::GET, "/v1/version", "");
+    intruder.headers_mut().remove(header::AUTHORIZATION);
+    client.send(intruder).await;
+    assert!(!is_seen());
+    client.get("/v1/version").await;
+    assert!(is_seen());
+}
+
 #[tokio::test]
 async fn openapi_describes_all_routes() {
     let client = Client::new(sleep);
@@ -405,6 +433,7 @@ async fn openapi_describes_all_routes() {
             "post /v1/plugins/{id}/accounts",
             "post /v1/plugins/{id}/test",
             "post /v1/projects",
+            "put /v1/administration/auto-leave",
             "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
             "put /v1/colleagues/{id}/leave",

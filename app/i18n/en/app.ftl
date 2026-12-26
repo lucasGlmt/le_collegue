@@ -129,6 +129,7 @@ error-refused = { $code ->
     [unknown_plugin] This connector does not exist on the server.
     [invalid_account] This name is already used, or too long.
     [invalid_settings] Incomplete or invalid configuration.
+    [invalid_idle_days] Choose between 1 and 365 days.
     [invalid_leave] They cannot be back before tomorrow.
     [unknown_price] The price of the model is unknown: no limit can apply.
     [unknown_model] The server no longer offers this model.
@@ -322,6 +323,7 @@ status = { $status ->
 }
 away = Away from office
 away-until = Away from office, back on { $day }
+everyone-away = Your colleagues are on leave. Send a message to call them back.
 conversation-away = { $name } is on leave, and will read your messages once back.
 state-stopped = Stopped by an error, see the server logs
 notification-general = { $name } in General
@@ -509,6 +511,14 @@ tool-free = Without asking for your approval
 leaves = Leave
 leaves-help = A colleague on leave does nothing: no reply, no mission, no daily review. Once back, they pick up where they left off.
 leaves-nobody = No colleagues
+auto-leave = Automatic leave
+auto-leave-days = { $days ->
+    [one] After { $days } day without you
+   *[other] After { $days } days without you
+}
+auto-leave-never = Never
+auto-leave-help = If you neither open the app nor write anything for that long, all your colleagues go on leave. A message is enough to call them back, except those you sent on leave.
+auto-leave-saved = Automatic leave saved.
 present = At work
 leave-start = Send on leave
 leave-end = Call back

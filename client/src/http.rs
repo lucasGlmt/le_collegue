@@ -7,11 +7,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
-    AccountDetails, Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody,
-    FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage,
-    Leave, Mission, Model, ModelChoice, NewAccount, NewColleague, NewMessage, NewMission, Note,
-    PluginTest, PluginValues, Project, ProjectName, ReadMark, Round, Text, ToolChoice, Update,
-    Version,
+    AccountDetails, Action, Administration, Assignment, AutoLeave, Cap, Colleague, Delivery,
+    ErrorBody, FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions,
+    JournalPage, Leave, Mission, Model, ModelChoice, NewAccount, NewColleague, NewMessage,
+    NewMission, Note, PluginTest, PluginValues, Project, ProjectName, ReadMark, Round, Text,
+    ToolChoice, Update, Version,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -314,9 +314,8 @@ impl Api for Http {
         self.get("/general/messages")
     }
 
-    fn general_unread(&self) -> Result<usize, Error> {
-        let general: GeneralChannel = self.get("/general")?;
-        Ok(general.unread)
+    fn general_channel(&self) -> Result<GeneralChannel, Error> {
+        self.get("/general")
     }
 
     fn mark_general_read(&self, until: Timestamp) -> Result<(), Error> {
@@ -336,6 +335,11 @@ impl Api for Http {
 
     fn administration(&self) -> Result<Administration, Error> {
         self.get("/administration")
+    }
+
+    fn set_auto_leave(&self, days: Option<u32>) -> Result<(), Error> {
+        self.put::<AutoLeave>("/administration/auto-leave", &AutoLeave { days })
+            .map(drop)
     }
 
     fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {

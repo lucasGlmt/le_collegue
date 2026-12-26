@@ -220,7 +220,7 @@ impl AdministrationScreen {
     fn content(&self, known: &Administration, cx: &Context<Self>) -> Div {
         let content = match self.section {
             Section::Spending => self.spending(known, cx),
-            Section::Leaves => self.leaves(cx),
+            Section::Leaves => self.leaves(known, cx),
             Section::Connectors => self.connectors(known, cx),
             Section::Sites => Self::sites(known, cx),
             Section::Appearance => div(),

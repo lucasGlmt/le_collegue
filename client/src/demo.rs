@@ -6,12 +6,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use jiff::civil::Time;
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
-    Account, AccountDetails, AccountTool, Action, Administration, Author, Channel, Colleague,
-    ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage,
-    JournalPage, Leave, MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
-    MissionStatus, Model, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project,
-    Promise, PromiseChange, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus,
-    Text, ToolAccess, ToolChoice, Update,
+    Account, AccountDetails, AccountTool, Action, Administration, Author, AutoLeave, Channel,
+    Colleague, ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralChannel,
+    GeneralMessage, HistoryPage, JournalPage, Leave, MAX_ACCOUNT_NAME, MAX_CAP, MAX_IDLE_DAYS,
+    MAX_INSTRUCTIONS, Mission, MissionSpending, MissionStatus, Model, NewAccount, Note, Plugin,
+    PluginSetting, PluginStatus, Price, Project, Promise, PromiseChange, Report, SettingKind,
+    Setup, Spent, Sprint, State, Step, StepStatus, Text, ToolAccess, ToolChoice, Update,
 };
 use uuid::Uuid;
 
@@ -20,6 +20,9 @@ use crate::{Api, Error, Updates, check_domain};
 
 /// How many days of spending are detailed.
 const DAYS: i32 = 30;
+
+/// After how many days without the human colleagues go on leave, unless told otherwise.
+const IDLE_DAYS: u32 = 5;
 
 const PAGE: usize = 50;
 const MAX_MESSAGE: usize = 4_000;
@@ -35,6 +38,10 @@ struct World {
     missions: Vec<Simulated>,
     general: Vec<GeneralMessage>,
     general_read: Timestamp,
+    /// Whether everyone is on leave, as the human did nothing for long.
+    is_everyone_away: bool,
+    /// After how many days. The outer `None` is the default.
+    idle_days: Option<Option<u32>>,
     /// The last ones, today being the last.
     days: Vec<Spent>,
     sites: BTreeSet<String>,
@@ -305,6 +312,14 @@ impl Demo {
         Self(Mutex::new(world))
     }
 
+    /// Behaves as if the human had done nothing for long: all colleagues go on leave.
+    pub fn forget_human(&self) {
+        let mut world = self.world();
+        world.is_everyone_away = true;
+        world.update_leaves();
+        world.publish(Update::Everything);
+    }
+
     /// Tells that files or projects changed, if they did.
     fn tell<T>(&self, change: Result<T, Error>) -> Result<T, Error> {
         if change.is_ok() {
@@ -390,12 +405,20 @@ impl World {
             .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))
     }
 
+    /// Ends the leave of everyone, except those that the human sent there.
+    fn call_everyone_back(&mut self) {
+        self.is_everyone_away = false;
+        self.update_leaves();
+    }
+
     /// Tells the missions whether their colleague is on leave.
     fn update_leaves(&mut self) {
+        let everyone = self.is_everyone_away;
         let mut away = Vec::new();
         for member in &mut self.members {
-            member.conversation.mission.away = member.leave.is_some();
-            away.extend(member.leave.map(|_| member.id));
+            let is_away = everyone || member.leave.is_some();
+            member.conversation.mission.away = is_away;
+            away.extend(is_away.then_some(member.id));
         }
         for simulated in &mut self.missions {
             let colleague = simulated.mission.colleague_id;
@@ -1047,11 +1070,14 @@ impl Api for Demo {
         Ok(world.general[start..].to_vec())
     }
 
-    fn general_unread(&self) -> Result<usize, Error> {
+    fn general_channel(&self) -> Result<GeneralChannel, Error> {
         let world = self.world();
         let is_unread =
             |message: &&GeneralMessage| message.author.is_some() && message.at > world.general_read;
-        Ok(world.general.iter().filter(is_unread).count())
+        Ok(GeneralChannel {
+            unread: world.general.iter().filter(is_unread).count(),
+            away: world.is_everyone_away,
+        })
     }
 
     fn mark_general_read(&self, until: Timestamp) -> Result<(), Error> {
@@ -1073,6 +1099,7 @@ impl Api for Demo {
     fn announce(&self, text: &str) -> Result<Delivery, Error> {
         check_message(text)?;
         let mut world = self.world();
+        world.call_everyone_back();
         let delivery = world.announce(text);
         world.publish(Update::Everything);
         Ok(delivery)
@@ -1126,6 +1153,9 @@ impl Api for Demo {
         Ok(Administration {
             version: env!("CARGO_PKG_VERSION").into(),
             sites: world.sites.iter().cloned().collect(),
+            auto_leave: Some(AutoLeave {
+                days: world.idle_days.unwrap_or(Some(IDLE_DAYS)),
+            }),
             plugins: vec![
                 telegram(world.accounts_of("telegram")),
                 calendar(world.accounts_of("google-calendar")),
@@ -1148,6 +1178,16 @@ impl Api for Demo {
             colleagues,
             missions,
         })
+    }
+
+    fn set_auto_leave(&self, days: Option<u32>) -> Result<(), Error> {
+        if days.is_some_and(|days| !(1..=MAX_IDLE_DAYS).contains(&days)) {
+            return Err(refused("invalid_idle_days", "invalid number of days"));
+        }
+        let mut world = self.world();
+        world.idle_days = Some(days);
+        world.publish(Update::Everything);
+        Ok(())
     }
 
     fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {
@@ -1296,6 +1336,21 @@ impl Api for Demo {
 
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {
         let mut world = self.world();
+        world.find(id)?;
+        // What lets agents work, unlike what stops them.
+        let is_call = matches!(
+            action,
+            Action::Say { .. }
+                | Action::Answer { .. }
+                | Action::Approve { .. }
+                | Action::Deny { .. }
+                | Action::Activate
+                | Action::Resume
+        );
+        if is_call && world.is_everyone_away {
+            world.call_everyone_back();
+            world.publish(Update::Everything);
+        }
         let simulated = world.find(id)?;
         let before = simulated.mission.clone();
         simulated.act(action.clone())?;

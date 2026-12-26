@@ -8,7 +8,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use jiff::civil::{Date, Weekday};
 use jiff::{ToSpan, ZonedDateTime};
-use protocol::{Colleague, Leave};
+use protocol::{Administration, Colleague, Leave};
 use uuid::Uuid;
 
 use super::{AdministrationScreen, title};
@@ -16,8 +16,68 @@ use crate::components::presence;
 use crate::i18n::tr;
 use crate::labels;
 
+/// After how many days without the human colleagues can go on leave.
+const IDLE_DAYS: [u32; 7] = [1, 2, 3, 5, 7, 14, 30];
+
 impl AdministrationScreen {
-    pub(super) fn leaves(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn leaves(&self, known: &Administration, cx: &Context<Self>) -> Div {
+        v_flex()
+            .gap_8()
+            .child(self.all_leaves(cx))
+            // A server of a previous version never does it.
+            .children(known.auto_leave.map(|it| Self::auto_leave(it.days, cx)))
+    }
+
+    /// After how long without the human everyone goes on leave.
+    fn auto_leave(days: Option<u32>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let button = Button::new("auto-leave")
+            .debug_selector(|| "auto-leave".into())
+            .small()
+            .label(idle_days(days))
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                let mut choices: Vec<_> = IDLE_DAYS.map(Some).to_vec();
+                choices.extend(days.filter(|days| !IDLE_DAYS.contains(days)).map(Some));
+                choices.sort_unstable();
+                choices.push(None);
+                choices.into_iter().fold(menu, |menu, choice| {
+                    let (this, label) = (this.clone(), idle_days(choice));
+                    let shown = label.clone();
+                    let item = PopupMenuItem::element(move |_, _| {
+                        let name = choice.map_or("never".into(), |days| days.to_string());
+                        div()
+                            .debug_selector(move || format!("idle-{name}"))
+                            .child(shown.clone())
+                    });
+                    let choose = move |window: &mut Window, cx: &mut Context<Self>, this: &Self| {
+                        let saved = this
+                            .overview
+                            .update(cx, |overview, cx| overview.set_auto_leave(choice, cx));
+                        Self::report(saved, tr!("auto-leave-saved"), window, cx);
+                    };
+                    menu.item(
+                        item.accessibility_label(label)
+                            .checked(choice == days)
+                            .on_click(move |_, window, cx| {
+                                // Fails if the screen was closed.
+                                let _ = this.update(cx, |this, cx| choose(window, cx, this));
+                            }),
+                    )
+                })
+            });
+        v_flex()
+            .gap_2()
+            .child(title(tr!("auto-leave")))
+            .child(h_flex().child(button))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr!("auto-leave-help")),
+            )
+    }
+
+    fn all_leaves(&self, cx: &Context<Self>) -> Div {
         let missions = self.missions.read(cx);
         let colleagues = missions.colleagues().iter().enumerate();
         let lines = colleagues.map(|(index, colleague)| {
@@ -52,6 +112,7 @@ impl AdministrationScreen {
         let theme = cx.theme();
         let state = match colleague.leave {
             Some(leave) => labels::leave(leave),
+            None if colleague.conversation.away => tr!("away"),
             None => tr!("present"),
         };
         let button = match colleague.leave {
@@ -136,6 +197,13 @@ impl AdministrationScreen {
             .update(cx, |missions, cx| missions.set_leave(id, leave, cx));
         let saved = cx.spawn(async move |_, _| saved.await.map(drop));
         Self::report(saved, done, window, cx);
+    }
+}
+
+fn idle_days(days: Option<u32>) -> String {
+    match days {
+        Some(days) => tr!("auto-leave-days", days = days),
+        None => tr!("auto-leave-never"),
     }
 }
 

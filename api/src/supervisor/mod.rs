@@ -1,6 +1,7 @@
 //! Runs agents, without knowing how they are administered.
 
 mod action;
+mod idle;
 mod images;
 mod leaves;
 mod missions;
@@ -36,6 +37,7 @@ use uuid::Uuid;
 
 use ::plugins::Problem;
 pub use action::Action;
+use idle::Idle;
 use missions::OwnMissions;
 use plugins::Plugins;
 use worker::{Order, Worker};
@@ -159,6 +161,9 @@ pub enum SupervisorError {
     /// The leave would already be over.
     #[error("a colleague can't be back from leave before tomorrow")]
     InvalidLeave,
+    /// This number of days can't be used.
+    #[error("colleagues go on leave after 1 to {} days", protocol::MAX_IDLE_DAYS)]
+    InvalidIdleDays,
     /// This model can't be chosen.
     #[error("model {0:?} is not available")]
     UnknownModel(String),
@@ -263,6 +268,8 @@ pub struct Supervisor {
     assigning: Mutex<()>,
     /// Dropped to stop looking at what happens outside.
     watching: Mutex<Option<Sender<()>>>,
+    /// Whether the human is still there.
+    idle: Arc<Idle>,
     /// `None` once stopped, to end subscriptions.
     updates: Mutex<Option<broadcast::Sender<Update>>>,
 }
@@ -280,6 +287,7 @@ impl Supervisor {
         store: Store,
         factory: impl AgentFactory + 'static,
     ) -> Result<Arc<Self>, SupervisorError> {
+        let idle = Arc::new(Idle::read(&store)?);
         let supervisor = Arc::new_cyclic(|itself| Self {
             itself: itself.clone(),
             store: Arc::new(Mutex::new(store)),
@@ -288,6 +296,7 @@ impl Supervisor {
             workers: Arc::default(),
             assigning: Mutex::default(),
             watching: Mutex::default(),
+            idle,
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
         });
 
@@ -576,6 +585,7 @@ impl Supervisor {
     /// [`SupervisorError::Store`].
     pub fn announce(&self, text: &str) -> Result<(GeneralMessage, Vec<Uuid>), SupervisorError> {
         engine::check_message(text)?;
+        self.call_everyone_back();
         let colleagues = self.recipients(text)?;
 
         let at = SystemTime::now();
@@ -963,10 +973,11 @@ impl Supervisor {
             }
             Ok(())
         };
-        let store = Arc::clone(&self.store);
+        let (store, idle) = (Arc::clone(&self.store), Arc::clone(&self.idle));
         let is_away = move |engine: &Engine| {
             let colleague = engine.mission().colleague_id();
-            colleague.is_some_and(|id| leaves::is_away(&lock(&store), id))
+            idle.is_everyone_away()
+                || colleague.is_some_and(|id| leaves::is_away(&lock(&store), id))
         };
         let worker = Worker::spawn(engine, save, is_away);
 
@@ -980,7 +991,8 @@ impl Supervisor {
         let is_over = overview.mission.status().is_terminal();
         let running = !is_over && self.workers().get(&id).is_some_and(Worker::is_running);
         let colleague = overview.mission.colleague_id().filter(|_| !is_over);
-        let away = colleague.is_some_and(|id| leaves::is_away(&self.store(), id));
+        let away = colleague
+            .is_some_and(|id| self.is_everyone_away() || leaves::is_away(&self.store(), id));
         MissionView {
             overview,
             running,

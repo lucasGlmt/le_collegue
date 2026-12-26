@@ -20,9 +20,9 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
-    AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralMessage,
-    HistoryPage, JournalPage, Leave, Mission, Model, NewAccount, Note, Project, Text, ToolChoice,
-    Update,
+    AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralChannel,
+    GeneralMessage, HistoryPage, JournalPage, Leave, Mission, Model, NewAccount, Note, Project,
+    Text, ToolChoice, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -139,8 +139,13 @@ pub trait Api: Send + Sync {
     /// The latest messages of the general channel, oldest first.
     fn general(&self) -> Result<Vec<GeneralMessage>, Error>;
 
+    /// What there is to know about the general channel, besides its messages.
+    fn general_channel(&self) -> Result<GeneralChannel, Error>;
+
     /// How many messages of the general channel are unread.
-    fn general_unread(&self) -> Result<usize, Error>;
+    fn general_unread(&self) -> Result<usize, Error> {
+        Ok(self.general_channel()?.unread)
+    }
 
     /// Remembers that the general channel is read until this time.
     fn mark_general_read(&self, until: Timestamp) -> Result<(), Error>;
@@ -153,6 +158,10 @@ pub trait Api: Send + Sync {
 
     /// How agents are set up and what they cost.
     fn administration(&self) -> Result<Administration, Error>;
+
+    /// Chooses after how many days without the human all colleagues go on leave. `None` for
+    /// never.
+    fn set_auto_leave(&self, days: Option<u32>) -> Result<(), Error>;
 
     /// Changes what a colleague can spend each month, in millionths of a dollar.
     /// `None` for no limit.

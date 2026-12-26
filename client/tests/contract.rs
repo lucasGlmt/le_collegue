@@ -746,6 +746,17 @@ fn check_leaves(api: &dyn Api) {
     assert!(!api.mission(mission.id).unwrap().away);
     let unknown = api.set_leave(Uuid::new_v4(), None);
     assert_eq!(code(unknown), "unknown_colleague");
+
+    let days = || api.administration().unwrap().auto_leave.unwrap().days;
+    assert_eq!(days(), Some(5));
+    for chosen in [Some(12), None] {
+        api.set_auto_leave(chosen).unwrap();
+        assert_eq!(days(), chosen);
+    }
+    for wrong in [0, 366] {
+        assert_eq!(code(api.set_auto_leave(Some(wrong))), "invalid_idle_days");
+    }
+    assert!(!api.general_channel().unwrap().away);
 }
 
 #[test]

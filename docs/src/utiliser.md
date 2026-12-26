@@ -50,6 +50,8 @@ Pour qu'il propose de lui-même, choisissez l'heure de son point du jour dans «
 
 Dans Administration, « Congés » met un collègue au repos jusqu'à une date, ou jusqu'à nouvel ordre. Il est alors « Absent du bureau » : plus de réponse, de mission ni de point du jour, donc plus aucune dépense. Ce que vous lui écrivez en privé l'attend, et il reprend là où il en était à son retour.
 
+Sans aucun signe de vous pendant 5 jours, tous vos collègues se mettent en congé, pour ne rien dépenser en votre absence. « Général » vous le signale, et un message les fait revenir, dans l'app ou sur Telegram. La durée se règle au même endroit.
+
 ## Choisir un modèle
 
 Chaque collègue a un modèle habituel, réglé dans « Configurer ». Pour un travail précis, prenez-en un autre à tout moment : sous le champ de message pour une conversation, ou sur la page d'une mission. Par exemple un modèle économique au quotidien, et un plus puissant pour réfléchir ou coder.

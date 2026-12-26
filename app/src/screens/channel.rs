@@ -1241,6 +1241,7 @@ impl Render for ChannelScreen {
         let is_paused = thread
             .mission()
             .is_some_and(|mission| mission.status == MissionStatus::Paused);
+        let missions = self.missions.read(cx);
         let is_away = match thread.place() {
             Place::General => false,
             Place::Private { colleague, .. } => self.leave_of(colleague, cx).is_some(),
@@ -1251,8 +1252,10 @@ impl Render for ChannelScreen {
                 let name = channel_name(thread.place(), &self.missions, cx);
                 Some(tr!("conversation-away", name = name))
             }
-            _ => None,
+            // A message is enough to call them back.
+            _ => missions.is_everyone_away().then(|| tr!("everyone-away")),
         };
+        let notice = notice.map(|text| notice_line(text, is_away || !is_paused, cx));
         let promises = match (thread.place(), thread.mission()) {
             (Place::Private { .. }, Some(mission)) => promises(&mission.promises, cx),
             _ => None,
@@ -1289,7 +1292,7 @@ impl Render for ChannelScreen {
                     .gap_3()
                     .children(replying)
                     .children(thread.error().map(error_alert))
-                    .children(notice.map(|notice| muted(notice, cx)))
+                    .children(notice)
                     .children(
                         thread
                             .mission()
@@ -1402,6 +1405,26 @@ fn channel_name(place: Place, missions: &Entity<Missions>, cx: &App) -> String {
             labels::name(name)
         }
     }
+}
+
+/// Says why nobody replies for now.
+fn notice_line(text: String, is_leave: bool, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let icon = match is_leave {
+        true => Icon::default().path("icons/tree-palm.svg"),
+        false => Icon::new(IconName::Pause),
+    };
+    h_flex()
+        .debug_selector(|| "notice".into())
+        .px_4()
+        .py_2()
+        .gap_3()
+        .rounded(px(16.0))
+        .bg(theme.muted)
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(icon.small().flex_none())
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 fn muted(text: String, cx: &App) -> impl IntoElement + use<> {

@@ -744,6 +744,8 @@ impl Runner {
             if self.is_stopped() {
                 return Ok(());
             }
+            // Before looking for who can read it.
+            supervisor.call_everyone_back();
             let (text, thread) = match incoming {
                 Incoming::Message { text, thread } => (text, thread),
                 Incoming::Approved { id } => {

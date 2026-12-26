@@ -9,6 +9,7 @@ use utoipa_axum::routes;
 use super::error::ApiError;
 use super::extract::{Json, Query};
 use super::{Shared, blocking, system_time, timestamp};
+use crate::{Supervisor, SupervisorError};
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
@@ -35,6 +36,13 @@ fn describe(message: store::GeneralMessage) -> GeneralMessage {
     }
 }
 
+fn channel(supervisor: &Supervisor) -> Result<GeneralChannel, SupervisorError> {
+    Ok(GeneralChannel {
+        unread: supervisor.general_unread()?,
+        away: supervisor.is_everyone_away(),
+    })
+}
+
 /// Get the general channel
 #[utoipa::path(
     get,
@@ -44,8 +52,8 @@ fn describe(message: store::GeneralMessage) -> GeneralMessage {
     responses((status = OK, body = GeneralChannel))
 )]
 async fn get(State(supervisor): State<Shared>) -> Result<axum::Json<GeneralChannel>, ApiError> {
-    let unread = blocking(supervisor, |supervisor| supervisor.general_unread()).await?;
-    Ok(axum::Json(GeneralChannel { unread }))
+    let channel = blocking(supervisor, channel).await?;
+    Ok(axum::Json(channel))
 }
 
 /// Mark the general channel as read
@@ -64,11 +72,12 @@ async fn mark_read(
     Json(mark): Json<ReadMark>,
 ) -> Result<axum::Json<GeneralChannel>, ApiError> {
     let until = system_time(mark.until);
-    let unread = blocking(supervisor, move |supervisor| {
-        supervisor.mark_general_read(until)
+    let channel = blocking(supervisor, move |supervisor| {
+        supervisor.mark_general_read(until)?;
+        channel(supervisor)
     })
     .await?;
-    Ok(axum::Json(GeneralChannel { unread }))
+    Ok(axum::Json(channel))
 }
 
 /// Read the general channel

@@ -260,8 +260,23 @@ async fn act(
     Path(id): Path<Uuid>,
     Json(action): Json<Action>,
 ) -> Result<axum::Json<Mission>, ApiError> {
+    // What lets agents work, unlike what stops them.
+    let is_call = matches!(
+        action,
+        Action::Say { .. }
+            | Action::Answer { .. }
+            | Action::Approve { .. }
+            | Action::Deny { .. }
+            | Action::Activate
+            | Action::Resume
+    );
     let mission = blocking(supervisor, move |supervisor| {
-        supervisor.act(id, schema::action(action))
+        let mission = supervisor.act(id, schema::action(action))?;
+        if is_call && supervisor.is_everyone_away() {
+            supervisor.call_everyone_back();
+            return supervisor.mission(id);
+        }
+        Ok(mission)
     })
     .await?;
     Ok(axum::Json(schema::mission(&mission)))

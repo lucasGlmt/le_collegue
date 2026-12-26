@@ -186,6 +186,20 @@ pub struct Leave {
     pub back: Option<Date>,
 }
 
+/// The longest that [`AutoLeave`] can wait.
+pub const MAX_IDLE_DAYS: u32 = 365;
+
+/// When all colleagues go on leave by themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AutoLeave {
+    /// After how many days without any action of the human, from 1 to 365. Null for never. It
+    /// can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = 5))]
+    pub days: Option<u32>,
+}
+
 /// Something that a colleague will do for the human.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -626,11 +640,15 @@ pub enum Channel {
 }
 
 /// The channel shared with all colleagues.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct GeneralChannel {
     /// How many messages of colleagues are unread.
     pub unread: usize,
+    /// Whether all colleagues are on leave because the human did nothing for long, see
+    /// [`AutoLeave`]. A message calls them back.
+    #[serde(default)]
+    pub away: bool,
 }
 
 /// What the human has read.
@@ -681,6 +699,9 @@ pub struct Administration {
     /// Sites that agents read without asking, in addition to those of the setup.
     #[serde(default)]
     pub sites: Vec<String>,
+    /// When all colleagues go on leave by themselves. Always there.
+    #[serde(default)]
+    pub auto_leave: Option<AutoLeave>,
     /// All plugins, including those that are not used.
     #[serde(default)]
     pub plugins: Vec<Plugin>,

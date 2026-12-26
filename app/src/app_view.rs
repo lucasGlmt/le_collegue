@@ -1858,6 +1858,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn everyone_on_leave_is_called_back_by_a_message(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let refresh = |cx: &mut VisualTestContext| {
+            let live = view.read_with(cx, |view, _| view.live.clone());
+            live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+            cx.run_until_parked();
+        };
+        assert!(cx.debug_bounds("notice").is_none());
+        demo.forget_human();
+        refresh(cx);
+        assert!(cx.debug_bounds("notice").is_some());
+        cx.simulate_input("Je suis de retour");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        refresh(cx);
+        assert!(cx.debug_bounds("notice").is_none());
+        assert!(!demo.general_channel().unwrap().away);
+
+        let days = || demo.administration().unwrap().auto_leave.unwrap().days;
+        assert_eq!(days(), Some(5));
+        click(cx, "administration");
+        click(cx, "tab-leaves");
+        click(cx, "auto-leave");
+        click(cx, "idle-14");
+        assert_eq!(days(), Some(14));
+        click(cx, "auto-leave");
+        click(cx, "idle-never");
+        assert_eq!(days(), None);
+    }
+
+    #[gpui::test]
     fn a_site_is_trusted_from_a_request_then_no_longer(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
         let sites = || demo.administration().unwrap().sites;

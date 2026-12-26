@@ -131,6 +131,15 @@ impl Overview {
         ask(&self.api, cx, move |api| api.test_plugin(&id, &values))
     }
 
+    /// Chooses after how many days without the human all colleagues go on leave.
+    pub fn set_auto_leave(
+        &self,
+        days: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.set_auto_leave(days))
+    }
+
     /// Changes what a colleague can spend each month, in millionths of a dollar.
     pub fn set_cap(
         &self,
