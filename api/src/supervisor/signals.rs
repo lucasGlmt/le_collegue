@@ -105,7 +105,9 @@ impl Supervisor {
                 match supervisor.upgrade() {
                     Some(supervisor) => {
                         // Sources may take long to answer.
-                        supervisor.start_rounds(&ZonedDateTime::now());
+                        let now = ZonedDateTime::now();
+                        supervisor.end_leaves(&now);
+                        supervisor.start_rounds(&now);
                         supervisor.look(pause, &mut failing);
                     }
                     None => return,

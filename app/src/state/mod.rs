@@ -56,7 +56,7 @@ pub fn is_over(mission: &Mission) -> bool {
 
 /// Whether the agent is thinking or acting.
 pub fn is_working(mission: &Mission) -> bool {
-    mission.running && mission.state == State::Ready
+    mission.running && !mission.away && mission.state == State::Ready
 }
 
 pub fn ask<T: Send + 'static>(

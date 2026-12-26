@@ -21,7 +21,8 @@ use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
     AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralMessage,
-    HistoryPage, JournalPage, Mission, Model, NewAccount, Note, Project, Text, ToolChoice, Update,
+    HistoryPage, JournalPage, Leave, Mission, Model, NewAccount, Note, Project, Text, ToolChoice,
+    Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -104,6 +105,9 @@ pub trait Api: Send + Sync {
     /// Chooses when a colleague looks by itself at what could help the human, to the minute.
     /// `None` for never.
     fn set_round(&self, id: Uuid, at: Option<Time>) -> Result<Colleague, Error>;
+
+    /// Puts a colleague on leave, or ends its leave with `None`.
+    fn set_leave(&self, id: Uuid, leave: Option<Leave>) -> Result<Colleague, Error>;
 
     /// Deletes a colleague and its conversation. Its missions are kept, without
     /// any colleague.

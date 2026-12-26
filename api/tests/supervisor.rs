@@ -12,7 +12,7 @@ use engine::{
     BoxError, Brain, Channel, Context, Decision, EngineError, Entry, Event, Mission, MissionError,
     MissionStatus, News, Report, Skill, State, Watch, project::Action as ProjectAction,
 };
-use protocol::{Cap, Model, PluginStatus, Text, Update};
+use protocol::{Cap, Leave, Model, PluginStatus, Text, Update};
 use skills::files::Workspace;
 use store::Expense;
 use uuid::Uuid;
@@ -1154,6 +1154,63 @@ fn models_are_chosen_at_any_time() {
     assert!(supervisor.stop(Duration::from_secs(5)));
     drop(supervisor);
     uses(&start(&["a", "unpriced"]), talk, "a");
+}
+
+#[test]
+fn colleagues_do_nothing_while_on_leave() {
+    let database = Database::new();
+    let supervisor = database.start(sleep);
+    let id = activate(&supervisor);
+    wait_for(&supervisor, id, is_sleeping);
+    let ada = supervisor.colleagues().unwrap()[0].clone();
+    let (colleague, talk) = (ada.colleague.id(), ada.conversation.overview.mission.id());
+    let requests = |supervisor: &Supervisor| supervisor.administration().unwrap().month.requests;
+    let say = |supervisor: &Supervisor, id| {
+        let say = Action::Say {
+            text: "Any news?".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap()
+    };
+    let today = jiff::ZonedDateTime::now().date();
+    let too_soon = Leave { back: Some(today) };
+    let refused = supervisor.set_leave(colleague, Some(too_soon));
+    assert!(matches!(refused, Err(SupervisorError::InvalidLeave)));
+
+    let before = requests(&supervisor);
+    let leave = Leave { back: None };
+    let view = supervisor.set_leave(colleague, Some(leave)).unwrap();
+    assert_eq!((view.leave, view.conversation.away), (Some(leave), true));
+    for id in [id, talk] {
+        let view = say(&supervisor, id);
+        assert!(view.away && view.overview.state == State::Ready);
+    }
+    let (_, heard) = supervisor.announce("Hello").unwrap();
+    assert!(heard.is_empty());
+    // A new mission waits too.
+    let new = supervisor.create_mission(colleague, "Test", None).unwrap();
+    let new = new.overview.mission.id();
+    supervisor.act(new, Action::Submit).unwrap();
+    supervisor.act(new, Action::Activate).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(requests(&supervisor), before);
+
+    // Even after a restart, and until it is back.
+    assert!(supervisor.stop(Duration::from_secs(5)));
+    drop(supervisor);
+    let supervisor = database.start(sleep);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(requests(&supervisor), before);
+    // It can still be given up.
+    let cancelled = supervisor.act(new, Action::Cancel).unwrap();
+    assert!(!cancelled.away);
+
+    let view = supervisor.set_leave(colleague, None).unwrap();
+    assert_eq!((view.leave, view.conversation.away), (None, false));
+    for id in [id, talk] {
+        wait_for(&supervisor, id, is_sleeping);
+    }
+    assert_eq!(requests(&supervisor), before + 2);
 }
 
 #[test]

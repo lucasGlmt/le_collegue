@@ -42,6 +42,7 @@ pub(in crate::routes) fn mission(view: &MissionView) -> Mission {
             engine::State::Inactive(_) => State::Inactive,
         },
         running: view.running,
+        away: view.away,
         model: view.overview.model.clone(),
         journal_len: view.overview.journal_len,
         sprint: view.overview.sprint.as_ref().map(sprint),

@@ -372,6 +372,7 @@ async fn openapi_describes_all_routes() {
         routes,
         [
             "delete /v1/colleagues/{id}",
+            "delete /v1/colleagues/{id}/leave",
             "delete /v1/files",
             "delete /v1/plugins/{id}",
             "delete /v1/projects/{id}",
@@ -406,6 +407,7 @@ async fn openapi_describes_all_routes() {
             "post /v1/projects",
             "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
+            "put /v1/colleagues/{id}/leave",
             "put /v1/colleagues/{id}/model",
             "put /v1/colleagues/{id}/round",
             "put /v1/files",

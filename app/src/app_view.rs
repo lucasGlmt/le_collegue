@@ -1828,6 +1828,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_colleague_is_sent_on_leave_then_called_back(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let marcel = || demo.colleagues().unwrap()[1].clone();
+        assert!(cx.debug_bounds("away").is_none());
+        click(cx, "administration");
+        click(cx, "tab-leaves");
+        click(cx, "send-away-1");
+        click(cx, "leave-1");
+        let back = marcel().leave.unwrap().back;
+        assert_eq!(back, jiff::ZonedDateTime::now().date().tomorrow().ok());
+        assert!(cx.debug_bounds("away").is_some());
+
+        // What is written meanwhile is kept, and nobody seems to reply.
+        click(cx, "channel-1");
+        cx.simulate_input("Bonnes vacances");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let live = view.read_with(cx, |view, _| view.live.clone());
+        live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("replying").is_none());
+
+        click(cx, "administration");
+        click(cx, "tab-leaves");
+        click(cx, "call-back-1");
+        assert_eq!(marcel().leave, None);
+        assert!(cx.debug_bounds("away").is_none());
+    }
+
+    #[gpui::test]
     fn a_site_is_trusted_from_a_request_then_no_longer(cx: &mut TestAppContext) {
         let (demo, _, cx) = open_app(cx);
         let sites = || demo.administration().unwrap().sites;

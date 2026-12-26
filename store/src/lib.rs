@@ -34,6 +34,7 @@
 #![warn(missing_docs)]
 
 mod backups;
+mod leaves;
 mod migrations;
 mod models;
 mod plugins;
@@ -56,6 +57,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub use backups::back_up;
+pub use leaves::Leave;
 pub use plugins::Account;
 pub use projects::ProjectOverview;
 pub use rounds::Round;

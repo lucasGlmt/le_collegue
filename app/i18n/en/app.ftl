@@ -129,6 +129,7 @@ error-refused = { $code ->
     [unknown_plugin] This connector does not exist on the server.
     [invalid_account] This name is already used, or too long.
     [invalid_settings] Incomplete or invalid configuration.
+    [invalid_leave] They cannot be back before tomorrow.
     [unknown_price] The price of the model is unknown: no limit can apply.
     [unknown_model] The server no longer offers this model.
     [agent_stopped] This colleague stopped after an error. See the server logs.
@@ -319,6 +320,9 @@ status = { $status ->
     [completed] Completed
    *[cancelled] Stopped
 }
+away = Away from office
+away-until = Away from office, back on { $day }
+conversation-away = { $name } is on leave, and will read your messages once back.
 state-stopped = Stopped by an error, see the server logs
 notification-general = { $name } in General
 state-thinking = Thinking…
@@ -443,6 +447,7 @@ report-budget = Spending limit reached: stopped until { $time }. You can change 
 ## Administration
 
 tab-spending = Spending
+tab-leaves = Leave
 tab-connectors = Connectors
 tab-sites = Sites
 tab-settings = Settings
@@ -500,6 +505,17 @@ tools-used = { $count ->
 }
 tools-saved = Tools changed.
 tool-free = Without asking for your approval
+
+leaves = Leave
+leaves-help = A colleague on leave does nothing: no reply, no mission, no daily review. Once back, they pick up where they left off.
+leaves-nobody = No colleagues
+present = At work
+leave-start = Send on leave
+leave-end = Call back
+leave-endless = Until further notice
+leave-until = Back on { $day }
+leave-started = { $name } is on leave.
+leave-ended = { $name } is back.
 
 sites = Sites always allowed
 sites-none = No sites

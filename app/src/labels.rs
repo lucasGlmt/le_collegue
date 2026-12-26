@@ -1,13 +1,13 @@
 //! How the data is said to the human. Texts themselves are in `i18n`.
 
 use crate::i18n::tr;
-use crate::state::{Change, FileError};
+use crate::state::{Change, FileError, is_waiting};
 use client::Error;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Entry, Event, Field, Mission, MissionStatus, Note,
+    Action, Administration, Author, Entry, Event, Field, Leave, Mission, MissionStatus, Note,
     PluginStatus, ProjectAction, PromiseChange, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
@@ -32,6 +32,10 @@ pub fn state(mission: &Mission) -> Option<String> {
     );
     if !mission.running && !is_over {
         return Some(tr!("state-stopped"));
+    }
+    // Its requests can still be replied to.
+    if mission.away && !is_waiting(mission) {
+        return Some(tr!("away"));
     }
     match &mission.state {
         State::Ready => Some(match mission.sprint.as_ref().and_then(step) {
@@ -655,6 +659,19 @@ pub fn round(time: Option<Time>) -> String {
             .unwrap_or_else(|_| time.to_string()),
         None => tr!("round-never"),
     }
+}
+
+/// Says that a colleague is on leave.
+pub fn leave(leave: Leave) -> String {
+    match leave.back {
+        Some(back) => tr!("away-until", day = date(back)),
+        None => tr!("away"),
+    }
+}
+
+/// A day, inside a text.
+pub fn date(date: Date) -> String {
+    jiff::fmt::strtime::format(tr!("date-format"), date).unwrap_or_else(|_| date.to_string())
 }
 
 /// When a promise must be kept.

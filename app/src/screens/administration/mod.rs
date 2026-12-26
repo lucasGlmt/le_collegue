@@ -1,5 +1,6 @@
 mod appearance;
 mod connectors;
+mod leaves;
 mod settings;
 mod sites;
 mod spending;
@@ -31,6 +32,7 @@ use crate::theme::scaled;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Spending,
+    Leaves,
     Connectors,
     Sites,
     Appearance,
@@ -38,8 +40,9 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Spending,
+        Self::Leaves,
         Self::Connectors,
         Self::Sites,
         Self::Appearance,
@@ -50,6 +53,7 @@ impl Section {
     fn id(self) -> &'static str {
         match self {
             Self::Spending => "tab-spending",
+            Self::Leaves => "tab-leaves",
             Self::Connectors => "tab-connectors",
             Self::Sites => "tab-sites",
             Self::Appearance => "tab-appearance",
@@ -60,6 +64,7 @@ impl Section {
     fn name(self) -> String {
         match self {
             Self::Spending => tr!("tab-spending"),
+            Self::Leaves => tr!("tab-leaves"),
             Self::Connectors => tr!("tab-connectors"),
             Self::Sites => tr!("tab-sites"),
             Self::Appearance => tr!("tab-appearance"),
@@ -70,6 +75,7 @@ impl Section {
     fn icon(self) -> Icon {
         let name = match self {
             Self::Spending => "chart-column",
+            Self::Leaves => "tree-palm",
             Self::Connectors => "plug",
             Self::Sites => "globe",
             Self::Appearance => "palette",
@@ -194,7 +200,7 @@ impl AdministrationScreen {
         });
         // Beside the sidebar.
         let width = window.viewport_size().width - px(248.0);
-        let is_narrow = width < scaled(530.0).to_pixels(window.rem_size());
+        let is_narrow = width < scaled(630.0).to_pixels(window.rem_size());
         TabBar::new("sections")
             .underline()
             // To reach those that do not fit.
@@ -214,6 +220,7 @@ impl AdministrationScreen {
     fn content(&self, known: &Administration, cx: &Context<Self>) -> Div {
         let content = match self.section {
             Section::Spending => self.spending(known, cx),
+            Section::Leaves => self.leaves(cx),
             Section::Connectors => self.connectors(known, cx),
             Section::Sites => Self::sites(known, cx),
             Section::Appearance => div(),

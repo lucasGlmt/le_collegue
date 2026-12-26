@@ -250,8 +250,10 @@ fn databases_of_previous_versions_can_still_be_read() {
     assert_eq!(v13, expected);
     let v14 = check_fixture(include_str!("fixtures/v14.sql"), new_events.clone());
     assert_eq!(v14, expected);
-    let v15 = check_fixture(include_str!("fixtures/v15.sql"), new_events);
+    let v15 = check_fixture(include_str!("fixtures/v15.sql"), new_events.clone());
     assert_eq!(v15, expected);
+    let v16 = check_fixture(include_str!("fixtures/v16.sql"), new_events);
+    assert_eq!(v16, expected);
 }
 
 #[test]
@@ -328,6 +330,27 @@ fn models_are_kept() {
     store.save_mission_model(mission, None).unwrap();
     assert!(store.models().unwrap().is_empty());
     assert_eq!(model(&store), None);
+}
+
+#[test]
+fn leaves_are_kept() {
+    let database = Database::new();
+    database.create(include_str!("fixtures/v16.sql"));
+    let mut store = database.open();
+    let colleague = Uuid::from_u128(12);
+    assert!(store.leaves().unwrap().is_empty());
+    assert_eq!(store.leave(colleague).unwrap(), None);
+    for back in [Some("2027-01-04".to_owned()), None] {
+        let leave = store::Leave { back };
+        store.save_leave(colleague, Some(&leave)).unwrap();
+        // Saving the rest changes nothing to it.
+        let ada = store.colleagues().unwrap().remove(0);
+        store.save_colleague(&ada).unwrap();
+        assert_eq!(store.leave(colleague).unwrap(), Some(leave.clone()));
+        assert_eq!(store.leaves().unwrap(), [(colleague, leave)].into());
+    }
+    store.save_leave(colleague, None).unwrap();
+    assert_eq!(store.leave(colleague).unwrap(), None);
 }
 
 #[test]

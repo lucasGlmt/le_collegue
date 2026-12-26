@@ -13,8 +13,9 @@ use plugins::{
     Approval, Host, Incoming, Manifest, Messenger, Outcome, Outgoing, Plugin, Problem, Telegram,
 };
 use protocol::{
-    AccountDetails, Action, Author, Channel, Event, MAX_ACCOUNT_NAME, MAX_FILE, MissionStatus,
-    NewAccount, PluginStatus, RESOURCES, State, Text, ToolAccess, ToolChoice, Update,
+    AccountDetails, Action, Author, Channel, Event, Leave, MAX_ACCOUNT_NAME, MAX_FILE,
+    MissionStatus, NewAccount, PluginStatus, RESOURCES, State, Text, ToolAccess, ToolChoice,
+    Update,
 };
 use server::Secret;
 use skills::files::Workspace;
@@ -715,6 +716,42 @@ fn check_tools(api: &dyn Api) {
 fn tools_are_chosen_the_same_way() {
     check_tools(&Demo::empty());
     with_api(|address| check_tools(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_leaves(api: &dyn Api) {
+    let eve = api.create_colleague("Eve", "", None).unwrap();
+    let id = eve.id;
+    assert_eq!((eve.leave, eve.conversation.away), (None, false));
+    let mission = api.create_mission(id, "Test", None).unwrap();
+    assert!(!mission.away);
+    let today = jiff::ZonedDateTime::now().date();
+    let next_week = today.saturating_add(jiff::ToSpan::days(7));
+    for back in [Some(next_week), None] {
+        let leave = Some(Leave { back });
+        let away = api.set_leave(id, leave).unwrap();
+        assert_eq!((away.leave, away.conversation.away), (leave, true));
+        assert!(api.colleagues().unwrap().contains(&away));
+        assert!(api.mission(mission.id).unwrap().away);
+        // Named, but on leave.
+        assert!(api.announce("@Eve ?").unwrap().recipients.is_empty());
+        // It is kept.
+        let text = "Hello".into();
+        let said = api.act(away.conversation.id, &Action::Say { text });
+        assert_eq!(said.unwrap().journal_len, away.conversation.journal_len + 1);
+    }
+    let too_soon = Some(Leave { back: Some(today) });
+    assert_eq!(code(api.set_leave(id, too_soon)), "invalid_leave");
+    let back = api.set_leave(id, None).unwrap();
+    assert_eq!((back.leave, back.conversation.away), (None, false));
+    assert!(!api.mission(mission.id).unwrap().away);
+    let unknown = api.set_leave(Uuid::new_v4(), None);
+    assert_eq!(code(unknown), "unknown_colleague");
+}
+
+#[test]
+fn leaves_behave_the_same() {
+    check_leaves(&Demo::empty());
+    with_api(|address| check_leaves(&Http::new(address, TOKEN).unwrap()));
 }
 
 /// Its agents always wait for a message, and never reply.

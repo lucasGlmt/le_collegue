@@ -25,7 +25,7 @@ use gpui_kit_assets::IconName;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use protocol::{Action, Entry, Event, Mission, MissionStatus, State};
+use protocol::{Action, Entry, Event, Leave, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
@@ -553,6 +553,10 @@ impl ChannelScreen {
         (!files.is_empty()).then(|| h_flex().flex_wrap().gap_2().px_1().pt_1().children(files))
     }
 
+    fn leave_of(&self, colleague: Uuid, cx: &App) -> Option<Leave> {
+        self.missions.read(cx).colleague(colleague)?.leave
+    }
+
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let thread = self.thread.read(cx);
         let place = thread.place();
@@ -564,6 +568,11 @@ impl ChannelScreen {
             (Place::General, _) => Some(tr!("general-help")),
             (_, Some(mission)) if mission.status == MissionStatus::Paused => {
                 Some(labels::status(mission.status))
+            }
+            (Place::Private { colleague, .. }, mission)
+                if !mission.is_some_and(is_waiting) && self.leave_of(colleague, cx).is_some() =>
+            {
+                self.leave_of(colleague, cx).map(labels::leave)
             }
             (_, mission) => match busy {
                 // It needs the human first.
@@ -1232,7 +1241,18 @@ impl Render for ChannelScreen {
         let is_paused = thread
             .mission()
             .is_some_and(|mission| mission.status == MissionStatus::Paused);
-        let notice = is_paused.then(|| tr!("conversation-paused"));
+        let is_away = match thread.place() {
+            Place::General => false,
+            Place::Private { colleague, .. } => self.leave_of(colleague, cx).is_some(),
+        };
+        let notice = match (is_paused, is_away) {
+            (true, _) => Some(tr!("conversation-paused")),
+            (_, true) => {
+                let name = channel_name(thread.place(), &self.missions, cx);
+                Some(tr!("conversation-away", name = name))
+            }
+            _ => None,
+        };
         let promises = match (thread.place(), thread.mission()) {
             (Place::Private { .. }, Some(mission)) => promises(&mission.promises, cx),
             _ => None,

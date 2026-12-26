@@ -36,6 +36,9 @@ pub struct Colleague {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "09:00:00"))]
     pub round: Option<Time>,
+    /// Null unless it is on leave.
+    #[serde(default)]
+    pub leave: Option<Leave>,
     /// The id of the [`Model`] that it usually relies on. Null for the one of the server.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = "openai/gpt-6-luna"))]
@@ -151,6 +154,9 @@ pub struct Mission {
     /// Whether an agent is in charge of the mission. False once it is over, or
     /// if the agent stopped because of an error.
     pub running: bool,
+    /// Whether it waits because its colleague is on leave, whatever its state.
+    #[serde(default)]
+    pub away: bool,
     /// Number of entries in its journal.
     pub journal_len: usize,
     /// The sprint that is running. Null if there is none.
@@ -164,6 +170,20 @@ pub struct Mission {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = "anthropic/claude-sonnet-5-6"))]
     pub model: Option<String>,
+}
+
+/// A time during which a colleague decides nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Leave {
+    /// The day it is back, for the server: tomorrow at the earliest. Null to wait for the
+    /// human. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(required, value_type = Option<String>, format = Date, example = "2027-01-04")
+    )]
+    pub back: Option<Date>,
 }
 
 /// Something that a colleague will do for the human.

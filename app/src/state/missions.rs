@@ -4,7 +4,7 @@ use client::{Api, Error};
 use gpui::{App, Context, Entity, Task};
 use jiff::Timestamp;
 use jiff::civil::Time;
-use protocol::{Action, Colleague, Mission, Model, Sprint};
+use protocol::{Action, Colleague, Leave, Mission, Model, Sprint};
 use uuid::Uuid;
 
 use super::{Change, Live, ask, is_over, is_waiting, is_working};
@@ -211,6 +211,16 @@ impl Missions {
             }
             Ok(saved)
         })
+    }
+
+    /// Puts a colleague on leave, or ends its leave. It is known here as soon as this ends.
+    pub fn set_leave(
+        &self,
+        id: Uuid,
+        leave: Option<Leave>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Colleague, Error>> {
+        self.save(cx, move |api| api.set_leave(id, leave))
     }
 
     fn save(

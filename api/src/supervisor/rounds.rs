@@ -43,7 +43,8 @@ impl Supervisor {
         // Locked so that agents don't stop in between.
         let watching = lock(&self.watching);
         let mut rounds = self.store().rounds()?;
-        rounds.retain(|_, round| is_due(round, now));
+        let leaves = self.store().leaves()?;
+        rounds.retain(|id, round| is_due(round, now) && !leaves.contains_key(id));
         if rounds.is_empty() || watching.is_none() {
             return Ok(());
         }

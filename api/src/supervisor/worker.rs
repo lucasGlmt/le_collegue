@@ -25,6 +25,8 @@ pub(super) enum Order {
     Think(Box<dyn Brain>),
     /// Lets the agent act again if its budget allows it now.
     ReconsiderBudget,
+    /// Lets the agent act again if it is no longer on leave.
+    LookAgain,
     /// Passes on what the human asked in the conversation.
     Request(String),
     /// Adds to a conversation what a mission told the human.
@@ -73,6 +75,8 @@ impl Order {
                 engine.reconsider_budget();
                 Ok(())
             }
+            // It is done before each step.
+            Self::LookAgain => Ok(()),
             Self::Request(text) => Ok(engine.request(now, text)?),
             Self::Report {
                 mission,
@@ -139,15 +143,17 @@ impl Handle {
 
 impl Worker {
     /// Runs the engine in a new thread, calling `save` each time it changes. It
-    /// stops once the mission is over, or if it can't be saved.
+    /// stops once the mission is over, or if it can't be saved. The agent decides nothing
+    /// while `is_away`, but still follows orders.
     pub(super) fn spawn(
         engine: Engine,
         save: impl FnMut(&Engine) -> Result<(), StoreError> + Send + 'static,
+        is_away: impl Fn(&Engine) -> bool + Send + 'static,
     ) -> Self {
         let (commands, receiver) = mpsc::channel();
         let id = engine.mission().id();
         let thread = thread::spawn(move || {
-            if let Err(error) = run(engine, save, &receiver) {
+            if let Err(error) = run(engine, save, is_away, &receiver) {
                 tracing::error!(mission = %id, %error, "agent stopped: it can't be saved");
             }
         });
@@ -172,21 +178,37 @@ impl Worker {
 enum Interruption {
     Unsaved(StoreError),
     Command(Command),
+    /// The agent is now on leave.
+    Away,
     Stop,
 }
 
 fn run(
     mut engine: Engine,
     mut save: impl FnMut(&Engine) -> Result<(), StoreError>,
+    is_away: impl Fn(&Engine) -> bool,
     commands: &Receiver<Command>,
 ) -> Result<(), StoreError> {
     loop {
+        if is_away(&engine) {
+            if engine.mission().status().is_terminal() {
+                return Ok(());
+            }
+            match commands.recv_timeout(MAX_WAIT) {
+                Ok(command) => follow(command, &mut engine, &mut save)?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+            continue;
+        }
+
         // Commands are looked at after each step, not to wait for a whole tick.
         let tick = engine.tick_with(SystemTime::now(), |engine| {
             save(engine).map_err(Interruption::Unsaved)?;
             match commands.try_recv() {
                 Ok(command) => Err(Interruption::Command(command)),
                 Err(TryRecvError::Disconnected) => Err(Interruption::Stop),
+                Err(TryRecvError::Empty) if is_away(engine) => Err(Interruption::Away),
                 Err(TryRecvError::Empty) => Ok(()),
             }
         });
@@ -199,6 +221,7 @@ fn run(
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             },
             Err(Interruption::Command(command)) => command,
+            Err(Interruption::Away) => continue,
             Err(Interruption::Stop) => return Ok(()),
             Err(Interruption::Unsaved(error)) => return Err(error),
         };
@@ -208,22 +231,31 @@ fn run(
         if engine.mission().status().is_terminal() {
             return Ok(());
         }
-
-        // Nothing to save: this is sent to all agents.
-        if let Order::Signal { name, .. } = &command.order
-            && !engine.followed().contains(name)
-        {
-            continue;
-        }
-
-        let result = command.order.apply(&mut engine, SystemTime::now());
-        if result.is_ok() {
-            // Without a reply, the sender knows that the agent stopped.
-            save(&engine)?;
-        }
-        // The sender may be gone: this is not our problem.
-        let _ = command.reply.send(result);
+        follow(command, &mut engine, &mut save)?;
     }
+}
+
+/// Follows an order, saves what it changed and replies.
+fn follow(
+    command: Command,
+    engine: &mut Engine,
+    save: &mut impl FnMut(&Engine) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    // Nothing to save: this is sent to all agents.
+    if let Order::Signal { name, .. } = &command.order
+        && !engine.followed().contains(name)
+    {
+        return Ok(());
+    }
+
+    let result = command.order.apply(engine, SystemTime::now());
+    if result.is_ok() {
+        // Without a reply, the sender knows that the agent stopped.
+        save(engine)?;
+    }
+    // The sender may be gone: this is not our problem.
+    let _ = command.reply.send(result);
+    Ok(())
 }
 
 /// Waits for a command, or for the time to act.
@@ -281,7 +313,7 @@ mod tests {
             }
             Ok(())
         };
-        run(engine, save, &receiver).unwrap();
+        run(engine, save, |_| false, &receiver).unwrap();
         drop(receiver);
 
         assert_eq!(results.len(), 1, "saved again after the end");

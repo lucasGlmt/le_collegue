@@ -112,6 +112,7 @@ impl From<SupervisorError> for ApiError {
             E::Plugin(_) => (StatusCode::BAD_GATEWAY, "plugin_failed"),
             E::OutdatedRequest(_) => (StatusCode::CONFLICT, "outdated_request"),
             E::UnknownModel(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_model"),
+            E::InvalidLeave => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_leave"),
             E::UnknownPrice => (StatusCode::CONFLICT, "unknown_price"),
             E::MissionOver(_) => (StatusCode::CONFLICT, "mission_over"),
             E::AgentStopped => (StatusCode::SERVICE_UNAVAILABLE, "agent_stopped"),

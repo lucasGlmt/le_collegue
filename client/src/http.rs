@@ -9,7 +9,7 @@ use jiff::civil::Time;
 use protocol::{
     AccountDetails, Action, Administration, Assignment, Cap, Colleague, Delivery, ErrorBody,
     FileMove, Folder, GeneralChannel, GeneralMessage, HistoryPage, Instructions, JournalPage,
-    Mission, Model, ModelChoice, NewAccount, NewColleague, NewMessage, NewMission, Note,
+    Leave, Mission, Model, ModelChoice, NewAccount, NewColleague, NewMessage, NewMission, Note,
     PluginTest, PluginValues, Project, ProjectName, ReadMark, Round, Text, ToolChoice, Update,
     Version,
 };
@@ -251,6 +251,18 @@ impl Api for Http {
 
     fn set_round(&self, id: Uuid, at: Option<Time>) -> Result<Colleague, Error> {
         self.put(&format!("/colleagues/{id}/round"), &Round { at })
+    }
+
+    fn set_leave(&self, id: Uuid, leave: Option<Leave>) -> Result<Colleague, Error> {
+        let path = format!("/colleagues/{id}/leave");
+        let Some(leave) = leave else {
+            let request = self
+                .agent
+                .delete(format!("{}{path}", self.base))
+                .header("authorization", &self.authorization);
+            return read(request.call());
+        };
+        self.put(&path, &leave)
     }
 
     fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {

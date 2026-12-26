@@ -1,7 +1,7 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use protocol::{
-    Cap, Colleague, ErrorBody, Instructions, ModelChoice, NewColleague, ReadMark, Round,
+    Cap, Colleague, ErrorBody, Instructions, Leave, ModelChoice, NewColleague, ReadMark, Round,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -20,6 +20,7 @@ pub(super) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(instruct))
         .routes(routes!(set_cap))
         .routes(routes!(set_round))
+        .routes(routes!(start_leave, end_leave))
         .routes(routes!(set_model))
         .routes(routes!(mark_read))
 }
@@ -37,6 +38,7 @@ fn describe(view: ColleagueView) -> Colleague {
         name: view.colleague.name().into(),
         instructions: view.colleague.instructions().into(),
         round: view.round,
+        leave: view.leave,
         model: view.model,
         unread: view.unread,
         conversation: mission(&view.conversation),
@@ -167,6 +169,61 @@ async fn set_round(
         supervisor.set_round(id, round.at)
     })
     .await?;
+    Ok(axum::Json(describe(colleague)))
+}
+
+/// Put a colleague on leave
+///
+/// It decides nothing, in its conversation and all its missions, until the day it is back
+/// or until its leave is ended. If it is busy, it stops after its current step. It reads
+/// what is written in its conversation once back, but gets no message of the general channel.
+#[utoipa::path(
+    put,
+    path = "/{id}/leave",
+    tag = "colleagues",
+    operation_id = "start_leave",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    request_body = Leave,
+    responses(
+        (status = OK, body = Colleague),
+        (
+            status = UNPROCESSABLE_ENTITY,
+            description = "Unknown colleague, or it would already be back",
+            body = ErrorBody
+        ),
+    )
+)]
+async fn start_leave(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(leave): Json<Leave>,
+) -> Result<axum::Json<Colleague>, ApiError> {
+    let colleague = blocking(supervisor, move |supervisor| {
+        supervisor.set_leave(id, Some(leave))
+    })
+    .await?;
+    Ok(axum::Json(describe(colleague)))
+}
+
+/// End the leave of a colleague
+///
+/// It goes on at once with what it was doing. This changes nothing if it is not on leave.
+#[utoipa::path(
+    delete,
+    path = "/{id}/leave",
+    tag = "colleagues",
+    operation_id = "end_leave",
+    params(("id" = Uuid, Path, description = "Id of the colleague")),
+    responses(
+        (status = OK, body = Colleague),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown colleague", body = ErrorBody),
+    )
+)]
+async fn end_leave(
+    State(supervisor): State<Shared>,
+    Path(id): Path<Uuid>,
+) -> Result<axum::Json<Colleague>, ApiError> {
+    let colleague = blocking(supervisor, move |supervisor| supervisor.set_leave(id, None)).await?;
     Ok(axum::Json(describe(colleague)))
 }
 

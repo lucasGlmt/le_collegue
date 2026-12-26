@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
     Account, AccountDetails, AccountTool, Action, Administration, Author, Channel, Colleague,
     ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage,
-    JournalPage, MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
+    JournalPage, Leave, MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
     MissionStatus, Model, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project,
     Promise, PromiseChange, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus,
     Text, ToolAccess, ToolChoice, Update,
@@ -50,6 +50,7 @@ struct Member {
     name: String,
     instructions: String,
     round: Option<Time>,
+    leave: Option<Leave>,
     model: Option<String>,
     conversation: Simulated,
     read: Timestamp,
@@ -81,6 +82,7 @@ impl Member {
             name: self.name.clone(),
             instructions: self.instructions.clone(),
             round: self.round,
+            leave: self.leave,
             model: self.model.clone(),
             unread: self.unread(),
             conversation: self.conversation.mission.clone(),
@@ -332,6 +334,7 @@ impl World {
             name: name.into(),
             instructions: instructions.into(),
             round: None,
+            leave: None,
             model: None,
             conversation,
             read: Timestamp::UNIX_EPOCH,
@@ -355,7 +358,8 @@ impl World {
         let is_for_all = !self.members.iter().any(is_named);
         let mut recipients = Vec::new();
         for member in &mut self.members {
-            if member.conversation.mission.status != MissionStatus::Active
+            if member.leave.is_some()
+                || member.conversation.mission.status != MissionStatus::Active
                 || !(is_for_all || is_named(member))
             {
                 continue;
@@ -384,6 +388,20 @@ impl World {
         members
             .find(|member| member.id == id)
             .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))
+    }
+
+    /// Tells the missions whether their colleague is on leave.
+    fn update_leaves(&mut self) {
+        let mut away = Vec::new();
+        for member in &mut self.members {
+            member.conversation.mission.away = member.leave.is_some();
+            away.extend(member.leave.map(|_| member.id));
+        }
+        for simulated in &mut self.missions {
+            let colleague = simulated.mission.colleague_id;
+            let is_away = colleague.is_some_and(|id| away.contains(&id));
+            simulated.mission.away = is_away && !simulated.is_over();
+        }
     }
 
     fn accounts_of(&self, plugin: &str) -> Vec<Account> {
@@ -441,6 +459,7 @@ impl Simulated {
                 status: MissionStatus::Draft,
                 state: State::Inactive,
                 running: true,
+                away: false,
                 journal_len: 0,
                 sprint: None,
                 promises: Vec::new(),
@@ -461,7 +480,8 @@ impl Simulated {
             text: text.into(),
             channel,
         });
-        if self.mission.status != MissionStatus::Active
+        if self.mission.away
+            || self.mission.status != MissionStatus::Active
             || matches!(
                 self.mission.state,
                 State::AwaitingApproval { .. } | State::Unassigned
@@ -916,6 +936,20 @@ impl Api for Demo {
         Ok(colleague)
     }
 
+    fn set_leave(&self, id: Uuid, leave: Option<Leave>) -> Result<Colleague, Error> {
+        let mut world = self.world();
+        world.member(id)?;
+        let today = ZonedDateTime::now().date();
+        if leave.is_some_and(|leave| leave.back.is_some_and(|back| back <= today)) {
+            return Err(refused("invalid_leave", "it would already be back"));
+        }
+        world.member(id)?.leave = leave;
+        world.update_leaves();
+        let colleague = world.member(id)?.describe();
+        world.publish(Update::Everything);
+        Ok(colleague)
+    }
+
     fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {
         let mut world = self.world();
         world.member(id)?;
@@ -965,7 +999,9 @@ impl Api for Demo {
         check_model(model)?;
         let simulated = world.add(colleague, objective);
         simulated.mission.model = model.map(str::to_owned);
-        let mission = simulated.mission.clone();
+        let id = simulated.mission.id;
+        world.update_leaves();
+        let mission = world.find(id)?.mission.clone();
         world.publish(Update::Everything);
         Ok(mission)
     }
@@ -984,7 +1020,8 @@ impl Api for Demo {
             return Err(refused("mission_over", "the mission is over"));
         }
         simulated.assign(colleague);
-        let mission = simulated.mission.clone();
+        world.update_leaves();
+        let mission = world.find(id)?.mission.clone();
         world.publish(Update::Mission { id });
         Ok(mission)
     }
